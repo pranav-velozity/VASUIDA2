@@ -20559,7 +20559,7 @@ app.post('/products/status/email', authenticateRequest, requireClientOrInternal,
 
 // ── Bookings: a client's ask (pickups, delivery, lines), costed by the forwarder through a one-use link,
 // priced and confirmed by VelOzity; confirmation writes the week's plan rows. Capability 'bookings'.
-app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console }));
+app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor }));
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,
