@@ -1,4 +1,4 @@
-/* ── VelOzity Pinpoint — weekly report workbook builder (shared) v3 ──
+/* ── VelOzity Pinpoint — weekly report workbook builder (shared) v4 ──
    The six sheets of Pinpoint_Report_<week>.xlsx, in one place.
 
    The logic lived in index.html, which is why the server could not produce the workbook and
@@ -46,7 +46,9 @@
     // the client's over-delivery tolerance, and those units at unit cost.
     'PO x SKU Summary': ['PO', 'SKU', 'Supplier Name', 'Facility Name', 'Freight Type',
       'Zendesk Ticket #', 'Mobile Bin Count', 'Mobile Bins', 'Planned', 'Applied',
-      'Discrepancy (Applied - Planned)', 'Unit Cost (USD)', 'Over Tolerance (units)', 'Over Tolerance Value (USD)'],
+      'Discrepancy (Applied - Planned)', 'Unit Cost (USD)', 'Over Tolerance (units)', 'Over Tolerance Value (USD)',
+      // The landed-cost elements of the over-tolerance units (same figures as the Supplier Discrepancy report):
+      'VAS (USD)', 'Freight (USD)', 'Customs (USD)', 'Duty (USD)', 'GST (USD)', 'Total Recoverable (USD)'],
     'SKU Summary': ['PO', 'Supplier Name', 'Facility Name', 'Freight Type', 'Zendesk Ticket #',
       'Planned', 'Applied', 'Discrepancy (Applied - Planned)'],
     'Mobile Bins': ['Supplier', 'PO', 'Mobile_Bin', 'Weight_kg', 'Units'],
@@ -83,7 +85,26 @@
     const n = Number(p.cost); return Number.isFinite(n) ? n : null;
   }
 
-  function poSkuRows(plan, recRows, tolerance) {
+  // Landed-cost elements for the units over tolerance, from the week's per-unit averages (supplied by the
+  // caller; computed server-side from the client's invoices — see over_delivery.js, whose arithmetic this
+  // mirrors line for line). An element with no average is blank, never zero; the total sums what is known.
+  function landed(over, cost, mode, rates) {
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const blank = { 'VAS (USD)': '', 'Freight (USD)': '', 'Customs (USD)': '', 'Duty (USD)': '', 'GST (USD)': '', 'Total Recoverable (USD)': '' };
+    if (!rates) return blank;
+    const m = rates[mode === 'air' ? 'air' : 'sea'] || null;
+    const vasPer = rates.vas && rates.vas.per_unit != null ? rates.vas.per_unit + (mode === 'air' && m && m.labels ? m.labels : 0) : null;
+    const frPer = m ? m.freight : null, cuPer = m ? m.customs : null;
+    const dutyPer = cost != null ? Math.round(cost * (Number(rates.duty_pct) || 0) / 100 * 10000) / 10000 : null;
+    const gstPer = (vasPer != null || frPer != null) ? Math.round(((vasPer || 0) + (frPer || 0)) * 0.10 * 10000) / 10000 : null;
+    if (!(over > 0)) return { 'VAS (USD)': 0, 'Freight (USD)': 0, 'Customs (USD)': 0, 'Duty (USD)': 0, 'GST (USD)': 0, 'Total Recoverable (USD)': 0 };
+    const v = (per) => per == null ? '' : r2(per * over);
+    const parts = { goods: cost == null ? null : r2(cost * over), vas: v(vasPer), freight: v(frPer), customs: v(cuPer), duty: v(dutyPer), gst: v(gstPer) };
+    const total = r2(Object.values(parts).reduce((a, x) => a + (typeof x === 'number' ? x : 0), 0));
+    return { 'VAS (USD)': parts.vas, 'Freight (USD)': parts.freight, 'Customs (USD)': parts.customs, 'Duty (USD)': parts.duty, 'GST (USD)': parts.gst, 'Total Recoverable (USD)': total };
+  }
+
+  function poSkuRows(plan, recRows, tolerance, rates) {
     const byPS = new Map(), binsByPS = new Map();
 
     for (const r of recRows || []) {
@@ -136,6 +157,7 @@
         'Unit Cost (USD)': cost == null ? '' : cost,
         'Over Tolerance (units)': over,
         'Over Tolerance Value (USD)': (over > 0 && cost != null) ? Math.round(over * cost * 100) / 100 : (over > 0 ? '' : 0),
+        ...landed(over, cost, /^air/i.test(str(p.freight_type || p.freight || '').trim()) ? 'air' : 'sea', rates),
       });
     }
     return out;
@@ -528,6 +550,7 @@
    *   shipmentSummary  /summary/shipment_summary rows
    *   shipmentDetail   /summary/shipment_detail rows
    *   tolerance        over-delivery tolerance in units per PO x SKU line (client term; default 5)
+   *   rates            the week's per-unit landed-cost averages ({vas, sea, air, gst_pct, duty_pct}); omit → blank columns
    * @returns {{sheets:object, counts:object, missing:string[], filename:string}}
    */
   function build(input) {
@@ -540,7 +563,7 @@
 
     const sheets = {
       'Applied UIDs': appliedUidRows(i.appliedUids),
-      'PO x SKU Summary': poSkuRows(plan, i.poSkuRows, i.tolerance),
+      'PO x SKU Summary': poSkuRows(plan, i.poSkuRows, i.tolerance, i.rates),
       'SKU Summary': skuSummaryRows(joinPoProgress(plan, byPO), plan),
       'Mobile Bins': mobileBinRows(plan, i.records, i.bins),
       // Supplied by the caller where it already has them (the screen fetches the endpoints),
@@ -568,6 +591,6 @@
     appliedUidRows, poSkuRows, skuSummaryRows, mobileBinRows,
     shipmentSummaryRows, shipmentDetailRows, joinPoProgress, unitsByPo,
     buildShipmentSummary, buildShipmentDetail, cbmPerCarton,
-    overTolerance, unitCost, poSkuRows,
+    overTolerance, unitCost, poSkuRows, landed,
   };
 });

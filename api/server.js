@@ -5985,7 +5985,9 @@ app.get('/summary/po_sku',
       ORDER BY po_number, sku_code
     `).all(...params);
 
-    return res.json({ from: from || null, to: to || null, status, over_delivery_tolerance: overDeliveryToleranceFor(curClient()), rows: rows.map(r => ({ po: r.po, sku: r.sku, units: Number(r.units || 0) })) });
+    // The week's per-unit landed-cost averages ride along for the PO x SKU Summary's recoverable columns.
+    let odRates = null; try { if (from) odRates = overDelivery.collect(curClient(), { week: from, period: 'week' }).rates; } catch (e) { console.warn('[po_sku] over-delivery rates:', e.message); }
+    return res.json({ from: from || null, to: to || null, status, over_delivery_tolerance: overDeliveryToleranceFor(curClient()), over_delivery_rates: odRates, rows: rows.map(r => ({ po: r.po, sku: r.sku, units: Number(r.units || 0) })) });
   } catch (e) {
     console.error('GET /summary/po_sku failed:', e);
     return res.status(500).json({ error: String(e?.message || e) });
@@ -21910,6 +21912,7 @@ app.listen(PORT, () => {
     try {
       const wiring = require('./weekly_wiring')({
         db, ExcelJS, curClient, overDeliveryToleranceFor,
+        overDeliveryRates: (client, ws) => overDelivery.collect(client, { week: ws, period: 'week' }).rates,
         REPORT_BUILDER: require('./report_builder'),
         APO_BUILDER: require('./apo_builder'),
         receivingSummary, discrepancyReport, internal: internalAuth,
