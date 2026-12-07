@@ -216,13 +216,16 @@ module.exports = function ({ app, db, authenticateRequest, requireRole, requireI
       for (const [size, e] of Object.entries(perSize)) { const a26 = avg(e.all), a8 = avg(e.rec); out.sea[size] = { units_per_container: e.rec.length >= 3 ? a8 : a26, units_26w: a26, units_8w: a8, containers_26w: e.all.length, containers_8w: e.rec.length, basis: e.rec.length >= 3 ? 'last 8 weeks' : '26 weeks' }; }
       // price per container from invoice lines: container rate + customs per container, by size
       const invClient = hasCol('fin_invoices', 'client_id');
-      const lines = db.prepare(`SELECT i.week_start, l.description, l.unit_label, l.rate FROM fin_invoice_lines l JOIN fin_invoices i ON i.id = l.invoice_id WHERE UPPER(i.type) = 'SEA' AND i.week_start >= ? ${invClient ? 'AND i.client_id = ?' : ''}`).all(...(invClient ? [since, client] : [since]));
+      const lines = db.prepare(`SELECT i.week_start, i.currency, l.description, l.unit_label, l.rate FROM fin_invoice_lines l JOIN fin_invoices i ON i.id = l.invoice_id WHERE UPPER(i.type) = 'SEA' AND i.week_start >= ? ${invClient ? 'AND i.client_id = ?' : ''}`).all(...(invClient ? [since, client] : [since]));
+      // Invoices are USD; the currency is read off them rather than assumed, and the most common one wins.
+      const curCount = {}; for (const l of lines) { const cc = String(l.currency || 'USD').toUpperCase(); curCount[cc] = (curCount[cc] || 0) + 1; }
+      const invCurrency = Object.entries(curCount).sort((a, b) => b[1] - a[1]).map(x => x[0])[0] || 'USD';
       const customs = new Map(); for (const l of lines) { const m = /^Customs Clearance - (.+)$/i.exec(String(l.description || '')); if (m) customs.set(l.week_start + '|' + m[1].trim(), Number(l.rate) || 0); }
       const price = {};
       for (const l of lines) { const m = /^Container (.+)$/i.exec(String(l.description || '')); if (!m) continue; const size = /20/.test(String(l.unit_label || '')) ? '20' : '40'; const total = (Number(l.rate) || 0) + (customs.get(l.week_start + '|' + m[1].trim()) || 0); if (!total) continue;
         const e = price[size] || (price[size] = { all: [], rec: [] }); e.all.push(total); if (l.week_start >= recent) e.rec.push(total); }
       const avg2 = (a) => a.length ? r2(a.reduce((x, y) => x + y, 0) / a.length) : null;
-      for (const [size, e] of Object.entries(price)) { const p26 = avg2(e.all), p8 = avg2(e.rec); const v = Math.max(p26 || 0, p8 || 0); out.sea[size] = { ...(out.sea[size] || {}), price_per_container: v || null, price_26w: p26, price_8w: p8, price_n: e.all.length, price_basis: (p8 || 0) >= (p26 || 0) ? 'last 8 weeks' : '26 weeks', currency: 'AUD' }; }
+      for (const [size, e] of Object.entries(price)) { const p26 = avg2(e.all), p8 = avg2(e.rec); const v = Math.max(p26 || 0, p8 || 0); out.sea[size] = { ...(out.sea[size] || {}), price_per_container: v || null, price_26w: p26, price_8w: p8, price_n: e.all.length, price_basis: (p8 || 0) >= (p26 || 0) ? 'last 8 weeks' : '26 weeks', currency: invCurrency }; }
     } catch (e) { out.source.sea_error = String(e.message || e); }
     try {
       const aq = db.prepare("SELECT chargeable_kg, gross_weight_kg, cbm, units, decided_at FROM air_quote WHERE client_id = ? AND state = 'approved' AND decided_at >= ? AND units > 0").all(client, since);
@@ -255,13 +258,13 @@ module.exports = function ({ app, db, authenticateRequest, requireRole, requireI
       // Invoice lines first (container rate + customs, by size); the signals price-per-week table as the fallback.
       const prof = unitProfile(client); let pushed = false;
       for (const size of ['40', '20']) { const sp = prof.sea[size]; if (!sp || !sp.price_per_container) continue; pushed = true;
-        out.push({ mode: 'Sea', kind: 'history', origin: origins[0] || null, container_size: size, price: sp.price_per_container, currency: sp.currency || 'AUD', price_basis: 'per_container', transit_days: (lanes.get('Sea') || {}).transit_p50 || null, service: `From history · ${sp.price_n} invoiced ${size}'`, carrier: null,
+        out.push({ mode: 'Sea', kind: 'history', origin: origins[0] || null, container_size: size, price: sp.price_per_container, currency: sp.currency || 'USD', price_basis: 'per_container', transit_days: (lanes.get('Sea') || {}).transit_p50 || null, service: `From history · ${sp.price_n} invoiced ${size}'`, carrier: null,
           basis: `sea invoice lines · ${sp.price_n} × ${size}' in 26 weeks · 26-wk avg ${sp.price_26w}${sp.price_8w ? ` · 8-wk avg ${sp.price_8w}` : ''} (container rate + customs) · using ${sp.price_basis}${sp.units_per_container ? ` · ${sp.units_per_container} units per ${size}' (${sp.basis})` : ''}` }); }
       if (!pushed) try {
         const wk = db.prepare("SELECT week_start, price, containers FROM signal_price_week WHERE client_id = ? AND mode = 'Sea' AND containers > 0 AND price > 0").all(client);
         const sum = (rows) => { const pr = rows.reduce((a, r) => a + Number(r.price), 0), c = rows.reduce((a, r) => a + Number(r.containers), 0); return c ? pr / c : null; };
         const w26 = sum(wk), w8 = sum(wk.filter(r => r.week_start >= recent)); const p = pick(w26, w8);
-        if (p) out.push({ mode: 'Sea', kind: 'history', origin: origins[0] || null, container_size: '40', price: p.price, currency: 'AUD', price_basis: 'per_container', transit_days: (lanes.get('Sea') || {}).transit_p50 || null, service: `From history · ${wk.length} invoiced weeks`, carrier: null,
+        if (p) out.push({ mode: 'Sea', kind: 'history', origin: origins[0] || null, container_size: '40', price: p.price, currency: 'USD', price_basis: 'per_container', transit_days: (lanes.get('Sea') || {}).transit_p50 || null, service: `From history · ${wk.length} invoiced weeks`, carrier: null,
           basis: `sea invoices · ${wk.length} weeks, ${wk.reduce((a, r) => a + Number(r.containers), 0)} containers · 26-wk weighted ${r2(w26)}${w8 ? ` · 8-wk weighted ${r2(w8)}` : ''} · using ${p.used}` });
       } catch (_) {}
     }

@@ -12,7 +12,7 @@
 
 module.exports = function createWiring(deps) {
   const {
-    db, ExcelJS, curClient,
+    db, ExcelJS, curClient, overDeliveryToleranceFor,
     REPORT_BUILDER, APO_BUILDER,
     receivingSummary, discrepancyReport, internal,
     iconicPublisher, logEmail, pulseNarrative, logger,
@@ -75,6 +75,7 @@ module.exports = function createWiring(deps) {
 
     const built = REPORT_BUILDER.build({
       weekStart: ws, appliedUids: records, plan, poSkuRows, records, bins,
+      tolerance: typeof overDeliveryToleranceFor === 'function' ? overDeliveryToleranceFor(curClient()) : 5,
       // shipmentSummary / shipmentDetail left out on purpose: the builder computes them from
       // plan, records and bins, verified against two published weeks.
     });

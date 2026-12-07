@@ -1,4 +1,4 @@
-/* ── VelOzity Pinpoint — weekly report workbook builder (shared) v1 ──
+/* ── VelOzity Pinpoint — weekly report workbook builder (shared) v2 ──
    The six sheets of Pinpoint_Report_<week>.xlsx, in one place.
 
    The logic lived in index.html, which is why the server could not produce the workbook and
@@ -41,9 +41,12 @@
 
   const COLUMNS = {
     'Applied UIDs': ['Date Applied', 'Mobile Bin', 'SSCC Label', 'PO Number', 'SKU Code', 'UID'],
+    // The three columns after Discrepancy were added Dec 2026 (appended, so scripts that read the
+    // original eleven by position are unaffected): the plan's unit cost, units above planned +
+    // the client's over-delivery tolerance, and those units at unit cost.
     'PO x SKU Summary': ['PO', 'SKU', 'Supplier Name', 'Facility Name', 'Freight Type',
       'Zendesk Ticket #', 'Mobile Bin Count', 'Mobile Bins', 'Planned', 'Applied',
-      'Discrepancy (Applied - Planned)'],
+      'Discrepancy (Applied - Planned)', 'Unit Cost (USD)', 'Over Tolerance (units)', 'Over Tolerance Value (USD)'],
     'SKU Summary': ['PO', 'Supplier Name', 'Facility Name', 'Freight Type', 'Zendesk Ticket #',
       'Planned', 'Applied', 'Discrepancy (Applied - Planned)'],
     'Mobile Bins': ['Supplier', 'PO', 'Mobile_Bin', 'Weight_kg', 'Units'],
@@ -68,7 +71,19 @@
   // ── Sheet 2 ──
   // Accepts either the summary shape { po, sku, units } or raw records, because the screen
   // has historically passed both.
-  function poSkuRows(plan, recRows) {
+  // Units above planned + tolerance on a line; never negative. Tolerance is a client term (default 5).
+  function overTolerance(planned, applied, tolerance) {
+    const t = Number.isFinite(Number(tolerance)) && Number(tolerance) >= 0 ? Number(tolerance) : 5;
+    return Math.max(0, toNum(applied) - toNum(planned) - t);
+  }
+  // Plan cost as a number, or null when the plan carried none — a blank in the sheet, never a zero
+  // that would read as "free".
+  function unitCost(p) {
+    if (p == null || p.cost === null || p.cost === undefined || p.cost === '') return null;
+    const n = Number(p.cost); return Number.isFinite(n) ? n : null;
+  }
+
+  function poSkuRows(plan, recRows, tolerance) {
     const byPS = new Map(), binsByPS = new Map();
 
     for (const r of recRows || []) {
@@ -103,6 +118,8 @@
       const planned = toNum(p.target_qty);
       const applied = byPS.get(k) || 0;
       const binList = Array.from(binsByPS.get(k) || new Set()).sort();
+      const cost = unitCost(p);
+      const over = overTolerance(planned, applied, tolerance);
 
       out.push({
         'PO': po,
@@ -116,6 +133,9 @@
         'Planned': planned,
         'Applied': applied,
         'Discrepancy (Applied - Planned)': applied - planned,
+        'Unit Cost (USD)': cost == null ? '' : cost,
+        'Over Tolerance (units)': over,
+        'Over Tolerance Value (USD)': (over > 0 && cost != null) ? Math.round(over * cost * 100) / 100 : (over > 0 ? '' : 0),
       });
     }
     return out;
@@ -507,6 +527,7 @@
    *   bins             bin manifest, for weights
    *   shipmentSummary  /summary/shipment_summary rows
    *   shipmentDetail   /summary/shipment_detail rows
+   *   tolerance        over-delivery tolerance in units per PO x SKU line (client term; default 5)
    * @returns {{sheets:object, counts:object, missing:string[], filename:string}}
    */
   function build(input) {
@@ -519,7 +540,7 @@
 
     const sheets = {
       'Applied UIDs': appliedUidRows(i.appliedUids),
-      'PO x SKU Summary': poSkuRows(plan, i.poSkuRows),
+      'PO x SKU Summary': poSkuRows(plan, i.poSkuRows, i.tolerance),
       'SKU Summary': skuSummaryRows(joinPoProgress(plan, byPO), plan),
       'Mobile Bins': mobileBinRows(plan, i.records, i.bins),
       // Supplied by the caller where it already has them (the screen fetches the endpoints),
@@ -547,5 +568,6 @@
     appliedUidRows, poSkuRows, skuSummaryRows, mobileBinRows,
     shipmentSummaryRows, shipmentDetailRows, joinPoProgress, unitsByPo,
     buildShipmentSummary, buildShipmentDetail, cbmPerCarton,
+    overTolerance, unitCost,
   };
 });

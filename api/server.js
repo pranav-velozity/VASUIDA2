@@ -5985,7 +5985,7 @@ app.get('/summary/po_sku',
       ORDER BY po_number, sku_code
     `).all(...params);
 
-    return res.json({ from: from || null, to: to || null, status, rows: rows.map(r => ({ po: r.po, sku: r.sku, units: Number(r.units || 0) })) });
+    return res.json({ from: from || null, to: to || null, status, over_delivery_tolerance: overDeliveryToleranceFor(curClient()), rows: rows.map(r => ({ po: r.po, sku: r.sku, units: Number(r.units || 0) })) });
   } catch (e) {
     console.error('GET /summary/po_sku failed:', e);
     return res.status(500).json({ error: String(e?.message || e) });
@@ -12339,6 +12339,8 @@ app.use('/report', receivingSummary);
 const discrepancyReport = require('./discrepancy_report')({
   express, db, authenticateRequest, auditLog, curClient, ExcelJS,
   ncIncidentCost, ncRemedyRate, NC_REMEDY,
+  // Defined further down the file (after rateFor); read lazily so the mount order stays as it is.
+  overDelivery: () => overDelivery,
 });
 app.use('/report', discrepancyReport);
 
@@ -17476,6 +17478,10 @@ app.get('/report/supplier-discrepancy.xlsx',
     }
     if (showCost) s2.getColumn('cost').numFmt = '#,##0.00';
 
+    // Over-delivery above tolerance, priced at what the client paid — for the week, or the month when asked.
+    try { overDelivery.addSheets(wb, overDelivery.collect(c, { week, period: String(req.query.period || 'week'), supplier })); }
+    catch (e) { console.error('[report] over-delivery sheets failed:', e); const s3 = wb.addWorksheet('Over-delivery'); s3.addRow(['Over-delivery could not be computed: ' + String(e.message || e)]); }
+
     const tag = `${week}${supplier ? '_' + supplier.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 24) : ''}`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="VelOzity_NonCompliance_${tag}.xlsx"`);
@@ -17597,6 +17603,12 @@ app.get('/report/supplier-discrepancy',
     const trendSection = supAgg.size ? `<div class="note">Per-supplier totals across all weeks up to and including this one — recurring vendors and running exposure.</div>
       <table><thead><tr><th>Supplier</th><th class="num">Weeks with issues</th><th class="num">Incidents to date</th>${showCost ? '<th class="num">Cost to date</th>' : ''}</tr></thead><tbody>${trendRows}</tbody></table>` : `<p class="empty">No history yet.</p>`;
 
+    // Over-delivery above tolerance, priced at what the client paid (unit cost, VAS, freight, customs, duty, GST).
+    let odSection = '', odLabel = '';
+    try { const od = overDelivery.collect(_ncClient, { week, period: String(req.query.period || 'week'), supplier }); odLabel = od.period_label;
+      odSection = overDelivery.html(od, _ncEh, _ncMoney).html; }
+    catch (e) { odSection = `<p class="empty">Over-delivery could not be computed: ${_ncEh(String(e.message || e))}</p>`; }
+
     const html = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VelOzity Pinpoint — Supplier Discrepancy Report</title>
 <style>
@@ -17643,6 +17655,7 @@ th{font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:#AEAEB2;fon
   </div>
 
   <div class="page sec"><h2 class="sec-t">By Supplier</h2><div class="sec-s">One page per supplier — incidents, remedy, affected quantity and photo evidence</div>${supSection}</div>
+  <div class="page sec"><h2 class="sec-t">Over-delivery</h2><div class="sec-s">${_ncEh(odLabel)} — units above plan + tolerance, at what they cost to land: goods, VAS, freight, customs, duty, GST</div>${odSection}</div>
   <div class="page sec"><h2 class="sec-t">By Category</h2><div class="sec-s">Where the issues cluster across suppliers</div>${catSection}</div>
   <div class="page sec"><h2 class="sec-t">Carton Reconciliation</h2><div class="sec-s">Categorised vs uncategorised replaced cartons</div>${reconSection}</div>
   <div class="page sec"><h2 class="sec-t">Trend &amp; Cost to Date</h2><div class="sec-s">Per-supplier running totals</div>${trendSection}</div>
@@ -19945,6 +19958,20 @@ CREATE TABLE IF NOT EXISTS client_rate (
       db.prepare(`UPDATE client_rate SET invoice_type='CONFIG', gst_free=1
                   WHERE service_code='air_quote_markup'`).run();
     } catch (e) {}
+    // Over-delivery tolerance: a client term, not a billable line. Units above planned + tolerance on a
+    // PO x SKU line are "over tolerance" on the PO x SKU Summary and the Supplier Discrepancy report.
+    // Seeded for every VAS (labelling) client at 5 units; INSERT OR IGNORE keeps an edited value.
+    try {
+      for (const c of db.prepare(`SELECT client_id FROM client_capability WHERE capability='vas_labelling' AND enabled=1`).all())
+        ins.run(c.client_id, 'over_delivery_tolerance', 'Over-delivery tolerance', 'units per PO x SKU', 5, 'USD');
+      db.prepare(`UPDATE client_rate SET invoice_type='CONFIG', gst_free=1
+                  WHERE service_code='over_delivery_tolerance'`).run();
+      // Import duty % of unit cost, used only by the over-delivery recovery figures. 0 until the client gives a rate.
+      for (const c of db.prepare(`SELECT client_id FROM client_capability WHERE capability='vas_labelling' AND enabled=1`).all())
+        ins.run(c.client_id, 'import_duty_pct', 'Import duty', '% of unit cost', 0, 'USD');
+      db.prepare(`UPDATE client_rate SET invoice_type='CONFIG', gst_free=1
+                  WHERE service_code='import_duty_pct'`).run();
+    } catch (e) {}
 
     // Fulfilment clients (envelope model)
     for (const c of db.prepare(`SELECT client_id FROM client_capability WHERE capability='envelope_fulfilment' AND enabled=1`).all()) {
@@ -20427,6 +20454,13 @@ function clientInvoiceCode(clientId) {
   } catch (e) { return 'TIC'; }
 }
 
+// Over-delivery tolerance (units per PO x SKU line) — a client term kept on the rate card as CONFIG.
+function overDeliveryToleranceFor(clientId) {
+  const v = Number(rateFor(clientId, 'over_delivery_tolerance', 5));
+  return Number.isFinite(v) && v >= 0 ? Math.round(v) : 5;
+}
+// Over-delivery recovery figures, shared by the discrepancy workbook (both builders) and the printed report.
+const overDelivery = require('./over_delivery')({ db, rateFor, toleranceFor: overDeliveryToleranceFor });
 // Configured rate for a service, falling back to the historic literal so a missing or
 // blank rate can never silently zero an invoice line.
 function rateFor(clientId, code, fallback) {
@@ -20460,13 +20494,20 @@ app.post('/finance/rates', authenticateRequest, requireRole(['admin']), requireI
     if (mult !== null && (!Number.isFinite(mult) || mult < 0)) return res.status(400).json({ error: 'qty_multiplier must be a positive number' });
     if (b.qty_source && !QTY_SOURCES.includes(b.qty_source))
       return res.status(400).json({ error: 'unknown qty_source', allowed: QTY_SOURCES });
-    db.prepare(`INSERT INTO client_rate (client_id, service_code, label, unit, rate, currency, updated_at)
-                VALUES (?,?,?,?,?,?,datetime('now'))
-                ON CONFLICT(client_id, service_code) DO UPDATE SET
-                  rate=excluded.rate, label=COALESCE(excluded.label, label),
-                  unit=COALESCE(excluded.unit, unit), currency=COALESCE(excluded.currency, currency),
-                  updated_at=datetime('now')`)
-      .run(clientId, code, b.label || code, b.unit || 'unit', rate, b.currency || 'USD');
+    // A save from the Rates screen sends only the rate (and quantity fields): the label and unit it
+    // did not send must survive. The old upsert filled them with the code / 'unit' and so renamed a
+    // line on every save. Update what exists; insert with fallbacks only when the row is new.
+    const existing = db.prepare(`SELECT 1 x FROM client_rate WHERE client_id=? AND service_code=?`).get(clientId, code);
+    if (existing) {
+      db.prepare(`UPDATE client_rate SET rate=?, label=COALESCE(?, label), unit=COALESCE(?, unit),
+                    currency=COALESCE(?, currency), updated_at=datetime('now')
+                  WHERE client_id=? AND service_code=?`)
+        .run(rate, b.label || null, b.unit || null, b.currency || null, clientId, code);
+    } else {
+      db.prepare(`INSERT INTO client_rate (client_id, service_code, label, unit, rate, currency, updated_at)
+                  VALUES (?,?,?,?,?,?,datetime('now'))`)
+        .run(clientId, code, b.label || code, b.unit || 'unit', rate, b.currency || 'USD');
+    }
     if (b.qty_source) db.prepare(`UPDATE client_rate SET qty_source=? WHERE client_id=? AND service_code=?`).run(b.qty_source, clientId, code);
     if (mult !== null) db.prepare(`UPDATE client_rate SET qty_multiplier=? WHERE client_id=? AND service_code=?`).run(mult, clientId, code);
     res.json(db.prepare(`SELECT * FROM client_rate WHERE client_id=? AND service_code=?`).get(clientId, code));
@@ -21859,7 +21900,7 @@ app.listen(PORT, () => {
   } else {
     try {
       const wiring = require('./weekly_wiring')({
-        db, ExcelJS, curClient,
+        db, ExcelJS, curClient, overDeliveryToleranceFor,
         REPORT_BUILDER: require('./report_builder'),
         APO_BUILDER: require('./apo_builder'),
         receivingSummary, discrepancyReport, internal: internalAuth,
