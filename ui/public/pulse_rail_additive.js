@@ -1,4 +1,9 @@
-/* ── VelOzity Pinpoint — Pulse rail v9 ──
+/* ── VelOzity Pinpoint — Pulse rail v10 ──
+   v10: Layout toggle right of the logo — Dashboard (rail folded), Half (rail takes half the screen),
+        Conversational (rail is the whole page). Saved per person on the server (PUT /me/prefs,
+        keyed on the Clerk user id); clients start on Dashboard, VelOzity staff on Half, until they
+        choose. Dragging the handle still works and changes the view for the session only.
+        Products page — its own eyebrow and verbs; a brand or SKU pinned from the page.
    v9: page detection for Supplier performance and Simulator by hash (they left the top nav).
    v8: Simulator page — request verbs through get_requests / request_options / pick_option, and a request pin.
    v6: Performance page — its own eyebrow, verbs that go through get_signals, and a supplier pin.
@@ -28,8 +33,13 @@
   'use strict';
   const BRAND = '#990033', MID = '#6E6E73', LIGHT = '#AEAEB2', DARK = '#1C1C1E', OK = '#1F7A4D', AMBER = '#B07000';
   const W = 380, WW = 560, WF = 960, WC = 48, OVERLAY_BELOW = 1300;
-  const SIZES = { rail: W, wide: WW, focus: WF };
+  const SIZES = { rail: W, wide: WW, focus: WF, half: 0, full: 0 };   // half / full are computed from the viewport
   const focusW = () => Math.min(WF, Math.max(WW, window.innerWidth - 80));
+  const halfW = () => Math.max(W, Math.round(window.innerWidth / 2));
+  const fullW = () => window.innerWidth;
+  const sizeW = (sz) => sz === 'focus' ? focusW() : sz === 'half' ? halfW() : sz === 'full' ? fullW() : (SIZES[sz] || W);
+  const LAYOUTS = ['dashboard', 'half', 'conversational'];
+  const layoutOf = () => R.state.collapsed ? 'dashboard' : (R.state.size === 'full' ? 'conversational' : 'half');
 
   const css = `
     :root{--pr-w:${W}px;--pr-top:52px}
@@ -109,6 +119,16 @@
     #pr-dim{position:fixed;left:0;right:0;bottom:0;top:var(--pr-top);background:rgba(20,8,12,.42);backdrop-filter:blur(1.5px);z-index:44;display:none}
     body.pr-focus #pr-dim{display:block} body.pr-focus.pr-on main.vo-wrap{padding-right:calc(24px + ${W}px)!important}
     body.pr-focus #pr-rail{box-shadow:-24px 0 60px rgba(0,0,0,.22)}
+    body.pr-full.pr-on main.vo-wrap{visibility:hidden;padding-right:0!important}
+    body.pr-full #pr-rail{border-left:0}
+    body.pr-full #pr-rail .pr-handle{display:none}
+    body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:1120px;width:100%;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box}   /* a reading column, not a 1440 px line */
+    .pr-layout{display:none;align-items:center;gap:2px;margin-left:14px;padding:3px;background:#F5F5F7;border:.5px solid rgba(0,0,0,.06);border-radius:9px;flex:none}
+    body.pr-on .pr-layout{display:inline-flex}
+    .pr-layout button{width:30px;height:24px;border:0;border-radius:6px;background:transparent;color:${MID};cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;font-family:inherit}
+    .pr-layout button:hover{background:rgba(0,0,0,.05);color:${DARK}} .pr-layout button.on{background:#fff;color:${BRAND};box-shadow:0 1px 3px rgba(0,0,0,.12)}
+    .pr-layout svg{width:15px;height:15px;display:block}
+    @media(max-width:900px){.pr-layout{display:none!important}}
     .pr-snap{display:none;border:.5px solid rgba(255,255,255,.22);border-radius:8px;overflow:hidden;font-size:10.5px;flex:none}
     .pr-snap span{padding:4px 10px;color:rgba(255,255,255,.7);cursor:pointer} .pr-snap span.on{background:#fff;color:#5B0020;font-weight:600}
     .pr-close{display:none;width:26px;height:26px;border-radius:8px;border:.5px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;cursor:pointer;font-size:13px;flex:none;align-items:center;justify-content:center;padding:0}
@@ -171,10 +191,10 @@
   // ── where are we ──
   function pageKey() {
     const a = document.querySelector('.pn-nav-item.active'); const id = a ? a.id : '';
-    if (id === 'nav-receiving') return 'receiving'; if (id === 'nav-map') return 'transit'; if (location.hash === '#performance') return 'performance'; if (/^#simulator/.test(location.hash)) return 'simulator';
+    if (id === 'nav-receiving') return 'receiving'; if (id === 'nav-map') return 'transit'; if (location.hash === '#performance') return 'performance'; if (/^#simulator/.test(location.hash)) return 'simulator'; if (location.hash === '#products') return 'products';
     if (id === 'nav-weekhub' || !id) return 'weekhub'; return 'other';
   }
-  const PAGE_LABEL = { weekhub: 'Week Hub', receiving: 'Receiving', transit: 'Transit', performance: 'Supplier performance', simulator: 'Simulator', other: 'Pinpoint' };
+  const PAGE_LABEL = { weekhub: 'Week Hub', receiving: 'Receiving', transit: 'Transit', performance: 'Supplier performance', simulator: 'Simulator', products: 'Products', other: 'Pinpoint' };
   const weekLabel = () => { const ws = window.state && window.state.weekStart; if (!ws) return ''; const d = new Date(ws + 'T00:00:00Z'); if (isNaN(d)) return ''; const x = new Date(d); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7) + 3); const f = new Date(Date.UTC(x.getUTCFullYear(), 0, 4)); return 'W' + (1 + Math.round(((x - f) / 86400000 - 3 + ((f.getUTCDay() + 6) % 7)) / 7)); };
 
   // ── ask Pulse (same path as typing) ──
@@ -199,6 +219,10 @@
       head = pin.label + '.'; sub = 'Measured history — ask how reliable, how late, or what to expect.'; eyebrow = 'Pulse · Performance';
     } else if (pin && pin.page === 'simulator') {
       head = pin.label + '.'; sub = 'Ask where it stands, compare the options, or pick one.'; eyebrow = 'Pulse · Simulator';
+    } else if (pin && pin.page === 'products') {
+      head = pin.label + '.'; sub = 'Ask when it lands, why it is late, or what to tell the client.'; eyebrow = 'Pulse · Products';
+    } else if (page === 'products') {
+      head = 'Planned against promised.'; sub = 'Every SKU judged on the FC date first promised for its movement. Click a brand or a line to pin it.';
     } else if (page === 'simulator') {
       head = 'Options, priced and timed.'; sub = 'Ask VelOzity for a week or a month, or build options from history. I can raise the request for you.';
     } else if (page === 'performance') {
@@ -256,6 +280,19 @@
         V('chart', 'Compare options', 'price, days, cutoff', () => fire(`Compare the options on ${ref} on price and days against the need-by date, using measured lane history for the days. Which would you pick and why?`)),
         V('clock', 'Will it make the date?', 'measured transit', () => fire(`For each option on ${ref}, will it be in the Sydney FC by the need-by date on measured transit (P50 and P90), not the quoted days?`)),
         V('mail', 'Note for the team', 'two lines', () => fire(`Write two lines on ${ref} for the team: what was asked, what's on the table, what's next.`))];
+    }
+    if (pin && pin.page === 'products') {
+      const what = pin.label;
+      return [V('clock', 'When does it land?', 'planned vs current', () => fire(`When does ${what} land at the FC — the date first planned and the current date — and is it late?`)),
+        V('warning', 'Why late?', 'which movement', () => fire(`Is ${what} delayed, and if so which movement is carrying it and where is that movement now?`)),
+        V('list', 'What else is on it', 'same movement', () => fire(`What other products are on the same movement as ${what}?`)),
+        V('mail', 'Tell the client', 'two lines', () => fire(`Write two lines for the client on ${what}: planned FC date, current FC date, and what we are doing about it.`))];
+    }
+    if (page === 'products') {
+      return [V('warning', "What's delayed", 'worst first', () => fire('Which products are delayed against their planned FC receipt date, worst first, with units?')),
+        V('chart', 'By brand', 'on time share', () => fire('How is each brand tracking — units on time, delayed and delivered late?')),
+        V('clock', 'Landing this week', 'at the FC', () => fire('Which products land at the FC this week, and are any of them late?')),
+        V('list', 'Not booked yet', 'no movement', () => fire('Which planned products have no movement booked yet?'))];
     }
     if (page === 'simulator') {
       return [V('list', 'Open requests', 'where each stands', () => fire('What door-to-door requests are open and where does each stand? What needs my action?')),
@@ -326,7 +363,7 @@
     const h = rail.querySelector('.pr-handle'); let drag = null;
     h.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; drag = { x0: e.clientX, w0: rail.getBoundingClientRect().width, moved: false }; h.setPointerCapture(e.pointerId); rail.classList.add('dragging'); document.body.classList.add('pr-dragging'); e.preventDefault(); });
     h.addEventListener('pointermove', (e) => { if (!drag) return; const w = Math.max(WC, Math.min(focusW(), drag.w0 + (drag.x0 - e.clientX))); if (Math.abs(e.clientX - drag.x0) > 3) drag.moved = true; if (drag.moved) document.documentElement.style.setProperty('--pr-w', w + 'px'); });
-    const endDrag = (e) => { if (!drag) return; const d = drag; drag = null; rail.classList.remove('dragging'); document.body.classList.remove('pr-dragging'); try { h.releasePointerCapture(e.pointerId); } catch (_) {} if (!d.moved) return; const w = rail.getBoundingClientRect().width; if (w < 220) { setCollapsed(true); return; } const cands = [['rail', W], ['wide', WW], ['focus', focusW()]]; cands.sort((a, b) => Math.abs(a[1] - w) - Math.abs(b[1] - w)); if (R.state.collapsed) { R.state.collapsed = false; rail.classList.remove('collapsed'); try { localStorage.setItem('pulse_rail_collapsed', '0'); } catch (_) {} } setSize(cands[0][0]); };
+    const endDrag = (e) => { if (!drag) return; const d = drag; drag = null; rail.classList.remove('dragging'); document.body.classList.remove('pr-dragging'); try { h.releasePointerCapture(e.pointerId); } catch (_) {} if (!d.moved) return; const w = rail.getBoundingClientRect().width; if (w < 220) { setCollapsed(true); return; } const cands = [['rail', W], ['wide', WW], ['half', halfW()], ['focus', focusW()]]; cands.sort((a, b) => Math.abs(a[1] - w) - Math.abs(b[1] - w)); if (R.state.collapsed) { R.state.collapsed = false; rail.classList.remove('collapsed'); try { localStorage.setItem('pulse_rail_collapsed', '0'); } catch (_) {} } setSize(cands[0][0]); };
     h.addEventListener('pointerup', endDrag); h.addEventListener('pointercancel', endDrag);
     h.addEventListener('dblclick', () => setSize(R.state.size === 'focus' ? 'rail' : 'focus'));
     document.addEventListener('keydown', (e) => {
@@ -388,8 +425,9 @@
     layout();
   }
   function setSize(sz) {
-    if (!SIZES[sz]) sz = 'rail';
+    if (!(sz in SIZES)) sz = 'rail';
     R.state.size = sz; try { localStorage.setItem('pulse_rail_size', sz === 'focus' ? 'rail' : sz); } catch (_) {}
+    if (sz === 'full') { const m = document.getElementById('pr-user-menu'); if (m) m.classList.remove('open'); }
     if (R.el) { R.el.querySelectorAll('[data-snap] span').forEach(sp => sp.classList.toggle('on', sp.dataset.size === sz)); R.el.classList.toggle('collapsed', false); }
     if (sz !== 'rail' && R.state.collapsed) { R.state.collapsed = false; try { localStorage.setItem('pulse_rail_collapsed', '0'); } catch (_) {} }
     layout();
@@ -406,9 +444,44 @@
     let chosen = null; try { chosen = localStorage.getItem('pulse_rail_collapsed'); } catch (_) {}
     if (overlay && chosen == null && !R.state.collapsed) { R.state.collapsed = true; R.el && R.el.classList.add('collapsed'); }
     const focus = !R.state.collapsed && R.state.size === 'focus'; document.body.classList.toggle('pr-focus', focus);
-    const w = R.state.collapsed ? WC : (focus ? focusW() : SIZES[R.state.size] || W);
+    document.body.classList.toggle('pr-full', !R.state.collapsed && R.state.size === 'full');
+    const w = R.state.collapsed ? WC : sizeW(R.state.size);
     document.documentElement.style.setProperty('--pr-w', w + 'px');
+    paintLayoutToggle();
   }
+
+  // ── layout: Dashboard / Half / Conversational ──
+  function applyLayout(mode, persist) {
+    if (!LAYOUTS.includes(mode)) return;
+    if (mode === 'dashboard') setCollapsed(true);
+    else if (mode === 'half') setSize('half');
+    else setSize('full');
+    R.state.layout = mode;
+    if (persist) savePref({ layout: mode });
+  }
+  function paintLayoutToggle() {
+    const box = document.getElementById('pr-layout'); if (!box) return;
+    const cur = layoutOf(); box.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.layout === cur));
+  }
+  function buildLayoutToggle() {
+    if (document.getElementById('pr-layout')) return;
+    const brand = document.querySelector('.pn-nav .pn-brand'); if (!brand || !brand.parentElement) return;
+    const box = document.createElement('div'); box.id = 'pr-layout'; box.className = 'pr-layout'; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Layout');
+    const ic = { dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+      half: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><path d="M15.5 10h2M15.5 13h2"/></svg>',
+      conversational: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>' };
+    const title = { dashboard: 'Dashboard — Pulse folded to the edge', half: 'Half — the page and Pulse side by side', conversational: 'Conversational — Pulse is the page' };
+    box.innerHTML = LAYOUTS.map(m => `<button type="button" data-layout="${m}" title="${title[m]}" aria-label="${title[m]}">${ic[m]}</button>`).join('');
+    box.querySelectorAll('button').forEach(b => b.onclick = () => applyLayout(b.dataset.layout, true));
+    // Brand and toggle share one flex cell, so the header's space-between still centres the nav.
+    const wrap = document.createElement('div'); wrap.className = 'pr-brandwrap'; wrap.style.cssText = 'display:flex;align-items:center;flex:none';
+    brand.parentElement.insertBefore(wrap, brand); wrap.appendChild(brand); wrap.appendChild(box); paintLayoutToggle();
+  }
+  async function authHeaders() { let token = null; if (window.Clerk?.session) { try { token = await window.Clerk.session.getToken(); } catch (_) {} } const h = { 'Content-Type': 'application/json' }; if (token) h.Authorization = 'Bearer ' + token; if (window.pinpointClient) h['x-pinpoint-client'] = window.pinpointClient; return h; }
+  const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
+  async function loadPrefs() { try { const r = await fetch(apiBase() + '/me/prefs', { headers: await authHeaders() }); return r.ok ? await r.json() : null; } catch (_) { return null; } }
+  let _saveT = null;
+  function savePref(patch) { clearTimeout(_saveT); _saveT = setTimeout(async () => { try { await fetch(apiBase() + '/me/prefs', { method: 'PUT', headers: await authHeaders(), body: JSON.stringify(patch) }); } catch (_) {} }, 250); }
 
   // ── pins ──
   function setPin(pin, byUser) {
@@ -501,10 +574,10 @@
     // Tasks and meetings start folded in the rail; the minis above open them.
     ['pt-strip', 'pm-strip'].forEach(id => { const el = document.getElementById(id); if (el && el.classList.contains('open')) { const h = el.querySelector('.pt-head, .pm-head'); if (h) h.click(); else el.classList.remove('open'); } });
     const bar = document.getElementById('pulse-bar'); R.el.classList.toggle('hidden', !(bar && bar.classList.contains('visible')));
-    layout(); paint(); compactHeader();
+    layout(); paint(); compactHeader(); buildLayoutToggle();
     spend(); setInterval(spend, 5 * 60 * 1000);
     const chat = document.getElementById('pulse-chat'); if (chat) new MutationObserver(scheduleSpend).observe(chat, { childList: true });
-    console.log('[pulse-rail] v9 on');
+    console.log('[pulse-rail] v10 on');
   }
   function disable() { if (!R.state.on) return; release(); R.state.on = false; document.body.classList.remove('pr-on', 'pr-overlay', 'pr-hdr', 'pr-focus'); if (R.el) R.el.classList.add('hidden'); }
 
@@ -520,8 +593,11 @@
     R.state.ui = ui || { rail: true, header: true };
     let localOff = false; try { localOff = localStorage.getItem('pulse_rail') === 'off'; } catch (_) {}
     if (R.state.ui.rail === false || localOff) { console.log('[pulse-rail] off (' + (localOff ? 'local' : 'PULSE_RAIL') + ')'); return; }
+    // The saved layout (or the role default) decides how the rail opens; a drag during the session is not saved.
+    const prefs = await loadPrefs(); R.state.prefs = prefs;
     enable();
+    if (prefs && prefs.prefs && LAYOUTS.includes(prefs.prefs.layout)) applyLayout(prefs.prefs.layout, false);
   }
-  Object.assign(R, { setCollapsed, setSize, setPin, refresh: paint, page: pageKey, enable, disable, fire });
+  Object.assign(R, { setCollapsed, setSize, setPin, refresh: paint, page: pageKey, enable, disable, fire, applyLayout, layoutOf, loadPrefs });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

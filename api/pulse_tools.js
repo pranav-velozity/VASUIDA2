@@ -232,6 +232,32 @@ module.exports = function makePulseTools(deps) {
       },
     },
     {
+      name: 'get_products',
+      description: 'Which products (PO x SKU lines from the weekly plan, with brand, department, description, colour, size, style) are delayed, on time, delivered or not yet booked, judged against the planned FC receipt date of the consignment carrying them. Defaults to the last four plan weeks. Returns period tiles (lines and units per status, on-time units %, days late median/max), the delayed lines (worst first), and brand → department roll-ups. Use for "what is late", "is SKU X delayed", "how is brand Y tracking", "what lands this week". Weeks before the consignment cut-over have no movement model and report as untracked. Only the current client\'s data is ever returned.',
+      input_schema: { type: 'object', properties: {
+        from: { type: 'string', description: 'optional: first plan week, YYYY-MM-DD (defaults to three weeks ago)' },
+        to: { type: 'string', description: 'optional: last plan week, YYYY-MM-DD (defaults to this week)' },
+        status: { type: 'string', enum: ['delayed', 'on_time', 'delivered', 'not_booked', 'untracked'], description: 'optional: only lines in this status (delayed includes delivered-late)' },
+        q: { type: 'string', description: 'optional: text match on SKU, PO, description, brand, department, colour, size, style, supplier, ticket or container/AWB' },
+        supplier: { type: 'string', description: 'optional: exact supplier name' }, brand: { type: 'string', description: 'optional: exact brand' }, department: { type: 'string', description: 'optional: exact department code' },
+      } },
+      tier: 'read', roles: ['admin', 'ops', 'client'],
+      async run(a, ctx) {
+        const p = new URLSearchParams(); for (const k of ['from', 'to', 'status', 'q', 'supplier', 'brand', 'department']) if (a[k]) p.set(k, String(a[k]));
+        const r = await callRoute(ctx, 'GET', '/products/status' + (p.toString() ? '?' + p : ''));
+        if (!r.ok) return { error: r.error };
+        const d = r.data;
+        const line = (i) => ({ week: i.week_start, po: i.po, sku: i.sku, description: i.description, brand: i.brand, department: i.department, colour: i.colour || undefined, size: i.size || undefined, supplier: i.supplier, freight: i.freight,
+          planned_units: i.planned_units, applied_units: i.applied_units, status: i.status, delivered_late: i.delivered_late || undefined, days_late: i.days_late, planned_fc: i.planned_fc, current_fc: i.current_fc, actual_fc: i.actual_fc, reference: i.movement && i.movement.reference || undefined });
+        const items = d.items || [];
+        const worst = items.filter(i => i.status === 'delayed' || (i.status === 'delivered' && i.delivered_late)).sort((x, y) => (y.days_late || 0) - (x.days_late || 0) || y.planned_units - x.planned_units);
+        const shown = (a.status || a.q || a.supplier || a.brand || a.department) ? items.slice(0, 40) : worst.slice(0, 25);
+        return { from: d.from, to: d.to, weeks: d.weeks, weeks_without_plan: d.weeks_no_plan, cutover_week: d.cutover_week, summary: d.summary, total_lines: d.total_lines, total_units: d.total_units,
+          matched_lines: items.length, lines_shown: shown.length, lines: shown.map(line),
+          by_brand: (d.groups || []).slice(0, 12).map(g => ({ brand: g.brand, lines: g.lines, units: g.units, delayed_units: g.delayed.units + g.delivered_late.units, on_time_units_pct: g.on_time_units_pct, departments: (g.departments || []).slice(0, 6).map(x => ({ department: x.department, units: x.units, delayed_units: x.delayed.units + x.delivered_late.units })) })) };
+      },
+    },
+    {
       name: 'get_quote_intel',
       description: 'Pricing intelligence for one air quote (internal only): partner cost against the vendor\'s history, the client\'s usual sell per kg and per unit, the win curve by price position, the ceiling (lowest price the client has declined), and priced options — rate card, hold the average, best expected margin — each with sell, markup, gross margin, /kg and win likelihood. Use it for "what should we charge", "is this a margin opportunity", "what if we go 20%". Never do the arithmetic yourself; quote these figures. Sell and margin figures are never for the client or the partner.',
       input_schema: { type: 'object', properties: { ref: { type: 'string', description: 'quote reference like AQ-2611-003, or the quote id' } }, required: ['ref'] },

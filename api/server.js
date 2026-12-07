@@ -20490,6 +20490,52 @@ app.get('/report/supplier-timeliness.xlsx', authenticateRequest, requireClientOr
     res.send(buf);
   } catch (e) { console.error('[report] supplier timeliness failed:', e); res.status(500).json({ error: String(e.message || e) }); }
 });
+// ── Products: every planned PO x SKU judged against its planned FC receipt date, via the consignment
+// carrying its lane. Client-agnostic; read-only. Feeds the Products page and Pulse's get_products.
+const products = require('./products')({ db, consignments: consignmentRoutes._internals });
+app.get('/products/status', authenticateRequest, requireClientOrInternal, (req, res) => {
+  try {
+    const q = req.query || {};
+    for (const k of ['from', 'to']) if (q[k] && !/^\d{4}-\d{2}-\d{2}$/.test(String(q[k]))) return res.status(400).json({ error: `${k} must be YYYY-MM-DD` });
+    if (q.from && q.to && String(q.to) < String(q.from)) return res.status(400).json({ error: 'to must not be before from' });
+    const data = products.collect(curClient(), { from: q.from, to: q.to, status: q.status, supplier: q.supplier, brand: q.brand, department: q.department, q: q.q });
+    if (data.weeks.length > 26) return res.status(400).json({ error: 'range too long', message: 'Up to 26 weeks at a time.' });
+    res.json(data);
+  } catch (e) { console.error('[products] status failed:', e); res.status(500).json({ error: String(e.message || e) }); }
+});
+
+// ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
+// Conversational layout for now. Defaults by organisation type — clients land on the dashboard,
+// VelOzity staff on the half view — until the person picks one.
+db.exec(`CREATE TABLE IF NOT EXISTS user_pref (user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, key))`);
+const USER_PREFS = { layout: ['dashboard', 'half', 'conversational'] };
+function userPrefDefaults(req) {
+  let internal = false;
+  try { const t = tenancyResolve(req.auth && req.auth.orgId, req.auth && req.auth.orgRole); internal = !!(t && t.org_type === 'internal'); } catch (_) {}
+  return { layout: internal ? 'half' : 'dashboard' };
+}
+function userPrefs(req) {
+  const uid = req.auth && req.auth.userId; const out = { ...userPrefDefaults(req) }; const set = {};
+  if (uid) for (const r of db.prepare('SELECT key, value FROM user_pref WHERE user_id = ?').all(uid)) if (USER_PREFS[r.key] && USER_PREFS[r.key].includes(r.value)) { out[r.key] = r.value; set[r.key] = true; }
+  return { prefs: out, chosen: set, defaults: userPrefDefaults(req) };
+}
+app.get('/me/prefs', authenticateRequest, (req, res) => { try { res.json(userPrefs(req)); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
+app.put('/me/prefs', authenticateRequest, writeOpLimiter, (req, res) => {
+  try {
+    const uid = req.auth && req.auth.userId; if (!uid) return res.status(401).json({ error: 'no_user' });
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const up = db.prepare(`INSERT INTO user_pref (user_id, key, value, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`);
+    const del = db.prepare('DELETE FROM user_pref WHERE user_id = ? AND key = ?');
+    for (const [k, v] of Object.entries(body)) {
+      if (!USER_PREFS[k]) return res.status(400).json({ error: 'unknown_pref', message: `No preference called ${k}.` });
+      if (v === null || v === '') { del.run(uid, k); continue; }
+      if (!USER_PREFS[k].includes(v)) return res.status(400).json({ error: 'invalid', message: `${k} must be one of ${USER_PREFS[k].join(', ')}.` });
+      up.run(uid, k, v);
+    }
+    res.json(userPrefs(req));
+  } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+});
+
 // Configured rate for a service, falling back to the historic literal so a missing or
 // blank rate can never silently zero an invoice line.
 function rateFor(clientId, code, fallback) {
