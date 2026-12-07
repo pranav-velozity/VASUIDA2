@@ -17544,21 +17544,35 @@ app.get('/report/supplier-discrepancy',
 
     // ── sections ──
     const scopeLabel = supplier ? `Prepared for ${_ncEh(supplier)}` : 'All suppliers · Internal';
+    // Over-delivery above tolerance, priced at what the client paid (unit cost, VAS, freight, customs, duty, GST).
+    // Woven into the three sections rather than its own: a tile on the summary, lines on each supplier's page, a row by category.
+    let odH = null, odErr = '';
+    try { const od = overDelivery.collect(_ncClient, { week, period: String(req.query.period || 'week'), supplier }); odH = overDelivery.html(od, _ncEh, _ncMoney); }
+    catch (e) { odErr = String(e.message || e); }
+
     const execSection = `
       <div class="kpis">
         <div class="kpi"><div class="kl">Incidents</div><div class="kv">${incidents.length}</div><div class="ks">${bySup.size} supplier(s)</div></div>
         <div class="kpi"><div class="kl">Rework units</div><div class="kv">${reworkUnits.toLocaleString()}</div><div class="ks">per-unit categories</div></div>
         <div class="kpi"><div class="kl">Delivery cartons</div><div class="kv">${deliveryCartons.toLocaleString()}</div><div class="ks">per-carton categories</div></div>
         ${showCost ? `<div class="kpi"><div class="kl">Charge (this week)</div><div class="kv">${haveCost ? _ncMoney(totalCost) : '—'}</div><div class="ks">${haveCost ? '' : 'rates pending'}</div></div>` : ''}
-      </div>`;
+        ${odH ? odH.execTile : `<div class="kpi"><div class="kl">Over-delivery</div><div class="kv">—</div><div class="ks">${_ncEh(odErr || 'not computed')}</div></div>`}
+      </div>${odH ? odH.basis : ''}`;
 
     let supSection = '';
-    if (!incidents.length) {
-      supSection = `<p class="empty">No non-compliance incidents logged for ${_ncEh(_ncFmtWeek(week))}${supplier ? ' for ' + _ncEh(supplier) : ''}.</p>`;
+    const odBy = (odH && odH.bySupplier) || {};
+    const supNames = [...new Set([...bySup.keys(), ...Object.keys(odBy)])];
+    if (!supNames.length) {
+      supSection = `<p class="empty">No non-compliance incidents logged and no over-delivery above tolerance for ${_ncEh(_ncFmtWeek(week))}${supplier ? ' for ' + _ncEh(supplier) : ''}.</p>`;
     } else {
       // One page per supplier. A single continuous list made it impossible to send a
       // supplier their own section without redacting the rest of the document.
-      for (const [sup, list] of bySup) {
+      for (const sup of supNames) {
+        const list = bySup.get(sup) || [];
+        if (!list.length) {   // over-delivery only: the page carries that block alone
+          supSection += `<div class="sup"><div class="sup-h">${_ncEh(sup)} <span class="sup-n">no incidents this week</span></div><div class="kpis supk">${odBy[sup].kpi}</div>${odBy[sup].table}</div>`;
+          continue;
+        }
         const lblUnits = list.filter(i => i.remedy_type === 'labelling').reduce((a, i) => a + i.qty, 0);
         const ctnUnits = list.filter(i => i.remedy_type === 'carton_replacement').reduce((a, i) => a + i.qty, 0);
         const supCost  = list.reduce((a, i) => { const c = costOf(i); return c == null ? a : a + c; }, 0);
@@ -17570,6 +17584,7 @@ app.get('/report/supplier-discrepancy',
             <div class="kpi"><div class="kl">Carton replacement</div><div class="kv">${ctnUnits.toLocaleString()}</div><div class="ks">cartons replaced</div></div>
             ${showCost ? `<div class="kpi"><div class="kl">Charge (this week)</div><div class="kv">${supHasCost ? _ncMoney(supCost) : '—'}</div><div class="ks">${supHasCost ? '' : 'no chargeable remedy'}</div></div>` : ''}
             ${showCost && agg ? `<div class="kpi"><div class="kl">Charge to date</div><div class="kv">${agg.hasCost ? _ncMoney(agg.cost) : '—'}</div><div class="ks">across ${agg.weeks.size} week(s)</div></div>` : ''}
+            ${odBy[sup] ? odBy[sup].kpi : ''}
           </div>
           <table><thead><tr><th>Category</th><th>PO</th><th>SKU</th><th class="num">Qty</th><th>Remedy</th><th>Corrective action</th><th>Status</th><th>Evidence</th>${costHead}</tr></thead><tbody>
           ${list.map(i => `<tr>
@@ -17583,13 +17598,14 @@ app.get('/report/supplier-discrepancy',
             <td class="phc">${photosHtml(i) || '<span class="muted">—</span>'}</td>
             ${costCell(i)}
           </tr>`).join('')}
-          </tbody></table></div>`;
+          </tbody></table>${odBy[sup] ? odBy[sup].table : ''}</div>`;
       }
     }
 
     const catRows = Array.from(byCat.values()).sort((a, b) => b.count - a.count).map(o =>
       `<tr><td>${_ncEh(o.label)}</td><td>${o.grain === 'carton' ? 'per carton' : 'per unit'}</td><td class="num">${o.count}</td><td class="num">${o.qty.toLocaleString()}</td>${showCost ? `<td class="num">${o.hasCost ? _ncMoney(o.cost) : '—'}</td>` : ''}</tr>`).join('');
-    const catSection = byCat.size ? `<table><thead><tr><th>Category</th><th>Grain</th><th class="num">Incidents</th><th class="num">Affected qty</th>${showCost ? '<th class="num">Cost</th>' : ''}</tr></thead><tbody>${catRows}</tbody></table>` : `<p class="empty">No categories to show.</p>`;
+    const odCat = odH && odH.categoryRow ? `<tr><td>${_ncEh(odH.categoryRow.label)}${showCost ? '' : ` <span class="muted">(recoverable ${_ncEh(_ncMoney(odH.categoryRow.cost))})</span>`}</td><td>per unit</td><td class="num">${odH.categoryRow.count} line(s)</td><td class="num">${odH.categoryRow.qty.toLocaleString()}</td>${showCost ? `<td class="num">${_ncMoney(odH.categoryRow.cost)}</td>` : ''}</tr>` : '';
+    const catSection = (byCat.size || odCat) ? `<table><thead><tr><th>Category</th><th>Grain</th><th class="num">Incidents</th><th class="num">Affected qty</th>${showCost ? '<th class="num">Cost</th>' : ''}</tr></thead><tbody>${catRows}${odCat}</tbody></table>` : `<p class="empty">No categories to show.</p>`;
 
     const reconRows = recon.filter(r => r.legacy > 0 || r.categorized > 0).map(r =>
       `<tr><td>${_ncEh(r.po_number)}</td><td>${_ncEh(r.supplier || '—')}</td><td class="num">${r.legacy}</td><td class="num">${r.categorized}</td><td class="num ${r.uncategorized > 0 ? 'amber' : ''}">${r.uncategorized}</td>${r.over_categorized ? '<td class="amber">⚑ review</td>' : '<td></td>'}</tr>`).join('');
@@ -17602,12 +17618,6 @@ app.get('/report/supplier-discrepancy',
       `<tr><td>${_ncEh(s)}</td><td class="num">${o.weeks.size}</td><td class="num">${o.count}</td>${showCost ? `<td class="num">${o.hasCost ? _ncMoney(o.cost) : '—'}</td>` : ''}</tr>`).join('');
     const trendSection = supAgg.size ? `<div class="note">Per-supplier totals across all weeks up to and including this one — recurring vendors and running exposure.</div>
       <table><thead><tr><th>Supplier</th><th class="num">Weeks with issues</th><th class="num">Incidents to date</th>${showCost ? '<th class="num">Cost to date</th>' : ''}</tr></thead><tbody>${trendRows}</tbody></table>` : `<p class="empty">No history yet.</p>`;
-
-    // Over-delivery above tolerance, priced at what the client paid (unit cost, VAS, freight, customs, duty, GST).
-    let odSection = '', odLabel = '';
-    try { const od = overDelivery.collect(_ncClient, { week, period: String(req.query.period || 'week'), supplier }); odLabel = od.period_label;
-      odSection = overDelivery.html(od, _ncEh, _ncMoney).html; }
-    catch (e) { odSection = `<p class="empty">Over-delivery could not be computed: ${_ncEh(String(e.message || e))}</p>`; }
 
     const html = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VelOzity Pinpoint — Supplier Discrepancy Report</title>
@@ -17622,7 +17632,7 @@ h1,h2{font-family:'DM Serif Display',Georgia,serif;font-weight:400;color:#990033
 .cover .rt{font-family:'DM Serif Display',serif;font-style:italic;font-size:26px;color:#6E6E73;margin-top:44px;}
 .cover .per{font-size:13px;color:#6E6E73;margin-top:8px;} .cover .meta{font-size:10px;color:#AEAEB2;letter-spacing:.08em;margin-top:26px;text-transform:uppercase;}
 .sec{margin:30px 0;} .sec-t{font-size:22px;margin:0 0 4px;} .sec-s{font-size:11px;color:#AEAEB2;margin-bottom:14px;}
-.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;} .kpi{border:0.5px solid rgba(0,0,0,0.1);border-radius:10px;padding:14px;}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;} .od-sub{font-size:11px;font-weight:600;color:#6E6E73;margin:14px 0 2px;} .kpi{border:0.5px solid rgba(0,0,0,0.1);border-radius:10px;padding:14px;}
 .kl{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:#AEAEB2;} .kv{font-family:'DM Serif Display',serif;font-size:26px;margin:4px 0;} .ks{font-size:10px;color:#6E6E73;}
 table{width:100%;border-collapse:collapse;margin:8px 0;} th,td{text-align:left;padding:7px 9px;border-bottom:0.5px solid rgba(0,0,0,0.07);font-size:11px;vertical-align:top;}
 th{font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:#AEAEB2;font-weight:600;} td.num,th.num{text-align:right;} tfoot td{border-top:1px solid rgba(0,0,0,0.15);}
@@ -17654,8 +17664,7 @@ th{font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:#AEAEB2;fon
     <div class="about"><b>About this report.</b> Non-compliance identified by VelOzity at receiving/VAS, by vendor. Rework categories are counted <b>per affected unit</b>; delivery-failure categories <b>per affected carton</b>. ${showCost ? 'Cost columns reflect per-category charges (blank where a rate is not yet set).' : 'Cost columns are omitted from this copy.'} Replaced-carton reasons reconcile against the receiving count (see Carton Reconciliation).</div>
   </div>
 
-  <div class="page sec"><h2 class="sec-t">By Supplier</h2><div class="sec-s">One page per supplier — incidents, remedy, affected quantity and photo evidence</div>${supSection}</div>
-  <div class="page sec"><h2 class="sec-t">Over-delivery</h2><div class="sec-s">${_ncEh(odLabel)} — units above plan + tolerance, at what they cost to land: goods, VAS, freight, customs, duty, GST</div>${odSection}</div>
+  <div class="page sec"><h2 class="sec-t">By Supplier</h2><div class="sec-s">One page per supplier — incidents, remedy, affected quantity, photo evidence, and over-delivery above tolerance priced at landed cost</div>${supSection}</div>
   <div class="page sec"><h2 class="sec-t">By Category</h2><div class="sec-s">Where the issues cluster across suppliers</div>${catSection}</div>
   <div class="page sec"><h2 class="sec-t">Carton Reconciliation</h2><div class="sec-s">Categorised vs uncategorised replaced cartons</div>${reconSection}</div>
   <div class="page sec"><h2 class="sec-t">Trend &amp; Cost to Date</h2><div class="sec-s">Per-supplier running totals</div>${trendSection}</div>
