@@ -22,8 +22,9 @@
 module.exports = function mountDiscrepancyReport(deps) {
   const {
     express, db, authenticateRequest, auditLog, curClient, ExcelJS,
-    ncIncidentCost, ncRemedyRate, NC_REMEDY,
+    ncIncidentCost, ncRemedyRate, NC_REMEDY, overDelivery,
   } = deps;
+  const od = () => (typeof overDelivery === 'function' ? overDelivery() : overDelivery) || null;
 
   const router = express.Router();
 
@@ -155,6 +156,9 @@ module.exports = function mountDiscrepancyReport(deps) {
       { name: 'Incident Detail', rows: data.detail },
     ];
 
+    // Over-delivery above tolerance (goods value, VAS, freight, customs, duty, GST), week only here —
+    // the Monday pack is a weekly file. The month view is the on-demand report.
+    let overLines = 0;
     const counts = {};
     for (const def of sheets) {
       const sheet = wb.addWorksheet(def.name);
@@ -176,15 +180,21 @@ module.exports = function mountDiscrepancyReport(deps) {
       counts[def.name] = def.rows.length;
     }
 
+    try { const o = od(); if (o) { const d = o.collect(curClient(), { week: ws, period: 'week' }); Object.assign(counts, o.addSheets(wb, d)); overLines = d.lines.length; } }
+    catch (e) { console.error('[report] over-delivery sheets failed:', e); }
+
     const buffer = await wb.xlsx.writeBuffer();
     return {
       buffer: Buffer.from(buffer),
       filename: `Supplier_Discrepancy_${ws}${includeCost ? '_costed' : ''}.xlsx`,
-      counts, incidents: data.incidents, cost: includeCost,
+      counts, incidents: data.incidents, over_lines: overLines, cost: includeCost,
     };
   }
 
-  router.get('/supplier-discrepancy.xlsx', authenticateRequest,
+  // The on-demand download from the report modal carries a short-lived ?token= and no bearer, and is
+  // served by the app-level handler registered after this router. This route is the weekly job's
+  // (loopback auth), so a token request is handed on rather than refused here with a 401.
+  router.get('/supplier-discrepancy.xlsx', (req, res, next) => (req.query && req.query.token ? next('router') : next()), authenticateRequest,
     auditLog('report_supplier_discrepancy_xlsx'), async (req, res) => {
     try {
       const ws = mondayOf(String(req.query.week || '').trim());
@@ -202,7 +212,7 @@ module.exports = function mountDiscrepancyReport(deps) {
       }
 
       const built = await buildWorkbook(ws, { cost });
-      if (!built.incidents) {
+      if (!built.incidents && !built.over_lines) {
         return res.status(409).json({ error: 'no_data',
           message: 'No discrepancies recorded for week ' + ws + '.' });
       }
@@ -216,7 +226,7 @@ module.exports = function mountDiscrepancyReport(deps) {
     }
   });
 
-  console.log('[report] supplier discrepancy workbook v1 mounted');
+  console.log('[report] supplier discrepancy workbook v2 mounted');
   router.buildWorkbook = buildWorkbook;
   return router;
 };

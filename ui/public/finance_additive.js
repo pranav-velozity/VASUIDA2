@@ -695,9 +695,25 @@ async function renderRatesTab(){
     const groups={};
     rows.forEach(r=>{(groups[r.invoice_type||'VAS']=groups[r.invoice_type||'VAS']||[]).push(r);});
     const GROUP={VAS:'VAS invoice lines',SEA:'Sea invoice lines',AIR:'Air invoice lines',
-                 FREIGHT:'Sea &amp; Air invoice lines'};
-    const section=(type,list)=>
-      '<div style="margin-top:18px;">'
+                 FREIGHT:'Sea &amp; Air invoice lines',CONFIG:'Client terms'};
+    // CONFIG rows are settings (markup %, over-delivery tolerance): a value and a unit, never a quantity source — they are never invoiced.
+    const CONFIG_HINT={over_delivery_tolerance:'Units above planned + tolerance on a PO × SKU line count as over-delivery on the PO x SKU Summary and the Supplier Discrepancy report.',
+                       air_quote_markup:'Added on top of partner cost when an air quote is priced.'};
+    const section=(type,list)=>type==='CONFIG'
+      ? '<div style="margin-top:18px;">'
+        +'<div style="font-size:11px;font-weight:700;color:'+DARK+';text-transform:uppercase;letter-spacing:.06em;">Client terms</div>'
+        +'<div style="font-size:10px;color:'+LIGHT+';margin-bottom:8px;">Settings that shape pricing and reports for this client. They never appear on an invoice.</div>'
+        +'<table style="width:100%;border-collapse:collapse;">'
+        +'<thead><tr>'+['Term','Value','Unit',''].map(h=>'<th style="text-align:left;padding:6px 8px;border-bottom:0.5px solid rgba(0,0,0,0.08);font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:'+LIGHT+';">'+h+'</th>').join('')+'</tr></thead><tbody>'
+        +list.map(r=>'<tr>'
+          +'<td style="padding:8px;border-bottom:0.5px solid rgba(0,0,0,0.05);font-size:12px;font-weight:600;">'+esc(r.label||r.service_code)
+            +'<div style="font-size:9px;color:'+LIGHT+';font-weight:400;max-width:520px;">'+esc(CONFIG_HINT[r.service_code]||r.service_code)+'</div></td>'
+          +'<td style="padding:8px;border-bottom:0.5px solid rgba(0,0,0,0.05);"><input data-f="rate" data-code="'+esc(r.service_code)+'" type="number" step="1" min="0" value="'+(r.rate==null?'':r.rate)+'" style="width:84px;border:0.5px solid rgba(0,0,0,0.15);border-radius:7px;padding:6px 8px;font-size:12px;"></td>'
+          +'<td style="padding:8px;border-bottom:0.5px solid rgba(0,0,0,0.05);font-size:11px;color:'+MID+';">'+esc(r.unit)+'</td>'
+          +'<td style="padding:8px;border-bottom:0.5px solid rgba(0,0,0,0.05);text-align:right;"><button data-save-rate="'+esc(r.service_code)+'" style="background:'+BRAND+';color:#fff;border:none;border-radius:7px;padding:6px 12px;font-size:11px;cursor:pointer;">Save</button></td>'
+          +'</tr>').join('')
+        +'</tbody></table></div>'
+      : '<div style="margin-top:18px;">'
       +'<div style="font-size:11px;font-weight:700;color:'+DARK+';text-transform:uppercase;letter-spacing:.06em;">'+(GROUP[type]||esc(type)+' invoice lines')+'</div>'
       +'<div style="font-size:10px;color:'+LIGHT+';margin-bottom:8px;">Each line bills its quantity source × multiplier × rate.</div>'
       +'<table style="width:100%;border-collapse:collapse;">'
@@ -718,7 +734,7 @@ async function renderRatesTab(){
       +'<div style="font-size:13px;font-weight:700;color:'+DARK+';">Rate card &middot; '+esc(d.client_id)+'<span style="font-weight:400;color:'+LIGHT+';font-size:11px;"> &middot; invoice code '+esc(d.invoice_code||'—')+'</span></div>'
       +'<div style="font-size:10px;color:'+LIGHT+';margin-top:2px;">This is the invoice template for this client. Creating an invoice fills these lines with the week\'s actual quantities.</div>'
       +'<div id="fin-rates-msg" style="margin-top:10px;"></div>'
-      +(rows.length?Object.keys(groups).sort().map(t=>section(t,groups[t])).join('')
+      +(rows.length?Object.keys(groups).sort((a,b)=>(a==='CONFIG')-(b==='CONFIG')||a.localeCompare(b)).map(t=>section(t,groups[t])).join('')
         :'<div style="color:'+LIGHT+';font-size:12px;text-align:center;padding:22px;">No rate card for this client yet.</div>')
       +'</div>'
       +'<div id="fin-billing-host" style="margin-top:14px;"></div>';
@@ -728,12 +744,10 @@ async function renderRatesTab(){
       const g=f=>host.querySelector('[data-f="'+f+'"][data-code="'+code+'"]');
       b.disabled=true; b.textContent='Saving…';
       try{
-        await api('/finance/rates',{method:'POST',body:JSON.stringify({
-          service_code:code,
-          rate:g('rate').value===''?null:Number(g('rate').value),
-          qty_source:g('qty_source').value,
-          qty_multiplier:Number(g('qty_multiplier').value)
-        })});
+        const payload={service_code:code, rate:g('rate').value===''?null:Number(g('rate').value)};
+        if(g('qty_source')) payload.qty_source=g('qty_source').value;
+        if(g('qty_multiplier')) payload.qty_multiplier=Number(g('qty_multiplier').value);
+        await api('/finance/rates',{method:'POST',body:JSON.stringify(payload)});
         el('fin-rates-msg').innerHTML='<div style="background:rgba(52,199,89,.1);border:0.5px solid rgba(52,199,89,.35);color:#1f7a34;border-radius:8px;padding:8px 10px;font-size:11px;">Saved '+esc(code)+'.</div>';
       }catch(e){
         el('fin-rates-msg').innerHTML='<div style="background:rgba(179,63,64,.08);border:0.5px solid rgba(179,63,64,.3);color:#B33F40;border-radius:8px;padding:8px 10px;font-size:11px;">'+esc(e.message||String(e))+'</div>';
