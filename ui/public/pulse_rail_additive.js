@@ -122,7 +122,15 @@
     body.pr-full.pr-on main.vo-wrap{visibility:hidden;padding-right:0!important}
     body.pr-full #pr-rail{border-left:0}
     body.pr-full #pr-rail .pr-handle{display:none}
-    body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:1120px;width:100%;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box}   /* a reading column, not a 1440 px line */
+    /* Conversational: one reading column; the chrome compacts like Focus; the composer sits under the last message and only pins to the bottom once the conversation fills the page */
+    body.pr-full #pr-rail{justify-content:flex-start}
+    body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:960px;width:100%!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box;align-self:center}
+    body.pr-full #pr-rail .pr-scroll{flex:0 1 auto;padding-top:0}
+    body.pr-full .pr-surface{border-radius:0 0 18px 18px;margin:0 0 0;padding:12px 20px}
+    body.pr-full .pr-snap{display:none!important}
+    body.pr-full #pulse-panel .pulse-chat{min-height:120px}
+    body.pr-full #pulse-bar{padding:4px 12px 16px!important}
+    body.pr-full .pr-close{display:inline-flex}
     .pr-layout{display:none;align-items:center;gap:2px;margin-left:14px;padding:3px;background:#F5F5F7;border:.5px solid rgba(0,0,0,.06);border-radius:9px;flex:none}
     body.pr-on .pr-layout{display:inline-flex}
     .pr-layout button{width:30px;height:24px;border:0;border-radius:6px;background:transparent;color:${MID};cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;font-family:inherit}
@@ -132,20 +140,20 @@
     .pr-snap{display:none;border:.5px solid rgba(255,255,255,.22);border-radius:8px;overflow:hidden;font-size:10.5px;flex:none}
     .pr-snap span{padding:4px 10px;color:rgba(255,255,255,.7);cursor:pointer} .pr-snap span.on{background:#fff;color:#5B0020;font-weight:600}
     .pr-close{display:none;width:26px;height:26px;border-radius:8px;border:.5px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;cursor:pointer;font-size:13px;flex:none;align-items:center;justify-content:center;padding:0}
-    body.pr-focus .pr-snap{display:inline-flex} body.pr-focus .pr-close{display:inline-flex} body.pr-focus .pr-fold{display:none}
-    body.pr-focus .pr-surface{border-radius:0;padding:10px 20px;margin:-12px -12px 0;flex-direction:row;align-items:center;gap:14px;display:flex}
-    body.pr-focus .pr-surface::after{top:-160px}
-    body.pr-focus .pr-surface .pr-row{display:contents}
-    body.pr-focus .pr-surface .pr-orb{width:34px;height:34px;order:0} body.pr-focus .pr-surface .pr-orb .c{inset:8px}
-    body.pr-focus .pr-eyebrow{flex:none;max-width:200px;order:1}
-    body.pr-focus .pr-head{font-size:19px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;order:2;position:relative}
-    body.pr-focus .pr-snap{order:3} body.pr-focus .pr-spk{order:4} body.pr-focus .pr-close{order:5}
-    body.pr-focus .pr-sub,body.pr-focus [data-sigs]{display:none}
-    body.pr-focus .pr-verbs{display:flex;flex-wrap:wrap;gap:8px;padding:0 8px}
-    body.pr-focus .pr-verb{flex-direction:row;align-items:center;gap:8px;padding:6px 12px 6px 6px;border-radius:12px}
-    body.pr-focus .pr-verb .pr-g{width:24px;height:24px;border-radius:7px} body.pr-focus .pr-verb small,body.pr-focus .pr-verb .n{display:none} body.pr-focus .pr-verb b{font-weight:500;font-size:12px}
-    body.pr-focus .pr-minis{display:flex;gap:8px;padding:0 8px} body.pr-focus .pr-mini{padding:6px 12px 6px 6px;border-radius:12px} body.pr-focus .pr-mini b{margin-left:4px}
-    body.pr-focus .pr-pin{margin:0 8px}
+    :is(body.pr-focus,body.pr-full) .pr-snap{display:inline-flex} :is(body.pr-focus,body.pr-full) .pr-close{display:inline-flex} :is(body.pr-focus,body.pr-full) .pr-fold{display:none}
+    :is(body.pr-focus,body.pr-full) .pr-surface{border-radius:0;padding:10px 20px;margin:-12px -12px 0;flex-direction:row;align-items:center;gap:14px;display:flex}
+    :is(body.pr-focus,body.pr-full) .pr-surface::after{top:-160px}
+    :is(body.pr-focus,body.pr-full) .pr-surface .pr-row{display:contents}
+    :is(body.pr-focus,body.pr-full) .pr-surface .pr-orb{width:34px;height:34px;order:0} :is(body.pr-focus,body.pr-full) .pr-surface .pr-orb .c{inset:8px}
+    :is(body.pr-focus,body.pr-full) .pr-eyebrow{flex:none;max-width:200px;order:1}
+    :is(body.pr-focus,body.pr-full) .pr-head{font-size:19px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;order:2;position:relative}
+    :is(body.pr-focus,body.pr-full) .pr-snap{order:3} :is(body.pr-focus,body.pr-full) .pr-spk{order:4} :is(body.pr-focus,body.pr-full) .pr-close{order:5}
+    :is(body.pr-focus,body.pr-full) .pr-sub,:is(body.pr-focus,body.pr-full) [data-sigs]{display:none}
+    :is(body.pr-focus,body.pr-full) .pr-verbs{display:flex;flex-wrap:wrap;gap:8px;padding:0 8px}
+    :is(body.pr-focus,body.pr-full) .pr-verb{flex-direction:row;align-items:center;gap:8px;padding:6px 12px 6px 6px;border-radius:12px}
+    :is(body.pr-focus,body.pr-full) .pr-verb .pr-g{width:24px;height:24px;border-radius:7px} :is(body.pr-focus,body.pr-full) .pr-verb small,:is(body.pr-focus,body.pr-full) .pr-verb .n{display:none} :is(body.pr-focus,body.pr-full) .pr-verb b{font-weight:500;font-size:12px}
+    :is(body.pr-focus,body.pr-full) .pr-minis{display:flex;gap:8px;padding:0 8px} :is(body.pr-focus,body.pr-full) .pr-mini{padding:6px 12px 6px 6px;border-radius:12px} :is(body.pr-focus,body.pr-full) .pr-mini b{margin-left:4px}
+    :is(body.pr-focus,body.pr-full) .pr-pin{margin:0 8px}
     body.pr-focus #pulse-panel{max-width:760px;width:100%;margin:0 auto!important;padding:0 20px!important;box-sizing:border-box}
     body.pr-focus #pulse-panel .pulse-msg{font-size:14px!important;line-height:1.6!important;max-width:80%!important}
     body.pr-focus #pulse-bar{max-width:760px;width:100%!important;margin:0 auto!important;box-sizing:border-box;padding:12px 20px 18px!important}
@@ -356,7 +364,7 @@
     document.body.appendChild(rail);
     R.el = rail;
     rail.querySelector('.pr-fold').onclick = () => setCollapsed(true);
-    rail.querySelector('[data-close]').onclick = () => setSize('rail');
+    rail.querySelector('[data-close]').onclick = () => setSize(R.state.size === 'full' ? 'half' : 'rail');
     rail.querySelectorAll('[data-snap] span').forEach(sp => { sp.onclick = () => setSize(sp.dataset.size); });
     const dim = document.createElement('div'); dim.id = 'pr-dim'; dim.onclick = () => setSize('rail'); document.body.appendChild(dim);
     // The handle: drag to any width, snap on release to the nearest of rail / wide / focus (or fold if dragged shut).

@@ -1,18 +1,21 @@
-/* ── VelOzity Pinpoint — Products v1 ──
-   What is landing, and when, at SKU grain. Every PO x SKU line of the weekly plan carries the
-   product attributes the client uploads (brand, department, description, colour, size, style);
-   the consignment carrying its lane says when it lands. The page judges each line against the FC
-   date first promised for that movement (its baseline) — delayed, on time, delivered (on time or
-   late), not booked — and rolls that up brand → department → SKU.
+/* ── VelOzity Pinpoint — Products v2 ──
+   v2: three views on one dataset — Dashboard (landing calendar, brands, delay spread, suppliers),
+       Journey (every movement on the board by stage, with what it carries) and List (brand →
+       product → size, with a product-type icon per style). A category strip on top filters all
+       three. A movement opens a journey modal: six milestones, promise vs now, what else is on it,
+       a jump to Transit Movements and a pin for Pulse. Download gives the same figures as xlsx.
+       Image hook: a plan row with image_url shows the picture on its product row; nothing is fetched.
+   v1: what is landing, and when, at SKU grain.
 
-   Client-agnostic: reads GET /products/status under the caller's own client. Nothing here is
-   estimated; a line with no movement says "not booked", a week before the consignment cut-over
-   says "untracked". No cost, no margin, no partner names.
+   Every planned PO x SKU line (brand, department, description, colour, size, style from the plan
+   upload) is judged against the FC date first promised for the movement carrying it (its baseline)
+   — delayed, on time, delivered (on time or late), not booked — read from GET /products/status.
+   Nothing here is estimated; no cost, no margin, no partner names.
 
-   Additive: injects a nav item after Transit Movements, owns #products, and wraps window.show
-   the same way the other pages do. Light theme, Pinpoint's own palette.
+   Additive: injects a nav item after Transit Movements, owns #products, and wraps window.show the
+   same way the other pages do. Light theme, Pinpoint's palette (ink, wine, lime, amber, red).
 
-   Test hook: window._products { state, open, render, setFilter } */
+   Test hook: window._products { state, open, render, setFilter, setView, openJourney } */
 (function () {
   'use strict';
   const el = id => document.getElementById(id);
@@ -21,36 +24,58 @@
   const pct = n => n == null ? '—' : (Math.round(Number(n) * 10) / 10) + '%';
   const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
   async function tok() { if (window.Clerk?.session) { try { return await window.Clerk.session.getToken(); } catch (e) {} } return null; }
+  async function headers() { const t = await tok(); const h = { 'Content-Type': 'application/json' }; if (t) h.Authorization = 'Bearer ' + t; if (window.pinpointClient) h['x-pinpoint-client'] = window.pinpointClient; return h; }
   async function req(path, opts) {
-    const t = await tok(), o = opts || {};
-    const headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
-    if (t) headers.Authorization = 'Bearer ' + t;
-    if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
-    const r = await fetch(apiBase() + path, { ...o, headers });
-    const txt = await r.text(); let d = null;
-    try { d = txt ? JSON.parse(txt) : null; } catch (e) { d = txt; }
+    const o = opts || {}; const r = await fetch(apiBase() + path, { ...o, headers: { ...(await headers()), ...(o.headers || {}) } });
+    const txt = await r.text(); let d = null; try { d = txt ? JSON.parse(txt) : null; } catch (e) { d = txt; }
     if (!r.ok) { const e = new Error((d && (d.message || d.error)) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
     return d;
   }
   const ymd = (d) => d.toISOString().slice(0, 10);
   const mondayOf = (s) => { const d = new Date(String(s) + 'T00:00:00Z'); if (isNaN(d)) return null; d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return ymd(d); };
   const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return ymd(d); };
+  const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
   const wk = (ws) => { const d = new Date(ws + 'T00:00:00Z'); if (isNaN(d)) return ws; const x = new Date(d); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7) + 3); const f = new Date(Date.UTC(x.getUTCFullYear(), 0, 4)); return 'W' + (1 + Math.round(((x - f) / 86400000 - 3 + ((f.getUTCDay() + 6) % 7)) / 7)); };
   const dmy = (iso) => { if (!iso) return '—'; const d = new Date(String(iso).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(iso).slice(0, 10) : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+  const dow = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'short', timeZone: 'UTC' });
 
-  const C = { card: '#fff', line: 'rgba(0,0,0,.08)', text: '#1C1C1E', mute: '#6E6E73', dim: '#8E8E93', faint: '#AEAEB2', wine: '#990033', mint: '#2E7D4F', sky: '#2F6FED', amber: '#C77A00', good: '#4A6A00', goodBg: '#EEF6D6', warnBg: '#FFF4D6', badBg: '#FBE9EE', tint: '#F2F2F0' };
+  // Pinpoint's palette — the ink, wine and the lime / amber / red the Week Hub and exec charts use.
+  const C = { ink: '#1C1C1E', mute: '#6E6E73', dim: '#8E8E93', faint: '#AEAEB2', line: 'rgba(0,0,0,.08)', tint: '#F5F5F7', wine: '#990033', lime: '#97DC21', amber: '#F5BD25', red: '#D61A3C', sky: '#2F6FED' };
   const STATUS = {
-    delayed: { label: 'Delayed', fg: '#990033', bg: '#FBE9EE' },
-    on_time: { label: 'On time', fg: '#2E7D4F', bg: '#EEF6D6' },
-    delivered: { label: 'Delivered', fg: '#1C1C1E', bg: '#E8E8E6' },
-    delivered_late: { label: 'Delivered late', fg: '#C77A00', bg: '#FFF4D6' },
-    not_booked: { label: 'Not booked', fg: '#6E6E73', bg: '#F2F2F0' },
-    untracked: { label: 'Untracked', fg: '#8E8E93', bg: '#F2F2F0' },
+    delayed: { label: 'Delayed', fg: '#B3122F', bg: '#FBE9EE', bar: C.red },
+    on_time: { label: 'On time', fg: '#4A6A00', bg: '#EEF6D6', bar: C.lime },
+    delivered: { label: 'Delivered', fg: C.ink, bg: '#E8E8E6', bar: '#3A3A3C' },
+    delivered_late: { label: 'Delivered late', fg: '#8A5A00', bg: '#FFF4D6', bar: C.amber },
+    not_booked: { label: 'Not booked', fg: C.mute, bg: C.tint, bar: '#D9D9D6' },
+    untracked: { label: 'Untracked', fg: C.dim, bg: C.tint, bar: '#EBEBED' },
   };
   const statusOf = (i) => i.status === 'delivered' && i.delivered_late ? 'delivered_late' : i.status;
+  const isLate = (i) => i.status === 'delayed' || (i.status === 'delivered' && i.delivered_late);
+  const CAT = { dress: 'Dresses', top: 'Tops', knit: 'Knitwear', outerwear: 'Outerwear', bottoms: 'Bottoms', shoes: 'Shoes', bag: 'Bags', accessory: 'Accessories', swim: 'Swim', active: 'Active', other: 'Other' };
+  const CAT_ORDER = ['dress', 'top', 'knit', 'outerwear', 'bottoms', 'shoes', 'bag', 'accessory', 'swim', 'active', 'other'];
+  const I = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const ICON = {
+    dress: I('<path d="M9 3l3 3 3-3"/><path d="M9 3v4l-2 3 1 2h8l1-2-2-3V3"/><path d="M8 12l-3 9h14l-3-9"/>'),
+    top: I('<path d="M8 4L4 7l2 4 2-1v10h8V10l2 1 2-4-4-3"/><path d="M8 4a4 2 0 0 0 8 0"/>'),
+    knit: I('<path d="M8 4L3 8l2 3 2-1v10h10V10l2 1 2-3-5-4"/><path d="M9 4a3 2 0 0 0 6 0"/><path d="M9 14h6M9 17h6"/>'),
+    outerwear: I('<path d="M9 3L3 7l2 4 2-1v11h4V9l1-2 1 2v12h4V10l2 1 2-4-6-4"/><path d="M12 7l-3-4M12 7l3-4"/>'),
+    bottoms: I('<path d="M6 3h12l1 18h-5l-2-10-2 10H5z"/><path d="M6 7h12"/>'),
+    shoes: I('<path d="M3 17c0-2 3-3 5-4l2-5 3 2c3 2 7 3 8 5v2H3z"/><path d="M3 17h18"/><path d="M10 8l1-3"/>'),
+    bag: I('<rect x="4" y="9" width="16" height="12" rx="2"/><path d="M8 9V7a4 4 0 0 1 8 0v2"/><path d="M4 13h16"/>'),
+    accessory: I('<circle cx="12" cy="13" r="5"/><path d="M8 5l4 3 4-3"/><path d="M12 8v0"/>'),
+    swim: I('<path d="M5 4l2 6a5 5 0 0 0 10 0l2-6"/><path d="M4 18c2-2 4-2 6 0s4 2 6 0 4-2 4 0"/>'),
+    active: I('<path d="M6 3h4l2 4 2-4h4l-2 6v12h-8V9z"/><path d="M8 21l-2-6M16 21l2-6"/>'),
+    other: I('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12h8M12 8v8"/>'),
+    ship: I('<path d="M3 17l2 3h14l2-3"/><path d="M4 17l1-5h14l1 5"/><path d="M7 12V8h10v4"/><path d="M12 8V5h3"/><path d="M2 20c2 1 4 1 6 0s4-1 6 0 4 1 6 0"/>'),
+    plane: I('<path d="M3 14l8-2 4-8h2l-2 8 6 2v2l-6-1-2 5h-2l1-5-8 1z"/>'),
+    box: I('<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>'),
+  };
+  const STAGES = [['packing_list_ready', 'Packing list'], ['origin_cleared', 'Origin cleared'], ['departed', 'Departed'], ['arrived', 'Arrived'], ['dest_cleared', 'Dest. cleared'], ['fc_receipt', 'FC receipt']];
+  const STAGE_LABEL = Object.fromEntries(STAGES);
 
-  const S = window._products = { state: { data: null, loading: false, err: null, from: null, to: null, status: '', q: '', supplier: '', brand: '', department: '', open: {}, isOpen: false } };
+  const S = window._products = { state: { data: null, loading: false, err: null, from: null, to: null, view: 'dashboard', category: '', status: '', q: '', supplier: '', brand: '', day: '', bucket: '', open: {}, modal: null, isOpen: false } };
   const st = S.state;
+  try { const v = localStorage.getItem('products_view'); if (['dashboard', 'journey', 'list'].includes(v)) st.view = v; } catch (_) {}
   const defaults = () => { const to = mondayOf(ymd(new Date())); return { from: addDays(to, -21), to }; };
 
   function styles() {
@@ -58,42 +83,92 @@
     const s = document.createElement('style'); s.id = 'prd-css';
     s.textContent = `
       #page-products{padding:0;}
-      .prd{color:${C.text};padding:4px 0 28px;} .prd *{box-sizing:border-box;}
+      .prd{color:${C.ink};padding:4px 0 28px;} .prd *{box-sizing:border-box;}
       .prd-eyebrow{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:${C.mute};font-weight:600;}
       .prd-h1{font-size:24px;font-weight:700;letter-spacing:-.02em;line-height:1.15;margin:4px 0 0;} .prd-h1 em{font-style:normal;color:${C.wine};}
       .prd-sub{font-size:12.5px;color:${C.mute};margin-top:6px;max-width:760px;}
       .prd-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px;}
       .prd-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
       .prd-ctl label{font-size:10.5px;color:${C.mute};display:flex;align-items:center;gap:5px;}
-      .prd-ctl input,.prd-ctl select{font:inherit;font-size:11.5px;color:${C.text};background:#fff;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:6px 9px;height:30px;}
+      .prd-ctl input,.prd-ctl select{font:inherit;font-size:11.5px;color:${C.ink};background:#fff;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:6px 9px;height:30px;}
       .prd-ctl input[type=search]{min-width:200px;}
-      .prd-btn{font:inherit;font-size:11.5px;font-weight:500;background:${C.text};color:#fff;border:none;border-radius:8px;padding:0 14px;height:30px;cursor:pointer;}
-      .prd-btn.ghost{background:#fff;color:${C.text};border:0.5px solid rgba(0,0,0,.18);}
-      .prd-chips{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 14px;}
-      .prd-chip{font-size:11px;font-weight:500;padding:5px 11px;border-radius:999px;border:0.5px solid rgba(0,0,0,.14);background:#fff;color:${C.mute};cursor:pointer;display:inline-flex;gap:6px;align-items:center;}
-      .prd-chip b{font-weight:600;color:${C.text};} .prd-chip.on{background:${C.text};color:#fff;border-color:${C.text};} .prd-chip.on b{color:#fff;}
-      .prd-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:18px;}
-      .prd-tile{background:${C.card};border:0.5px solid ${C.line};border-radius:12px;padding:12px 14px;}
-      .prd-tile .k{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:${C.mute};font-weight:600;} .prd-tile .v{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:4px;line-height:1.1;} .prd-tile .s{font-size:10.5px;color:${C.dim};margin-top:3px;}
-      .prd-tile.bad .v{color:${C.wine};} .prd-tile.warn .v{color:${C.amber};} .prd-tile.good .v{color:${C.mint};}
-      .prd-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:${C.tint};margin-top:8px;} .prd-bar i{display:block;height:100%;}
-      .prd-group{background:${C.card};border:0.5px solid ${C.line};border-radius:12px;margin-bottom:10px;overflow:hidden;}
-      .prd-grow{display:grid;grid-template-columns:18px minmax(160px,1.4fr) 1fr 90px 90px 90px;gap:12px;align-items:center;padding:11px 16px;cursor:pointer;border-bottom:0.5px solid rgba(0,0,0,.04);}
-      .prd-grow:hover{background:#FAFAF8;} .prd-grow .nm{font-size:12.5px;font-weight:600;} .prd-grow .nm small{font-weight:400;color:${C.dim};margin-left:6px;}
-      .prd-grow .num{font-size:11.5px;text-align:right;font-variant-numeric:tabular-nums;} .prd-grow .num small{display:block;font-size:9.5px;color:${C.dim};text-transform:uppercase;letter-spacing:.06em;}
-      .prd-grow .num.bad{color:${C.wine};font-weight:600;} .prd-grow .num.good{color:${C.mint};}
-      .prd-caret{width:14px;height:14px;transition:transform .15s;color:${C.dim};} .prd-grow.open .prd-caret{transform:rotate(90deg);}
-      .prd-dept .prd-grow{padding-left:34px;background:#FCFCFB;} .prd-dept .prd-grow .nm{font-weight:500;}
-      .prd-tbl{width:100%;border-collapse:collapse;font-size:11.5px;} .prd-tbl th{font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600;text-align:left;padding:7px 10px;border-bottom:0.5px solid ${C.line};background:#FAFAF8;white-space:nowrap;}
-      .prd-tbl td{padding:7px 10px;border-bottom:0.5px solid rgba(0,0,0,.04);vertical-align:top;} .prd-tbl tr:last-child td{border-bottom:none;} .prd-tbl td.r,.prd-tbl th.r{text-align:right;font-variant-numeric:tabular-nums;}
-      .prd-tbl td.sku{font-weight:600;white-space:nowrap;cursor:pointer;} .prd-tbl td.sku:hover{color:${C.wine};} .prd-tbl .d{color:${C.mute};font-size:10.5px;}
+      .prd-btn{font:inherit;font-size:11.5px;font-weight:500;background:${C.ink};color:#fff;border:none;border-radius:8px;padding:0 14px;height:30px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;}
+      .prd-btn.ghost{background:#fff;color:${C.ink};border:0.5px solid rgba(0,0,0,.18);} .prd-btn.wine{background:${C.wine};} .prd-btn svg{width:13px;height:13px;}
+      .prd-btn:disabled{opacity:.5;cursor:default;}
+      /* category strip */
+      .prd-cats{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 8px;margin:0 -2px 12px;scrollbar-width:thin;}
+      .prd-cat{flex:0 0 auto;min-width:104px;background:#fff;border:0.5px solid ${C.line};border-radius:12px;padding:10px 12px 9px;cursor:pointer;position:relative;transition:transform .15s,box-shadow .15s,border-color .15s;}
+      .prd-cat:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(0,0,0,.08);} .prd-cat.on{background:${C.ink};border-color:${C.ink};color:#fff;}
+      .prd-cat svg{width:22px;height:22px;color:${C.wine};display:block;} .prd-cat.on svg{color:#fff;}
+      .prd-cat .l{font-size:11px;font-weight:600;margin-top:7px;} .prd-cat .u{font-size:10px;color:${C.dim};margin-top:1px;font-variant-numeric:tabular-nums;} .prd-cat.on .u{color:rgba(255,255,255,.7);}
+      .prd-cat .beat{position:absolute;top:9px;right:9px;width:8px;height:8px;border-radius:50%;background:${C.red};} .prd-cat .beat::after{content:'';position:absolute;inset:-4px;border-radius:50%;border:2px solid ${C.red};opacity:0;animation:prd-ring 1.8s ease-out infinite;}
+      @keyframes prd-ring{0%{transform:scale(.5);opacity:.8}100%{transform:scale(1.6);opacity:0}}
+      @keyframes prd-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+      @keyframes prd-drift{0%{transform:translateX(0)}50%{transform:translateX(4px)}100%{transform:translateX(0)}}
+      @media(prefers-reduced-motion:reduce){.prd *{animation:none!important}}
+      /* tiles */
+      .prd-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px;}
+      .prd-tile{background:#fff;border:0.5px solid ${C.line};border-radius:12px;padding:12px 14px;position:relative;overflow:hidden;}
+      .prd-tile::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--acc,${C.faint});}
+      .prd-tile .k{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:${C.mute};font-weight:600;} .prd-tile .v{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:4px;line-height:1.1;display:inline-block;} .prd-tile .s{font-size:10.5px;color:${C.dim};margin-top:3px;}
+      .prd-tile.beat .v{animation:prd-pulse 2.4s ease-in-out infinite;transform-origin:left center;color:${C.wine};}
+      .prd-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:${C.tint};} .prd-bar i{display:block;height:100%;}
+      /* chips + view switch */
+      .prd-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px;}
+      .prd-chip{font-size:11px;font-weight:500;padding:5px 11px;border-radius:999px;border:0.5px solid rgba(0,0,0,.14);background:#fff;color:${C.mute};cursor:pointer;display:inline-flex;gap:6px;align-items:center;font-family:inherit;}
+      .prd-chip b{font-weight:600;color:${C.ink};} .prd-chip.on{background:${C.ink};color:#fff;border-color:${C.ink};} .prd-chip.on b{color:#fff;}
+      .prd-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--c);}
+      .prd-seg{display:inline-flex;background:${C.tint};border:0.5px solid rgba(0,0,0,.06);border-radius:9px;padding:3px;margin-left:auto;}
+      .prd-seg button{font:inherit;font-size:11px;font-weight:500;border:0;background:transparent;color:${C.mute};padding:5px 12px;border-radius:7px;cursor:pointer;} .prd-seg button.on{background:#fff;color:${C.wine};box-shadow:0 1px 3px rgba(0,0,0,.12);}
+      .prd-active{font-size:11px;color:${C.mute};display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:-6px 0 12px;} .prd-active span{background:#fff;border:0.5px solid ${C.line};border-radius:999px;padding:3px 9px;display:inline-flex;gap:6px;align-items:center;} .prd-active a{color:${C.wine};cursor:pointer;font-weight:600;}
+      /* dashboard */
+      .prd-grid{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin-bottom:12px;} .prd-grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;}
+      .prd-card{background:#fff;border:0.5px solid ${C.line};border-radius:12px;padding:14px 16px;min-width:0;}
+      .prd-card .t{font-size:12.5px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px;} .prd-card .t small{font-weight:400;color:${C.dim};font-size:10.5px;}
+      .prd-leg{display:flex;gap:12px;font-size:10px;color:${C.mute};margin-top:8px;flex-wrap:wrap;} .prd-leg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px;}
+      .prd-cal{width:100%;height:190px;display:block;margin-top:6px;} .prd-cal rect.d{cursor:pointer;} .prd-cal rect.d:hover{opacity:.8;} .prd-cal .today{animation:prd-pulse 2s ease-in-out infinite;transform-origin:center;}
+      .prd-hbar{display:grid;grid-template-columns:minmax(90px,140px) 1fr 60px;gap:10px;align-items:center;font-size:11.5px;padding:6px 0;border-bottom:0.5px solid rgba(0,0,0,.04);cursor:pointer;} .prd-hbar:hover .n{color:${C.wine};} .prd-hbar .n{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .prd-hbar .u{text-align:right;font-variant-numeric:tabular-nums;color:${C.mute};} .prd-hbar.on .n{color:${C.wine};font-weight:600;}
+      .prd-buck{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px;} .prd-buck div{border:0.5px solid ${C.line};border-radius:10px;padding:10px;cursor:pointer;text-align:center;} .prd-buck div:hover{border-color:${C.wine};} .prd-buck div.on{background:${C.ink};color:#fff;border-color:${C.ink};}
+      .prd-buck b{display:block;font-size:18px;font-weight:700;letter-spacing:-.02em;} .prd-buck small{font-size:10px;color:${C.dim};} .prd-buck div.on small{color:rgba(255,255,255,.7);} .prd-buck em{font-style:normal;font-size:10px;display:block;color:${C.mute};margin-top:2px;} .prd-buck div.on em{color:#fff;}
+      /* journey board */
+      .prd-board{display:grid;grid-template-columns:repeat(8,minmax(150px,1fr));gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px;}
+      .prd-col{background:${C.tint};border-radius:12px;padding:10px;min-height:160px;display:flex;flex-direction:column;gap:8px;} .prd-col .h{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:${C.mute};font-weight:600;display:flex;justify-content:space-between;align-items:center;} .prd-col .h b{font-size:12px;color:${C.ink};letter-spacing:0;text-transform:none;}
+      .prd-col .h small{display:block;font-weight:400;color:${C.dim};letter-spacing:0;text-transform:none;}
+      .prd-mv{background:#fff;border:0.5px solid ${C.line};border-radius:10px;padding:9px 10px;cursor:pointer;position:relative;transition:transform .15s,box-shadow .15s;} .prd-mv:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(0,0,0,.08);}
+      .prd-mv .r{font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:6px;} .prd-mv .r svg{width:14px;height:14px;color:${C.mute};flex:none;} .prd-mv.moving .r svg{animation:prd-drift 2.4s ease-in-out infinite;}
+      .prd-mv .m{font-size:10.5px;color:${C.mute};margin-top:3px;} .prd-mv .f{font-size:10.5px;margin-top:5px;display:flex;justify-content:space-between;align-items:center;} .prd-mv .f b{font-variant-numeric:tabular-nums;}
       .prd-pill{display:inline-block;font-size:10px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap;}
-      .prd-late{font-size:10px;color:${C.wine};margin-left:4px;}
-      .prd-note{background:${C.warnBg};border:0.5px solid rgba(199,122,0,.25);border-radius:10px;padding:9px 13px;font-size:11.5px;color:#7A4B00;margin-bottom:12px;}
+      .prd-mv .risk{position:absolute;top:8px;right:8px;width:7px;height:7px;border-radius:50%;background:${C.red};} .prd-mv .risk::after{content:'';position:absolute;inset:-4px;border-radius:50%;border:2px solid ${C.red};animation:prd-ring 1.8s ease-out infinite;}
+      .prd-mv .risk.amber{background:${C.amber};} .prd-mv .risk.amber::after{border-color:${C.amber};}
+      .prd-stub{background:#fff;border:0.5px dashed rgba(0,0,0,.14);border-radius:10px;padding:9px 10px;font-size:11px;color:${C.mute};cursor:pointer;} .prd-stub b{display:block;color:${C.ink};font-size:12px;}
+      /* list */
+      .prd-group{background:#fff;border:0.5px solid ${C.line};border-radius:12px;margin-bottom:10px;overflow:hidden;}
+      .prd-brand{display:grid;grid-template-columns:18px minmax(140px,1.2fr) 1fr 80px 80px 70px;gap:12px;align-items:center;padding:11px 16px;cursor:pointer;border-bottom:0.5px solid rgba(0,0,0,.04);} .prd-brand:hover{background:#FAFAF8;}
+      .prd-brand .nm{font-size:12.5px;font-weight:600;} .prd-brand .nm small{font-weight:400;color:${C.dim};margin-left:6px;}
+      .num{font-size:11.5px;text-align:right;font-variant-numeric:tabular-nums;} .num small{display:block;font-size:9.5px;color:${C.dim};text-transform:uppercase;letter-spacing:.06em;} .num.bad{color:${C.wine};font-weight:600;} .num.good{color:#4A6A00;}
+      .prd-caret{width:14px;height:14px;transition:transform .15s;color:${C.dim};} .open > .prd-caret,.prd-brand.open .prd-caret,.prd-prod.open .prd-caret{transform:rotate(90deg);}
+      .prd-prod{display:grid;grid-template-columns:18px 34px minmax(160px,1.6fr) minmax(90px,1fr) 70px 90px 110px 110px;gap:10px;align-items:center;padding:8px 16px 8px 30px;cursor:pointer;border-bottom:0.5px solid rgba(0,0,0,.04);background:#FCFCFB;} .prd-prod:hover{background:#F7F7F5;}
+      .prd-prod .ic{width:34px;height:34px;border-radius:9px;background:${C.tint};display:flex;align-items:center;justify-content:center;overflow:hidden;} .prd-prod .ic svg{width:18px;height:18px;color:${C.wine};} .prd-prod .ic img{width:100%;height:100%;object-fit:cover;}
+      .prd-prod .nm{font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .prd-prod .d{font-size:10.5px;color:${C.mute};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+      .prd-prod .mv{font-size:11px;color:${C.sky};cursor:pointer;} .prd-prod .mv:hover{text-decoration:underline;}
+      .prd-tbl{width:100%;border-collapse:collapse;font-size:11.5px;} .prd-tbl th{font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600;text-align:left;padding:6px 10px;border-bottom:0.5px solid ${C.line};background:#FAFAF8;white-space:nowrap;}
+      .prd-tbl td{padding:6px 10px;border-bottom:0.5px solid rgba(0,0,0,.04);} .prd-tbl td.r,.prd-tbl th.r{text-align:right;font-variant-numeric:tabular-nums;} .prd-tbl td.sku{font-weight:600;cursor:pointer;} .prd-tbl td.sku:hover{color:${C.wine};}
+      .prd-tbl-wrap{overflow-x:auto;padding-left:30px;background:#fff;} .prd-late{font-size:10px;color:${C.wine};margin-left:4px;}
+      .prd-note{background:#FFF4D6;border:0.5px solid rgba(199,122,0,.25);border-radius:10px;padding:9px 13px;font-size:11.5px;color:#7A4B00;margin-bottom:12px;}
       .prd-empty{text-align:center;color:${C.mute};padding:40px 20px;font-size:12.5px;}
-      .prd-tbl-wrap{overflow-x:auto;}
+      /* journey modal */
+      .prd-ov{position:fixed;inset:0;background:rgba(20,8,12,.42);backdrop-filter:blur(1.5px);z-index:9700;display:flex;align-items:center;justify-content:center;padding:20px;}
+      .prd-modal{background:#fff;border-radius:16px;width:min(920px,100%);max-height:92vh;overflow:auto;box-shadow:0 30px 80px rgba(0,0,0,.3);padding:20px 22px;position:relative;}
+      .prd-modal .x{position:absolute;top:12px;right:12px;width:28px;height:28px;border-radius:8px;border:0.5px solid ${C.line};background:#fff;cursor:pointer;font-size:14px;}
+      .prd-modal h3{margin:0;font-size:18px;font-weight:700;letter-spacing:-.02em;display:flex;align-items:center;gap:8px;} .prd-modal h3 svg{width:18px;height:18px;color:${C.wine};} .prd-modal .meta{font-size:11.5px;color:${C.mute};margin-top:4px;}
+      .prd-steps{display:grid;grid-template-columns:repeat(6,1fr);gap:0;margin:18px 0 6px;position:relative;} .prd-steps::before{content:'';position:absolute;left:8%;right:8%;top:11px;height:2px;background:${C.tint};}
+      .prd-step{text-align:center;position:relative;font-size:10.5px;} .prd-step .dot{width:24px;height:24px;border-radius:50%;margin:0 auto 6px;border:2px solid ${C.faint};background:#fff;display:flex;align-items:center;justify-content:center;position:relative;} .prd-step .dot svg{width:12px;height:12px;}
+      .prd-step.done .dot{background:${C.lime};border-color:${C.lime};color:#1C1C1E;} .prd-step.late .dot{background:${C.red};border-color:${C.red};color:#fff;} .prd-step.amended .dot{background:${C.amber};border-color:${C.amber};} .prd-step.next .dot{border-color:${C.wine};} .prd-step.next .dot::after{content:'';position:absolute;inset:-5px;border-radius:50%;border:2px solid ${C.wine};animation:prd-ring 1.8s ease-out infinite;}
+      .prd-step .l{font-weight:600;} .prd-step .p{color:${C.mute};} .prd-step .a{color:${C.ink};} .prd-step.late .a{color:${C.wine};font-weight:600;}
+      .prd-promise{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0;} .prd-promise div{background:${C.tint};border-radius:10px;padding:10px 12px;} .prd-promise .k{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:${C.mute};font-weight:600;} .prd-promise .v{font-size:16px;font-weight:700;margin-top:3px;} .prd-promise .v.bad{color:${C.wine};}
+      .prd-modal .acts{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;}
       body.pr-on #page-products .prd-tiles{grid-template-columns:repeat(auto-fit,minmax(130px,1fr));}
-      @media(max-width:900px){.prd-grow{grid-template-columns:18px 1fr 70px 70px;} .prd-grow .num:nth-child(5),.prd-grow .num:nth-child(6),.prd-grow .bars{display:none;}}
+      @media(max-width:1100px){.prd-grid,.prd-grid2{grid-template-columns:1fr;} .prd-prod{grid-template-columns:18px 34px 1fr 90px 90px;} .prd-prod > :nth-child(4),.prd-prod > :nth-child(5),.prd-prod > :nth-child(8){display:none;} .prd-brand{grid-template-columns:18px 1fr 80px 70px;} .prd-brand > :nth-child(3),.prd-brand > :nth-child(5){display:none;}}
     `;
     document.head.appendChild(s);
   }
@@ -135,147 +210,282 @@
         return;
       }
       st.isOpen = false; const s = el('page-products'); if (s) { s.classList.add('hidden'); s.style.display = 'none'; }
+      closeModal();
       if (typeof orig === 'function') return orig.apply(this, arguments);
     };
   }
 
   // ── data ──
   async function open(force) {
-    styles(); const s = section();
+    styles(); section();
     if (!st.from || !st.to) Object.assign(st, defaults());
     if (!st.data || force) {
       st.loading = true; st.err = null; render();
-      try {
-        const p = new URLSearchParams({ from: st.from, to: st.to });
-        st.data = await req('/products/status?' + p.toString());
-      } catch (e) { st.err = e; st.data = null; }
+      try { st.data = await req('/products/status?' + new URLSearchParams({ from: st.from, to: st.to })); }
+      catch (e) { st.err = e; st.data = null; }
       st.loading = false;
     }
     render();
   }
   S.open = open;
   S.setFilter = (patch) => { Object.assign(st, patch || {}); render(); };
+  S.setView = (v) => { st.view = v; try { localStorage.setItem('products_view', v); } catch (_) {} render(); };
+  async function download() {
+    const b = el('prd-dl'); if (b) { b.disabled = true; b.textContent = 'Building…'; }
+    try {
+      const p = new URLSearchParams({ from: st.from, to: st.to }); if (st.category) p.set('category', st.category); if (st.brand) p.set('brand', st.brand); if (st.supplier) p.set('supplier', st.supplier); if (st.status) p.set('status', st.status); if (st.q) p.set('q', st.q);
+      const r = await fetch(apiBase() + '/products/status.xlsx?' + p, { headers: await headers() }); if (!r.ok) throw new Error('HTTP ' + r.status);
+      const blob = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `Products_${st.from}_to_${st.to}.xlsx`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    } catch (e) { alert('Could not build the workbook: ' + (e.message || e)); }
+    finally { if (b) { b.disabled = false; b.innerHTML = DL_LABEL; } }
+  }
+  const DL_LABEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6"/><path d="M4 21h16"/></svg>Excel';
 
   // ── filters apply client-side on the loaded range, so a chip or a search never re-fetches ──
-  function filtered() {
-    const d = st.data; if (!d) return [];
+  const bucketOf = (d) => d == null || d <= 0 ? '' : d <= 3 ? '1-3' : d <= 7 ? '4-7' : d <= 14 ? '8-14' : '15+';
+  function filtered(ignore) {
+    const d = st.data; if (!d) return []; const ig = ignore || {};
     const q = st.q.trim().toLowerCase();
     return (d.items || []).filter(i => {
-      if (st.status && (st.status === 'delayed' ? !(i.status === 'delayed' || (i.status === 'delivered' && i.delivered_late)) : st.status === 'delivered' ? i.status !== 'delivered' : i.status !== st.status)) return false;
-      if (st.supplier && i.supplier !== st.supplier) return false;
-      if (st.brand && i.brand !== st.brand) return false;
-      if (st.department && i.department !== st.department) return false;
+      if (!ig.status && st.status && (st.status === 'delayed' ? !isLate(i) : st.status === 'delivered' ? i.status !== 'delivered' : i.status !== st.status)) return false;
+      if (!ig.category && st.category && i.category !== st.category) return false;
+      if (!ig.supplier && st.supplier && i.supplier !== st.supplier) return false;
+      if (!ig.brand && st.brand && i.brand !== st.brand) return false;
+      if (!ig.day && st.day && (i.actual_fc || i.current_fc) !== st.day) return false;
+      if (!ig.bucket && st.bucket && bucketOf(i.days_late) !== st.bucket) return false;
       if (q && ![i.sku, i.po, i.description, i.brand, i.department, i.colour, i.size, i.style, i.supplier, i.ticket, i.movement && i.movement.reference].some(v => String(v || '').toLowerCase().includes(q))) return false;
       return true;
     });
   }
   const sum = (arr, f) => arr.reduce((a, i) => a + (f(i) || 0), 0);
+  const by = (arr, f) => { const m = new Map(); for (const i of arr) { const k = f(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return [...m]; };
   function tally(rows) {
-    const t = { units: sum(rows, i => i.planned_units), lines: rows.length }; const u = (s) => sum(rows.filter(i => statusOf(i) === s), i => i.planned_units);
-    t.delayed = u('delayed') + u('delivered_late'); t.on_time = u('on_time') + u('delivered'); t.not_booked = u('not_booked') + u('untracked');
+    const t = { units: sum(rows, i => i.planned_units), lines: rows.length, applied: sum(rows, i => i.applied_units) }; const u = (s) => sum(rows.filter(i => statusOf(i) === s), i => i.planned_units);
+    t.delayed = u('delayed') + u('delivered_late'); t.on_time = u('on_time') + u('delivered'); t.not_booked = u('not_booked') + u('untracked'); t.delivered = u('delivered') + u('delivered_late');
     const judged = t.delayed + t.on_time; t.on_time_pct = judged ? Math.round(t.on_time / judged * 1000) / 10 : null;
+    const late = rows.filter(i => i.days_late > 0).map(i => i.days_late); t.worst = late.length ? Math.max(...late) : 0;
     return t;
   }
-  const bar = (t) => { const tot = Math.max(1, t.units); const seg = (n, c) => n ? `<i style="width:${(n / tot * 100).toFixed(1)}%;background:${c}"></i>` : ''; return `<div class="prd-bar">${seg(t.on_time, C.mint)}${seg(t.delayed, C.wine)}${seg(t.not_booked, '#D9D9D6')}</div>`; };
+  const bar = (t) => { const tot = Math.max(1, t.units); const seg = (n, c) => n ? `<i style="width:${(n / tot * 100).toFixed(1)}%;background:${c}"></i>` : ''; return `<div class="prd-bar">${seg(t.on_time, C.lime)}${seg(t.delayed, C.red)}${seg(t.not_booked, '#D9D9D6')}</div>`; };
+  // The status of a product (one style, many sizes): delayed if any size is, else delivered if all are, else on time / not booked.
+  function productStatus(rows) { const s = rows.map(statusOf); if (s.includes('delayed')) return 'delayed'; if (s.includes('delivered_late')) return 'delivered_late'; if (s.every(x => x === 'delivered')) return 'delivered'; if (s.includes('on_time')) return 'on_time'; if (s.includes('not_booked')) return 'not_booked'; return s[0] || 'untracked'; }
 
   // ── paint ──
   function render() {
     const s = section(); const d = st.data;
-    const chips = [['', 'All'], ['delayed', 'Delayed'], ['on_time', 'On time'], ['delivered', 'Delivered'], ['not_booked', 'Not booked']];
-    const counts = {}; if (d) for (const [k] of chips) counts[k] = (d.items || []).filter(i => !k || (k === 'delayed' ? (i.status === 'delayed' || (i.status === 'delivered' && i.delivered_late)) : i.status === k)).length;
+    const chips = [['', 'All', null], ['delayed', 'Delayed', C.red], ['on_time', 'On time', C.lime], ['delivered', 'Delivered', '#3A3A3C'], ['not_booked', 'Not booked', '#D9D9D6']];
+    const base = filtered({ status: true }); const counts = {}; for (const [k] of chips) counts[k] = base.filter(i => !k || (k === 'delayed' ? isLate(i) : i.status === k)).length;
     const opt = (list, cur, all) => `<option value="">${esc(all)}</option>` + (list || []).map(v => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
-    const sm = d ? d.summary : null;
-    const tiles = !sm ? '' : (() => {
-      const dl = sm.delayed.units + sm.delivered_late.units;
-      return `<div class="prd-tiles">
-        <div class="prd-tile"><div class="k">Planned units</div><div class="v">${nf(d.total_units)}</div><div class="s">${nf(d.total_lines)} PO × SKU lines · ${d.weeks.length} week${d.weeks.length === 1 ? '' : 's'}</div></div>
-        <div class="prd-tile ${sm.on_time_units_pct == null ? '' : sm.on_time_units_pct >= 90 ? 'good' : sm.on_time_units_pct >= 75 ? 'warn' : 'bad'}"><div class="k">On time</div><div class="v">${pct(sm.on_time_units_pct)}</div><div class="s">of judged units, against the planned FC date</div></div>
-        <div class="prd-tile ${dl ? 'bad' : ''}"><div class="k">Delayed</div><div class="v">${nf(dl)}</div><div class="s">${nf(sm.delayed.lines + sm.delivered_late.lines)} lines · ${nf(sm.delivered_late.units)} already landed late</div></div>
-        <div class="prd-tile ${sm.days_late_max ? 'warn' : ''}"><div class="k">Days late</div><div class="v">${sm.days_late_median == null ? '—' : nf(sm.days_late_median)}</div><div class="s">median · worst ${sm.days_late_max == null ? '—' : nf(sm.days_late_max) + ' days'}</div></div>
-        <div class="prd-tile"><div class="k">Delivered</div><div class="v">${nf(sm.delivered.units)}</div><div class="s">${nf(sm.delivered.lines)} line${sm.delivered.lines === 1 ? '' : 's'} received at the FC</div></div>
-        <div class="prd-tile"><div class="k">Not booked</div><div class="v">${nf(sm.not_booked.units)}</div><div class="s">${nf(sm.not_booked.lines)} line${sm.not_booked.lines === 1 ? '' : 's'} with no movement yet</div></div>
+    const rows = filtered(); const T = d ? tally(rows) : null;
+    const tiles = !T ? '' : `<div class="prd-tiles">
+        <div class="prd-tile" style="--acc:${C.ink}"><div class="k">Planned units</div><div class="v">${nf(T.units)}</div><div class="s">${nf(T.lines)} PO × SKU lines · ${d.weeks.length} week${d.weeks.length === 1 ? '' : 's'}</div></div>
+        <div class="prd-tile" style="--acc:${T.on_time_pct == null ? C.faint : T.on_time_pct >= 90 ? C.lime : T.on_time_pct >= 75 ? C.amber : C.red}"><div class="k">On time</div><div class="v">${pct(T.on_time_pct)}</div><div class="s">of judged units, against the planned FC date</div></div>
+        <div class="prd-tile${T.delayed ? ' beat' : ''}" style="--acc:${C.red}"><div class="k">Delayed</div><div class="v">${nf(T.delayed)}</div><div class="s">${nf(rows.filter(isLate).length)} lines · ${nf(sum(rows.filter(i => statusOf(i) === 'delivered_late'), i => i.planned_units))} already landed late</div></div>
+        <div class="prd-tile" style="--acc:${T.worst ? C.amber : C.faint}"><div class="k">Days late</div><div class="v">${(() => { const l = rows.filter(i => i.days_late > 0).map(i => i.days_late).sort((a, b) => a - b); return l.length ? nf(l[Math.floor(l.length / 2)]) : '—'; })()}</div><div class="s">median · worst ${T.worst ? nf(T.worst) + ' days' : '—'}</div></div>
+        <div class="prd-tile" style="--acc:#3A3A3C"><div class="k">Delivered</div><div class="v">${nf(T.delivered)}</div><div class="s">${nf(rows.filter(i => i.status === 'delivered').length)} line${rows.filter(i => i.status === 'delivered').length === 1 ? '' : 's'} received at the FC</div></div>
+        <div class="prd-tile" style="--acc:#D9D9D6"><div class="k">Not booked</div><div class="v">${nf(sum(rows.filter(i => i.status === 'not_booked'), i => i.planned_units))}</div><div class="s">${nf(rows.filter(i => i.status === 'not_booked').length)} line${rows.filter(i => i.status === 'not_booked').length === 1 ? '' : 's'} with no movement yet</div></div>
       </div>`;
-    })();
     const notes = [];
-    if (d && d.summary.untracked.lines) notes.push(`${nf(d.summary.untracked.units)} units in ${d.weeks.filter(w => w < d.cutover_week).length} week${d.weeks.filter(w => w < d.cutover_week).length === 1 ? '' : 's'} before ${wk(d.cutover_week)} have no movement model and are shown as untracked.`);
+    if (d && d.summary.untracked.lines) { const n = d.weeks.filter(w => w < d.cutover_week).length; notes.push(`${nf(d.summary.untracked.units)} units in ${n} week${n === 1 ? '' : 's'} before ${wk(d.cutover_week)} have no movement model and are shown as untracked.`); }
     if (d && d.weeks_no_plan.length && d.weeks_no_plan.length < d.weeks.length) notes.push(`No plan uploaded for ${d.weeks_no_plan.map(wk).join(', ')}.`);
+    const active = []; if (st.category) active.push(['category', CAT[st.category] || st.category]); if (st.brand) active.push(['brand', st.brand]); if (st.supplier) active.push(['supplier', st.supplier]); if (st.day) active.push(['day', 'landing ' + dmy(st.day)]); if (st.bucket) active.push(['bucket', st.bucket + ' days late']);
 
     s.innerHTML = `<div class="prd">
       <div class="prd-head">
         <div><div class="prd-eyebrow">Products</div><div class="prd-h1">What is landing, <em>and when</em></div>
-          <div class="prd-sub">Every planned PO × SKU judged against the FC receipt date first promised for the movement carrying it. Brand → department → SKU.</div></div>
+          <div class="prd-sub">Every planned PO × SKU judged against the FC receipt date first promised for the movement carrying it. Click a product type, a brand, a day or a movement to drill in.</div></div>
         <div class="prd-ctl">
           <label>From <input type="date" id="prd-from" value="${esc(st.from || '')}"></label>
           <label>To <input type="date" id="prd-to" value="${esc(st.to || '')}"></label>
           <button class="prd-btn" id="prd-go">Show</button>
+          ${d ? `<button class="prd-btn ghost" id="prd-dl" title="Download these figures as a workbook">${DL_LABEL}</button>` : ''}
         </div>
       </div>
-      ${st.err ? `<div class="prd-note" style="background:${C.badBg};border-color:rgba(153,0,51,.25);color:${C.wine}">${esc(st.err.message || 'Could not load')}</div>` : ''}
+      ${st.err ? `<div class="prd-note" style="background:#FBE9EE;border-color:rgba(153,0,51,.25);color:${C.wine}">${esc(st.err.message || 'Could not load')}</div>` : ''}
       ${st.loading ? `<div class="prd-empty">Loading…</div>` : ''}
-      ${d ? `${tiles}${notes.map(n => `<div class="prd-note">${esc(n)}</div>`).join('')}
-      <div class="prd-ctl">
-        <div class="prd-chips" style="margin:0">${chips.map(([k, l]) => `<button class="prd-chip${st.status === k ? ' on' : ''}" data-status="${k}">${l} <b>${nf(counts[k])}</b></button>`).join('')}</div>
+      ${d ? `${catsHtml()}${tiles}${notes.map(n => `<div class="prd-note">${esc(n)}</div>`).join('')}
+      <div class="prd-row">
+        ${chips.map(([k, l, c]) => `<button class="prd-chip${st.status === k ? ' on' : ''}" data-status="${k}">${c ? `<span class="dot" style="--c:${c}"></span>` : ''}${l} <b>${nf(counts[k])}</b></button>`).join('')}
         <select id="prd-brand">${opt(d.options.brands, st.brand, 'All brands')}</select>
-        <select id="prd-dept">${opt(d.options.departments, st.department, 'All departments')}</select>
         <select id="prd-supplier">${opt(d.options.suppliers, st.supplier, 'All suppliers')}</select>
         <input type="search" id="prd-q" placeholder="SKU, PO, description, container…" value="${esc(st.q)}">
+        <div class="prd-seg">${[['dashboard', 'Dashboard'], ['journey', 'Journey'], ['list', 'List']].map(([v, l]) => `<button data-view="${v}" class="${st.view === v ? 'on' : ''}">${l}</button>`).join('')}</div>
       </div>
-      <div style="height:14px"></div>
-      <div id="prd-groups">${groupsHtml(filtered())}</div>` : ''}
+      ${active.length ? `<div class="prd-active">Showing ${active.map(([k, l]) => `<span>${esc(l)} <a data-clear="${k}" title="Clear">✕</a></span>`).join('')}<a data-clear="all">clear all</a></div>` : ''}
+      <div id="prd-body">${bodyHtml(rows)}</div>` : ''}
     </div>`;
 
-    const go = () => { const f = el('prd-from').value, t = el('prd-to').value; if (!f || !t) return; st.from = mondayOf(f); st.to = mondayOf(t); if (st.to < st.from) { const x = st.from; st.from = st.to; st.to = x; } open(true); };
-    el('prd-go').onclick = go;
-    s.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { st.status = b.getAttribute('data-status'); render(); });
+    const go = () => { const f = el('prd-from').value, t = el('prd-to').value; if (!f || !t) return; st.from = mondayOf(f); st.to = mondayOf(t); if (st.to < st.from) { const x = st.from; st.from = st.to; st.to = x; } st.day = ''; open(true); };
+    el('prd-go').onclick = go; const dl = el('prd-dl'); if (dl) dl.onclick = download;
+    s.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { st.status = b.getAttribute('data-status'); if (st.status !== 'delayed') st.bucket = ''; render(); });
+    s.querySelectorAll('[data-view]').forEach(b => b.onclick = () => S.setView(b.getAttribute('data-view')));
+    s.querySelectorAll('[data-clear]').forEach(a => a.onclick = () => { const k = a.getAttribute('data-clear'); if (k === 'all') Object.assign(st, { category: '', brand: '', supplier: '', day: '', bucket: '', status: '', q: '' }); else st[k] = ''; render(); });
     const bind = (id, key) => { const x = el(id); if (x) x.onchange = () => { st[key] = x.value; render(); }; };
-    bind('prd-brand', 'brand'); bind('prd-dept', 'department'); bind('prd-supplier', 'supplier');
-    const q = el('prd-q'); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { st.q = q.value; const g = el('prd-groups'); if (g) { g.innerHTML = groupsHtml(filtered()); bindGroups(); } }, 160); }; }
-    bindGroups();
+    bind('prd-brand', 'brand'); bind('prd-supplier', 'supplier');
+    const q = el('prd-q'); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { st.q = q.value; const b = el('prd-body'); if (b) { b.innerHTML = bodyHtml(filtered()); bindBody(); } }, 160); }; }
+    bindBody();
   }
 
-  function groupsHtml(rows) {
-    if (!rows.length) return `<div class="prd-empty">${st.data && !st.data.total_lines ? 'No plan lines in this range.' : 'Nothing matches these filters.'}</div>`;
-    const by = (arr, f) => { const m = new Map(); for (const i of arr) { const k = f(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return [...m]; };
-    const order = (a, b) => (tally(b[1]).delayed - tally(a[1]).delayed) || (tally(b[1]).units - tally(a[1]).units);
-    const row = (key, name, sub, t, depth) => `<div class="prd-grow${st.open[key] ? ' open' : ''}" data-g="${esc(key)}">
-        <svg class="prd-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
-        <div class="nm">${esc(name)}<small>${esc(sub)}</small></div>
-        <div class="bars">${bar(t)}</div>
-        <div class="num"><small>units</small>${nf(t.units)}</div>
-        <div class="num ${t.delayed ? 'bad' : ''}"><small>delayed</small>${nf(t.delayed)}</div>
-        <div class="num ${t.on_time_pct != null && t.on_time_pct >= 90 ? 'good' : ''}"><small>on time</small>${pct(t.on_time_pct)}</div>
-      </div>`;
-    return by(rows, i => i.brand).sort(order).map(([brand, brows]) => {
-      const bk = 'b:' + brand, t = tally(brows);
-      let inner = '';
-      if (st.open[bk]) inner = by(brows, i => i.department).sort(order).map(([dept, drows]) => {
-        const dk = bk + '|d:' + dept, dt = tally(drows);
-        return `<div class="prd-dept">${row(dk, dept, drows.length + (drows.length === 1 ? ' line' : ' lines'), dt, 1)}${st.open[dk] ? tableHtml(drows) : ''}</div>`;
-      }).join('');
-      return `<div class="prd-group">${row(bk, brand, brows.length + (brows.length === 1 ? ' line' : ' lines'), t, 0)}${inner}</div>`;
-    }).join('');
+  // ── category strip ──
+  function catsHtml() {
+    const rows = filtered({ category: true }); const groups = new Map(by(rows, i => i.category)); const all = tally(rows);
+    const tile = (k, label, icon, t, on) => `<div class="prd-cat${on ? ' on' : ''}" data-cat="${esc(k)}" title="${esc(label)} — ${nf(t.units)} units${t.delayed ? ', ' + nf(t.delayed) + ' delayed' : ''}">${t.delayed ? '<span class="beat"></span>' : ''}${icon}<div class="l">${esc(label)}</div><div class="u">${nf(t.units)} u${t.delayed ? ` · <b style="color:${on ? '#fff' : C.wine}">${nf(t.delayed)}</b> late` : ''}</div></div>`;
+    return `<div class="prd-cats">${tile('', 'Everything', ICON.box, all, !st.category)}${CAT_ORDER.filter(c => groups.has(c)).map(c => tile(c, CAT[c], ICON[c], tally(groups.get(c)), st.category === c)).join('')}</div>`;
   }
-  function tableHtml(rows) {
-    const sorted = rows.slice().sort((a, b) => (b.days_late || 0) - (a.days_late || 0) || (a.week_start < b.week_start ? -1 : 1) || a.sku.localeCompare(b.sku));
-    return `<div class="prd-tbl-wrap"><table class="prd-tbl"><thead><tr><th>SKU</th><th>Product</th><th>PO</th><th>Week</th><th>Supplier</th><th>Mode</th><th class="r">Planned</th><th class="r">Applied</th><th>Planned FC</th><th>Current FC</th><th>Status</th><th>Movement</th></tr></thead><tbody>
-      ${sorted.map(i => { const k = statusOf(i), sc = STATUS[k] || STATUS.not_booked; const attrs = [i.colour, i.size, i.style].filter(Boolean).join(' · ');
-        return `<tr><td class="sku" data-pin="${esc(i.sku)}" title="Pin to Pulse">${esc(i.sku)}</td>
-          <td>${esc(i.description || '—')}${attrs ? `<div class="d">${esc(attrs)}</div>` : ''}</td>
-          <td>${esc(i.po)}</td><td>${esc(wk(i.week_start))}</td><td>${esc(i.supplier)}</td><td>${esc(i.freight)}</td>
+
+  function bodyHtml(rows) {
+    if (!rows.length) return `<div class="prd-empty">${st.data && !st.data.total_lines ? 'No plan lines in this range.' : 'Nothing matches these filters.'}</div>`;
+    return st.view === 'dashboard' ? dashHtml(rows) : st.view === 'journey' ? boardHtml(rows) : listHtml(rows);
+  }
+
+  // ── dashboard ──
+  function dashHtml(rows) {
+    const today = st.data.today;
+    // landing calendar: units by the day they now land (actual, else current), coloured by status; the promised day drawn as a thin line
+    const land = rows.filter(i => i.actual_fc || i.current_fc); const days = new Map(); const prom = new Map();
+    for (const i of land) { const k = i.actual_fc || i.current_fc; if (!days.has(k)) days.set(k, { on_time: 0, delayed: 0, delivered: 0, delivered_late: 0 }); days.get(k)[statusOf(i)] = (days.get(k)[statusOf(i)] || 0) + i.planned_units; if (i.planned_fc) prom.set(i.planned_fc, (prom.get(i.planned_fc) || 0) + i.planned_units); }
+    const keys = [...new Set([...days.keys(), ...prom.keys()])].sort(); let cal = '';
+    if (keys.length) {
+      let d0 = keys[0], d1 = keys[keys.length - 1]; if (dayDiff(d0, d1) > 42) { d0 = addDays(d1, -42); } const n = dayDiff(d0, d1) + 1;
+      const W = 1000, H = 190, padL = 36, padB = 26, padT = 10, bw = (W - padL - 8) / n; const max = Math.max(1, ...[...days.values()].map(v => Object.values(v).reduce((a, b) => a + b, 0)), ...prom.values());
+      const y = (v) => padT + (H - padT - padB) * (1 - v / max); let bars = '', line = '', ticks = '';
+      for (let k = 0; k < n; k++) {
+        const day = addDays(d0, k), x = padL + k * bw, v = days.get(day); let yy = H - padB;
+        if (v) for (const [s, c] of [['delivered', STATUS.delivered.bar], ['delivered_late', STATUS.delivered_late.bar], ['on_time', STATUS.on_time.bar], ['delayed', STATUS.delayed.bar]]) if (v[s]) { const h = (H - padT - padB) * v[s] / max; yy -= h; bars += `<rect class="d" data-day="${day}" x="${(x + 1).toFixed(1)}" y="${yy.toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${h.toFixed(1)}" fill="${c}" rx="1"${st.day === day ? ' stroke="#1C1C1E" stroke-width="1.5"' : ''}><title>${dmy(day)} · ${STATUS[s].label} ${nf(v[s])} units</title></rect>`; }
+        const p = prom.get(day); if (p) line += `<rect x="${(x + 1).toFixed(1)}" y="${(y(p) - 1).toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="2" fill="#1C1C1E" opacity=".55"><title>${dmy(day)} · promised ${nf(p)} units</title></rect>`;
+        if (k % Math.max(1, Math.round(n / 12)) === 0) ticks += `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 8}" font-size="9.5" fill="${C.dim}" text-anchor="middle">${dmy(day)}</text>`;
+        if (day === today) { bars += `<line x1="${(x + bw / 2).toFixed(1)}" x2="${(x + bw / 2).toFixed(1)}" y1="${padT}" y2="${H - padB}" stroke="${C.wine}" stroke-dasharray="3 3"/><circle class="today" cx="${(x + bw / 2).toFixed(1)}" cy="${padT}" r="4" fill="${C.wine}"/><text x="${(x + bw / 2 + 6).toFixed(1)}" y="${padT + 4}" font-size="9.5" fill="${C.wine}" font-weight="600">today</text>`; }
+      }
+      const gy = [0, 0.5, 1].map(f => `<line x1="${padL}" x2="${W - 8}" y1="${y(max * f).toFixed(1)}" y2="${y(max * f).toFixed(1)}" stroke="${C.line}"/><text x="${padL - 4}" y="${(y(max * f) + 3).toFixed(1)}" font-size="9.5" fill="${C.dim}" text-anchor="end">${nf(Math.round(max * f))}</text>`).join('');
+      cal = `<svg class="prd-cal" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${gy}${bars}${line}${ticks}</svg>
+        <div class="prd-leg"><span><i style="background:${C.lime}"></i>on time</span><span><i style="background:${C.red}"></i>delayed</span><span><i style="background:#3A3A3C"></i>delivered</span><span><i style="background:${C.amber}"></i>delivered late</span><span><i style="background:#1C1C1E;opacity:.55;height:3px;vertical-align:2px"></i>promised</span> <span style="margin-left:auto">click a day to see what lands</span></div>`;
+    } else cal = '<div class="prd-empty">Nothing with an FC date yet.</div>';
+    // brands
+    const brands = by(rows, i => i.brand).map(([b, r]) => [b, tally(r)]).sort((a, b) => b[1].delayed - a[1].delayed || b[1].units - a[1].units).slice(0, 10); const bmax = Math.max(1, ...brands.map(x => x[1].units));
+    const hb = (key, name, t, on, attr) => `<div class="prd-hbar${on ? ' on' : ''}" ${attr}><div class="n" title="${esc(name)}">${esc(name)}</div><div style="display:flex;height:10px;border-radius:3px;overflow:hidden;background:${C.tint};width:${(t.units / bmax * 100).toFixed(1)}%;min-width:4px"><i style="width:${(t.on_time / Math.max(1, t.units) * 100).toFixed(1)}%;background:${C.lime}"></i><i style="width:${(t.delayed / Math.max(1, t.units) * 100).toFixed(1)}%;background:${C.red}"></i><i style="flex:1;background:#D9D9D6"></i></div><div class="u">${nf(t.units)}${t.delayed ? ` <b style="color:${C.wine}">·${nf(t.delayed)}</b>` : ''}</div></div>`;
+    // delay spread
+    const late = rows.filter(i => i.days_late > 0); const buckets = ['1-3', '4-7', '8-14', '15+'].map(b => { const r = late.filter(i => bucketOf(i.days_late) === b); return { b, units: sum(r, i => i.planned_units), lines: r.length }; });
+    // suppliers
+    const sups = by(rows, i => i.supplier).map(([s, r]) => [s, tally(r)]).filter(x => x[1].delayed).sort((a, b) => b[1].delayed - a[1].delayed).slice(0, 8); const smax = Math.max(1, ...sups.map(x => x[1].units));
+    // landing next 7 days
+    const soon = rows.filter(i => !i.actual_fc && i.current_fc && i.current_fc >= today && dayDiff(today, i.current_fc) <= 7); const soonT = tally(soon);
+    return `<div class="prd-grid">
+      <div class="prd-card"><div class="t">Landing calendar <small>units by the day they now land · bar = status · line = promised</small></div>${cal}</div>
+      <div class="prd-card"><div class="t">Brands <small>worst first</small></div><div style="margin-top:6px">${brands.map(([b, t]) => hb(b, b, t, st.brand === b, `data-brand="${esc(b)}"`)).join('') || '<div class="prd-empty">—</div>'}</div></div>
+    </div>
+    <div class="prd-grid2">
+      <div class="prd-card"><div class="t">How late <small>${nf(sum(late, i => i.planned_units))} units behind the promise</small></div>
+        <div class="prd-buck">${buckets.map(x => `<div data-bucket="${x.b}" class="${st.bucket === x.b ? 'on' : ''}"><small>${x.b} days</small><b>${nf(x.units)}</b><em>${nf(x.lines)} line${x.lines === 1 ? '' : 's'}</em></div>`).join('')}</div>
+        <div style="margin-top:14px;font-size:11.5px;color:${C.mute}">Next 7 days: <b style="color:${C.ink}">${nf(soonT.units)}</b> units land${soonT.delayed ? `, <b style="color:${C.wine}">${nf(soonT.delayed)}</b> of them late` : ''}.</div></div>
+      <div class="prd-card"><div class="t">Suppliers with late product <small>units · late</small></div><div style="margin-top:6px">${sups.map(([s, t]) => hb(s, s, t, st.supplier === s, `data-supplier="${esc(s)}"`).replace(`width:${(t.units / bmax * 100).toFixed(1)}%`, `width:${(t.units / smax * 100).toFixed(1)}%`)).join('') || `<div class="prd-empty">Nothing late in this view.</div>`}</div></div>
+    </div>
+    ${listHtml(rows, true)}`;
+  }
+
+  // ── journey board ──
+  function boardHtml(rows) {
+    const mvs = new Map(); for (const i of rows) if (i.movement) { const k = i.movement.consignment_uid; if (!mvs.has(k)) mvs.set(k, { mv: i.movement, rows: [] }); mvs.get(k).rows.push(i); }
+    const full = Object.fromEntries((st.data.movements || []).map(m => [m.consignment_uid, m]));
+    const cols = [['not_booked', 'Not booked', 'no movement yet'], ['planned', 'Booked', 'nothing confirmed yet'], ...STAGES.map(([k, l]) => [k, l, ''])];
+    const nb = rows.filter(i => i.status === 'not_booked'), nbT = tally(nb);
+    const card = (g) => { const m = full[g.mv.consignment_uid] || g.mv, t = tally(g.rows), late = isLate(g.rows[0]) ? g.rows[0].days_late : 0, risk = m.confidence === 'at risk' ? 'red' : m.confidence === 'slipping' ? 'amber' : '';
+      return `<div class="prd-mv${m.stage === 'departed' ? ' moving' : ''}" data-mv="${esc(g.mv.consignment_uid)}">${risk ? `<span class="risk ${risk === 'amber' ? 'amber' : ''}"></span>` : ''}<div class="r">${g.mv.mode === 'Air' ? ICON.plane : ICON.ship}${esc(g.mv.reference || g.mv.mode)}</div><div class="m">${nf(t.units)} u · ${g.rows.length} line${g.rows.length === 1 ? '' : 's'} · ${new Set(g.rows.map(i => i.product_key)).size} product${new Set(g.rows.map(i => i.product_key)).size === 1 ? '' : 's'}</div>
+        <div class="f"><span>FC <b>${dmy(m.actual_fc || m.current_fc)}</b></span>${late ? `<span class="prd-pill" style="color:${STATUS.delayed.fg};background:${STATUS.delayed.bg}">+${late}d</span>` : m.confidence ? `<span class="prd-pill" style="color:${C.mute};background:${C.tint}">${esc(m.confidence)}</span>` : ''}</div></div>`; };
+    return `<div class="prd-board">${cols.map(([k, l, sub]) => { const here = k === 'not_booked' ? [] : [...mvs.values()].filter(g => ((full[g.mv.consignment_uid] || g.mv).stage) === k); const t = k === 'not_booked' ? nbT : tally(here.flatMap(g => g.rows));
+      return `<div class="prd-col"><div class="h"><span>${esc(l)}<small>${k === 'not_booked' ? nf(nb.length) + ' lines' : nf(here.length) + ' movement' + (here.length === 1 ? '' : 's')}${sub ? ' · ' + sub : ''}</small></span><b>${nf(t.units)}</b></div>
+        ${k === 'not_booked' ? (nb.length ? by(nb, i => i.supplier).sort((a, b) => sum(b[1], i => i.planned_units) - sum(a[1], i => i.planned_units)).slice(0, 8).map(([s, r]) => `<div class="prd-stub" data-supplier="${esc(s)}"><b>${esc(s)}</b>${nf(sum(r, i => i.planned_units))} u · ${r.length} line${r.length === 1 ? '' : 's'}</div>`).join('') : '') : here.sort((a, b) => (b.rows[0].days_late || 0) - (a.rows[0].days_late || 0) || tally(b.rows).units - tally(a.rows).units).map(card).join('')}
+      </div>`; }).join('')}</div>`;
+  }
+
+  // ── list: brand → product → sizes ──
+  function listHtml(rows, compact) {
+    const order = (a, b) => (tally(b[1]).delayed - tally(a[1]).delayed) || (tally(b[1]).units - tally(a[1]).units);
+    const brands = by(rows, i => i.brand).sort(order); const shown = compact ? brands.slice(0, 6) : brands;
+    const out = shown.map(([brand, brows]) => {
+      const bk = 'b:' + brand, t = tally(brows); const openB = compact ? !!st.open[bk] : st.open[bk] !== false;
+      const prods = openB ? by(brows, i => i.product_key).sort(order).map(([pk, prows]) => {
+        const k = bk + '|p:' + pk, p = prows[0], pt = tally(prows), ps = productStatus(prows), sc = STATUS[ps], late = Math.max(0, ...prows.map(i => i.days_late || 0)); const mv = prows.find(i => i.movement); const colours = [...new Set(prows.map(i => i.colour).filter(Boolean))];
+        return `<div class="prd-prod${st.open[k] ? ' open' : ''}" data-g="${esc(k)}" data-pin="${esc(p.description || pk)}">
+            <svg class="prd-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
+            <div class="ic">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : (ICON[p.category] || ICON.other)}</div>
+            <div><div class="nm" title="${esc(p.description)}">${esc(p.description || pk)}</div><div class="d">${esc([colours.join(' / '), p.style, prows.length + (prows.length === 1 ? ' size' : ' sizes')].filter(Boolean).join(' · '))}</div></div>
+            <div class="d" title="${esc(p.supplier)}">${esc(p.supplier)}<br>${esc(wk(p.week_start))} · ${esc(p.freight)}</div>
+            <div class="num"><small>units</small>${nf(pt.units)}</div>
+            <div class="num"><small>applied</small>${nf(pt.applied)}</div>
+            <div><span class="prd-pill" style="color:${sc.fg};background:${sc.bg}">${sc.label}</span>${late ? `<span class="prd-late">+${late}d</span>` : ''}<div class="d">${p.actual_fc ? 'received ' + dmy(p.actual_fc) : p.current_fc ? 'lands ' + dmy(p.current_fc) + (p.planned_fc && p.planned_fc !== p.current_fc ? ', promised ' + dmy(p.planned_fc) : '') : '—'}</div></div>
+            <div>${mv ? `<span class="mv" data-mv="${esc(mv.movement.consignment_uid)}">${esc(mv.movement.reference || mv.movement.mode)}</span><div class="d">${esc(mv.movement.stage === 'planned' ? 'booked' : STAGE_LABEL[mv.movement.stage] || mv.movement.stage)}${mv.movement.confidence ? ' · ' + esc(mv.movement.confidence) : ''}</div>` : `<span class="d">—</span>`}</div>
+          </div>${st.open[k] ? sizesHtml(prows) : ''}`; }).join('') : '';
+      return `<div class="prd-group"><div class="prd-brand${openB ? ' open' : ''}" data-g="${esc(bk)}" data-pin="${esc(brand)}">
+          <svg class="prd-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
+          <div class="nm">${esc(brand)}<small>${new Set(brows.map(i => i.product_key)).size} product${new Set(brows.map(i => i.product_key)).size === 1 ? '' : 's'} · ${brows.length} line${brows.length === 1 ? '' : 's'}</small></div><div>${bar(t)}</div>
+          <div class="num"><small>units</small>${nf(t.units)}</div><div class="num ${t.delayed ? 'bad' : ''}"><small>delayed</small>${nf(t.delayed)}</div><div class="num ${t.on_time_pct != null && t.on_time_pct >= 90 ? 'good' : ''}"><small>on time</small>${pct(t.on_time_pct)}</div>
+        </div>${prods}</div>`;
+    }).join('');
+    return (compact ? `<div class="prd-card" style="padding:14px 16px 4px;margin-bottom:12px"><div class="t">Products <small>${nf(brands.length)} brand${brands.length === 1 ? '' : 's'} · click to open; the List view shows every one</small></div></div>` : '') + out + (compact && brands.length > shown.length ? `<div class="prd-empty" style="padding:10px"><a data-view="list" style="color:${C.wine};cursor:pointer;font-weight:600">${nf(brands.length - shown.length)} more brands in the List view →</a></div>` : '');
+  }
+  function sizesHtml(rows) {
+    const sorted = rows.slice().sort((a, b) => (b.days_late || 0) - (a.days_late || 0) || String(a.size).localeCompare(String(b.size), undefined, { numeric: true }));
+    return `<div class="prd-tbl-wrap"><table class="prd-tbl"><thead><tr><th>SKU</th><th>Size</th><th>Colour</th><th>PO</th><th>Week</th><th class="r">Planned</th><th class="r">Applied</th><th>Planned FC</th><th>Current FC</th><th>Status</th><th>Movement</th></tr></thead><tbody>
+      ${sorted.map(i => { const k = statusOf(i), sc = STATUS[k] || STATUS.not_booked;
+        return `<tr><td class="sku" data-pin="SKU ${esc(i.sku)}" data-ids="${esc(i.sku)}" title="Pin to Pulse">${esc(i.sku)}</td><td>${esc(i.size || '—')}</td><td>${esc(i.colour || '—')}</td><td>${esc(i.po)}</td><td>${esc(wk(i.week_start))}</td>
           <td class="r">${nf(i.planned_units)}</td><td class="r">${nf(i.applied_units)}</td>
-          <td>${dmy(i.planned_fc)}${i.planned_basis === 'rule' ? '<div class="d">rule, not yet quoted</div>' : ''}</td>
-          <td>${dmy(i.actual_fc || i.current_fc)}${i.actual_fc ? '<div class="d">received</div>' : ''}</td>
+          <td>${dmy(i.planned_fc)}${i.planned_basis === 'rule' ? '<div class="d" style="font-size:10px;color:#8E8E93">rule, not yet quoted</div>' : ''}</td>
+          <td>${dmy(i.actual_fc || i.current_fc)}${i.actual_fc ? '<div style="font-size:10px;color:#8E8E93">received</div>' : ''}</td>
           <td><span class="prd-pill" style="color:${sc.fg};background:${sc.bg}">${sc.label}</span>${i.days_late > 0 ? `<span class="prd-late">+${i.days_late}d</span>` : ''}</td>
-          <td>${i.movement ? esc(i.movement.reference || i.movement.mode) + (i.movement.confidence ? `<div class="d">${esc(i.movement.confidence)}</div>` : '') : '<span class="d">—</span>'}</td></tr>`; }).join('')}
+          <td>${i.movement ? `<span class="mv" style="color:${C.sky};cursor:pointer" data-mv="${esc(i.movement.consignment_uid)}">${esc(i.movement.reference || i.movement.mode)}</span>` : '<span style="color:#8E8E93">—</span>'}</td></tr>`; }).join('')}
     </tbody></table></div>`;
   }
-  function bindGroups() {
-    const s = section();
-    s.querySelectorAll('[data-g]').forEach(g => g.onclick = () => { const k = g.getAttribute('data-g'); st.open[k] = !st.open[k]; const box = el('prd-groups'); if (box) { box.innerHTML = groupsHtml(filtered()); bindGroups(); }
-      if (st.open[k] && window._pulseRail && typeof window._pulseRail.setPin === 'function') { const name = k.includes('|d:') ? k.split('|d:')[1] + ' (' + k.slice(2).split('|d:')[0] + ')' : k.slice(2); window._pulseRail.setPin({ page: 'products', label: name, ids: [] }); } });
-    s.querySelectorAll('[data-pin]').forEach(td => td.onclick = (e) => { e.stopPropagation(); const sku = td.getAttribute('data-pin'); if (window._pulseRail && typeof window._pulseRail.setPin === 'function') window._pulseRail.setPin({ page: 'products', label: 'SKU ' + sku, ids: [sku] }); });
+
+  function pin(label, ids) { if (window._pulseRail && typeof window._pulseRail.setPin === 'function') window._pulseRail.setPin({ page: 'products', label, ids: ids || [] }); }
+  function bindBody() {
+    const s = section(); const rerender = () => { const b = el('prd-body'); if (b) { b.innerHTML = bodyHtml(filtered()); bindBody(); } };
+    s.querySelectorAll('[data-cat]').forEach(c => c.onclick = () => { const k = c.getAttribute('data-cat'); st.category = st.category === k ? '' : k; render(); });
+    s.querySelectorAll('[data-g]').forEach(g => g.onclick = (e) => { if (e.target.closest('[data-mv],[data-pin].sku')) return; const k = g.getAttribute('data-g'); st.open[k] = k.startsWith('b:') && !k.includes('|p:') && st.view === 'list' ? (st.open[k] === false) : !st.open[k]; rerender(); if (st.open[k] !== false && st.open[k]) pin(g.getAttribute('data-pin')); });
+    s.querySelectorAll('td.sku[data-pin]').forEach(td => td.onclick = (e) => { e.stopPropagation(); pin(td.getAttribute('data-pin'), [td.getAttribute('data-ids')]); });
+    s.querySelectorAll('[data-mv]').forEach(m => m.onclick = (e) => { e.stopPropagation(); openJourney(m.getAttribute('data-mv')); });
+    s.querySelectorAll('[data-brand]').forEach(b => b.onclick = () => { const k = b.getAttribute('data-brand'); st.brand = st.brand === k ? '' : k; render(); });
+    s.querySelectorAll('[data-supplier]').forEach(b => b.onclick = () => { const k = b.getAttribute('data-supplier'); st.supplier = st.supplier === k ? '' : k; render(); });
+    s.querySelectorAll('[data-bucket]').forEach(b => b.onclick = () => { const k = b.getAttribute('data-bucket'); st.bucket = st.bucket === k ? '' : k; st.status = st.bucket ? 'delayed' : st.status; render(); });
+    s.querySelectorAll('rect.d[data-day]').forEach(r => r.onclick = () => { const k = r.getAttribute('data-day'); st.day = st.day === k ? '' : k; render(); });
+    s.querySelectorAll('#prd-body [data-view]').forEach(a => a.onclick = () => S.setView(a.getAttribute('data-view')));
   }
   S.render = render;
+
+  // ── journey modal ──
+  function closeModal() { const o = el('prd-ov'); if (o) o.remove(); st.modal = null; }
+  function openJourney(uid) {
+    const d = st.data; if (!d) return; const m = (d.movements || []).find(x => x.consignment_uid === uid) || (d.items.find(i => i.movement && i.movement.consignment_uid === uid) || {}).movement; if (!m) return;
+    const on = d.items.filter(i => i.movement && i.movement.consignment_uid === uid); const t = tally(on); st.modal = uid;
+    const ms = Object.fromEntries((m.milestones || []).map(x => [x.stage, x])); const idx = STAGES.findIndex(([k]) => k === m.stage); const nextIdx = m.stage === 'planned' ? 0 : idx + 1;
+    const steps = STAGES.map(([k, l], i) => { const x = ms[k] || {}; const done = !!x.actual_at && x.state !== 'assumed'; const late = done && x.planned_at && x.actual_at > x.planned_at; const cls = done ? (late ? 'late' : x.state === 'amended' ? 'amended' : 'done') : i === nextIdx ? 'next' : '';
+      return `<div class="prd-step ${cls}"><div class="dot">${done ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 13 10 18 19 7"/></svg>' : ''}</div><div class="l">${l}</div><div class="p">${x.planned_at ? 'plan ' + dmy(x.planned_at) : '—'}</div>${done ? `<div class="a">${late ? 'was ' : ''}${dmy(x.actual_at)}${late ? ' +' + dayDiff(x.planned_at, x.actual_at) + 'd' : ''}</div>` : ''}</div>`; }).join('');
+    const drift = m.planned_fc && (m.actual_fc || m.current_fc) ? dayDiff(m.planned_fc, m.actual_fc || m.current_fc) : null;
+    const prods = by(on, i => i.product_key).sort((a, b) => sum(b[1], i => i.planned_units) - sum(a[1], i => i.planned_units));
+    const o = document.createElement('div'); o.id = 'prd-ov'; o.className = 'prd-ov';
+    o.innerHTML = `<div class="prd-modal" role="dialog" aria-label="Movement journey"><button class="x" data-x>✕</button>
+      <h3>${m.mode === 'Air' ? ICON.plane : ICON.ship}${esc(m.reference || m.mode)}</h3>
+      <div class="meta">${esc([m.mode + (m.size_ft ? ' ' + m.size_ft + "'" : ''), m.carrier, m.vessel].filter(Boolean).join(' · '))}${m.confidence ? ` · <b>${esc(m.confidence)}</b>` : ''}${m.transit_confirmed === false ? ' · transit not yet quoted' : ''}</div>
+      <div class="prd-steps">${steps}</div>
+      <div class="prd-promise">
+        <div><div class="k">Promised FC</div><div class="v">${dmy(m.planned_fc)}</div><div class="p" style="font-size:10.5px;color:${C.mute}">${m.planned_basis === 'baseline' ? 'first carrier quote' : 'rule-planned'}</div></div>
+        <div><div class="k">${m.actual_fc ? 'Received' : 'Now expected'}</div><div class="v ${drift > 0 ? 'bad' : ''}">${dmy(m.actual_fc || m.current_fc)}</div><div style="font-size:10.5px;color:${C.mute}">${drift == null ? '' : drift > 0 ? `${drift} day${drift === 1 ? '' : 's'} later than promised` : drift < 0 ? `${-drift} day${drift === -1 ? '' : 's'} early` : 'on the promise'}</div></div>
+        <div><div class="k">On board</div><div class="v">${nf(t.units)} u</div><div style="font-size:10.5px;color:${C.mute}">${prods.length} product${prods.length === 1 ? '' : 's'} · ${on.length} lines · ${new Set(on.map(i => i.po)).size} PO${new Set(on.map(i => i.po)).size === 1 ? '' : 's'}</div></div>
+      </div>
+      <div class="t" style="font-size:12.5px;font-weight:600;margin-top:4px">What is on it</div>
+      <div style="max-height:260px;overflow:auto;margin-top:6px">${prods.map(([pk, r]) => { const p = r[0]; return `<div class="prd-prod" style="grid-template-columns:34px 1.6fr 1fr 70px 70px;padding-left:0;cursor:default"><div class="ic">${p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : (ICON[p.category] || ICON.other)}</div><div><div class="nm">${esc(p.description || pk)}</div><div class="d">${esc([p.brand, p.style, r.length + (r.length === 1 ? ' size' : ' sizes')].filter(Boolean).join(' · '))}</div></div><div class="d">${esc(p.supplier)}<br>PO ${esc([...new Set(r.map(i => i.po))].join(', '))}</div><div class="num"><small>units</small>${nf(sum(r, i => i.planned_units))}</div><div class="num"><small>applied</small>${nf(sum(r, i => i.applied_units))}</div></div>`; }).join('')}</div>
+      <div class="acts">
+        ${typeof window.__openMovementPanel === 'function' ? `<button class="prd-btn" data-open>Open in Transit Movements</button>` : ''}
+        <button class="prd-btn ghost" data-ask>Ask Pulse about it</button>
+        <button class="prd-btn ghost" data-filter>Show only these products</button>
+      </div></div>`;
+    document.body.appendChild(o);
+    o.onclick = (e) => { if (e.target === o || e.target.closest('[data-x]')) closeModal(); };
+    const ob = o.querySelector('[data-open]'); if (ob) ob.onclick = async () => { closeModal(); let ok = false; try { ok = await window.__openMovementPanel(uid); } catch (_) {} if (!ok) alert('Not on the Transit Movements board — delivered weeks drop off it.'); };
+    o.querySelector('[data-ask]').onclick = () => { closeModal(); if (window._pulseRail) { window._pulseRail.setPin({ page: 'transit', label: m.reference || m.mode, ids: [uid], week: wk(on[0] ? on[0].week_start : st.to) }); if (typeof window._pulseRail.fire === 'function') window._pulseRail.fire(`Where is ${m.reference || 'this movement'} right now, what products are on it, and if it is late, why?`); } };
+    o.querySelector('[data-filter]').onclick = () => { closeModal(); st.q = m.reference || ''; S.setView('list'); };
+    document.addEventListener('keydown', function esc_(e) { if (e.key === 'Escape') { closeModal(); document.removeEventListener('keydown', esc_); } });
+  }
+  S.openJourney = openJourney; S.closeModal = closeModal;
 
   // ── boot ──
   const boot = () => { styles(); injectNav(); section(); wrapRouter(); if (String(location.hash || '') === '#products') setTimeout(() => { try { window.show('#products'); } catch (_) {} }, 120); };
