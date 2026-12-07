@@ -152,7 +152,7 @@ module.exports = function mountBookings(deps) {
     b.events = db.prepare('SELECT at, by_role, from_status, to_status, detail FROM booking_event WHERE client_id = ? AND booking_id = ? ORDER BY at').all(client, bid);
     return b;
   }
-  function forClient(b, internal) { if (internal || !b) return b; const o = { ...b }; for (const k of INTERNAL_ONLY) delete o[k]; o.events = (o.events || []).filter(e => e.by_role !== 'partner' && e.by_role !== 'internal-cost'); return o; }
+  function forClient(b, internal) { if (internal || !b) return b; const o = { ...b }; for (const k of INTERNAL_ONLY) delete o[k]; o.events = (o.events || []).filter(e => e.by_role !== 'partner' && e.by_role !== 'internal-cost' && e.by_role !== 'system'); return o; }
   function event(client, bid, w, from, to, detail) { db.prepare('INSERT INTO booking_event (id, booking_id, client_id, at, by_user, by_role, from_status, to_status, detail) VALUES (?,?,?,?,?,?,?,?,?)').run(id('bke'), bid, client, now(), w.user, w.role, from, to, detail || null); }
   function nextRef(client) {
     const d = new Date(); const ym = String(d.getUTCFullYear()).slice(2) + String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -253,7 +253,8 @@ module.exports = function mountBookings(deps) {
 
   // ── mail ──
   const fromAddr = () => process.env.BOOKING_EMAIL_FROM || process.env.EXCEPTION_EMAIL_FROM;
-  const apiBase = () => String(process.env.PUBLIC_API_URL || '').replace(/\/+$/, '');
+  // Absolute, or the one-use link in the partner mail is relative and Outlook cannot open it.
+  const apiBase = (req) => String(process.env.PUBLIC_API_URL || (req ? `${String(req.get('x-forwarded-proto') || req.protocol).split(',')[0]}://${req.get('host')}` : '')).replace(/\/+$/, '');
   const appBase = () => String(process.env.PUBLIC_APP_URL || '').replace(/\/+$/, '');
   async function mail(to, subject, html, text) {
     const list = parseEmailList(to); const from = fromAddr(); if (!list.length || !from) return { skipped: true, reason: !from ? 'no sender configured' : 'no recipients' };
@@ -266,18 +267,18 @@ module.exports = function mountBookings(deps) {
   const facts = (rows) => `<table style="width:100%;border-collapse:collapse;font-size:13px;">${rows.filter(r => r[1] != null && r[1] !== '').map(([k, v]) => `<tr><td style="padding:4px 0;color:#6E6E73;width:40%;">${esc(k)}</td><td style="padding:4px 0;color:#1C1C1E;">${esc(String(v))}</td></tr>`).join('')}</table>`;
   function summaryRows(b) { return [['Reference', b.ref], ['Mode', b.mode + (b.load_type ? ' · ' + b.load_type : '')], ['Equipment', b.equipment.length ? b.equipment.map(e => `${e.qty} × ${e.size_ft}'`).join(', ') : null], ['Goods ready', b.goods_ready_date], ['Need by', b.need_by_date], ['Pickups', b.pickups.map(p => `${addrLine(p.address)} (${p.ready_date || 'date tbc'})`).join(' · ')], ['Delivery', addrLine(b.delivery)], ['Ports', [b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ') || null], ['Goods', `${b.lines.length} line${b.lines.length === 1 ? '' : 's'} · ${(b.units || 0).toLocaleString()} units · ${b.cartons || '—'} cartons · ${b.weight_kg || '—'} kg · ${b.cbm ? b.cbm.toFixed(2) : '—'} cbm`], ['Notes', b.notes]]; }
   function makeToken(client, bid, purpose, days) { const t = crypto.randomBytes(24).toString('base64url'); db.prepare('INSERT INTO booking_token (token, booking_id, client_id, purpose, expires_at) VALUES (?,?,?,?,?)').run(t, bid, client, purpose, new Date(Date.now() + days * 86400000).toISOString()); return t; }
-  async function notifyRequested(client, b) {
+  async function notifyRequested(client, b, req) {
     const internalTo = process.env.BOOKING_INTERNAL_EMAIL_TO || process.env.D2D_INTERNAL_EMAIL_TO || process.env.AIR_QUOTE_INTERNAL_EMAIL_TO;
     const partnerTo = process.env.BOOKING_PARTNER_EMAIL_TO || process.env.AIR_QUOTE_PARTNER_EMAIL_TO;
-    const link = apiBase() + '/bookings/partner?token=' + makeToken(client, b.id, 'partner_quote', 14);
+    const link = apiBase(req) + '/bookings/partner?token=' + makeToken(client, b.id, 'partner_quote', 14);
     const r1 = await mail(internalTo, `New booking ${b.ref} from ${client} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ${b.pickups.length} pickup${b.pickups.length === 1 ? '' : 's'}`,
-      shell(`${b.ref} — booking requested`, facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Open in Pinpoint</a> to price and confirm it once the forwarder has costed it.</p>`),
+      shell(`${b.ref} — booking requested`, facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Open in Pinpoint</a> to price and confirm it once the partner cost is in.</p>`),
       `Booking ${b.ref} requested by ${client}.`);
     // The forwarder never sees the client's name as a price signal — only what has to move, from where, by when.
     const r2 = await mail(partnerTo, `Pickup & freight cost request ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ready ${b.goods_ready_date || 'tbc'}`,
       shell(`${b.ref} — please cost this movement`, facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;">Open the link to enter your cost and confirm the pickup days. It works once and expires in 14 days.</p><p><a href="${esc(link)}" style="display:inline-block;background:#1C1C1E;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Cost this booking</a></p>`),
       `Cost request ${b.ref}: ${link}`);
-    event(client, b.id, { user: null, role: 'system' }, 'requested', 'requested', `notified: internal ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}, forwarder ${r2.id ? 'sent' : (r2.skipped ? 'skipped (' + r2.reason + ')' : 'failed')}`);
+    event(client, b.id, { user: null, role: 'system' }, 'requested', 'requested', `notified: internal ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}, partner ${r2.id ? 'sent' : (r2.skipped ? 'skipped (' + r2.reason + ')' : 'failed')}`);
     return { internal: r1, partner: r2 };
   }
 
@@ -400,7 +401,7 @@ module.exports = function mountBookings(deps) {
       writeBooking(client, bid, out); event(client, bid, who(req), null, 'draft', 'created');
       let b = load(client, bid); let notify = null;
       if (req.body && req.body.submit) { const se = submitErrors(b); if (se.length) return res.status(400).json({ error: 'incomplete', message: 'Still needed: ' + se.join(', '), booking: forClient(b, req.bookingsInternal) });
-        db.prepare('UPDATE booking SET status = ?, requested_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), bid); event(client, bid, who(req), 'draft', 'requested', 'submitted'); b = load(client, bid); notify = await notifyRequested(client, b); b = load(client, bid); }
+        db.prepare('UPDATE booking SET status = ?, requested_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), bid); event(client, bid, who(req), 'draft', 'requested', 'submitted'); b = load(client, bid); notify = await notifyRequested(client, b, req); b = load(client, bid); }
       res.status(201).json({ booking: forClient(b, req.bookingsInternal), notify: req.bookingsInternal ? notify : undefined, submit_errors: submitErrors(b) });
     } catch (e) { (log || console).error('[bookings] create', e); res.status(500).json({ error: String(e.message || e) }); }
   });
@@ -420,7 +421,7 @@ module.exports = function mountBookings(deps) {
       if (b.status !== 'draft') return res.status(409).json({ error: 'not_draft', message: `Already ${b.status}.` });
       const se = submitErrors(b); if (se.length) return res.status(400).json({ error: 'incomplete', message: 'Still needed: ' + se.join(', ') });
       db.prepare('UPDATE booking SET status = ?, requested_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), b.id); event(client, b.id, who(req), 'draft', 'requested', 'submitted');
-      const notify = await notifyRequested(client, load(client, b.id));
+      const notify = await notifyRequested(client, load(client, b.id), req);
       res.json({ booking: forClient(load(client, b.id), req.bookingsInternal), notify: req.bookingsInternal ? notify : undefined });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
