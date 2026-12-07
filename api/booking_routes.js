@@ -1,0 +1,407 @@
+/* ── VelOzity Pinpoint — bookings v1 ──
+   A client's ask, in the client's words: "collect these goods from these places on these days,
+   by sea or air, deliver them here by then". One booking → several pickups → (later) several
+   containers. The booking is the plan; the containers are consignments, which Transit Movements
+   and the Products page already understand.
+
+   Lifecycle
+     draft       the client is still typing
+     requested   submitted — VelOzity and the forwarder are told; the forwarder gets a link to cost it
+     quoted      VelOzity has put a price on it (the client sees the price, never the cost)
+     confirmed   VelOzity confirmed it — the plan rows are written for its week, so Receiving
+                 pre-populates (the forwarder records what was collected there, as today) and
+                 Products / Transit Movements see the lines
+     cancelled
+
+   Three rules, enforced in code:
+     · every read and write filters on client_id; the partner (forwarder) reaches only the token page
+     · the plan is written once, at confirmation, and never moves with reality
+     · cost, margin and partner names are stripped by forClient() before anything reaches a client org
+
+   Mount: app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole,
+            curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log }));
+   Environment (all optional): BOOKING_INTERNAL_EMAIL_TO, BOOKING_PARTNER_EMAIL_TO (falls back to
+   AIR_QUOTE_PARTNER_EMAIL_TO), EXCEPTION_EMAIL_FROM (the sender), PUBLIC_API_URL, PUBLIC_APP_URL. */
+'use strict';
+
+const crypto = require('crypto');
+
+module.exports = function mountBookings(deps) {
+  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log } = deps;
+  const router = express.Router();
+  const esc = escHtml || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
+  const num = (v) => { if (v === '' || v == null) return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+  const id = (p) => p + '_' + crypto.randomBytes(9).toString('hex');
+  const now = () => new Date().toISOString();
+  const mondayOf = (ymd) => { const d = new Date(String(ymd) + 'T00:00:00Z'); if (isNaN(d.getTime())) return null; d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
+  const isYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS client_address (
+      id TEXT PRIMARY KEY, client_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'pickup',   -- pickup | delivery | both
+      name TEXT NOT NULL, company TEXT, line1 TEXT, line2 TEXT, city TEXT, state TEXT, postcode TEXT, country TEXT,
+      contact_name TEXT, contact_phone TEXT, contact_email TEXT, hours_note TEXT, lat REAL, lng REAL,
+      active INTEGER NOT NULL DEFAULT 1, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS ix_client_address ON client_address(client_id, active, kind);
+
+    CREATE TABLE IF NOT EXISTS booking (
+      id TEXT PRIMARY KEY, client_id TEXT NOT NULL, ref TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft',          -- draft | requested | quoted | confirmed | cancelled
+      mode TEXT NOT NULL DEFAULT 'Sea',              -- Sea | Air
+      load_type TEXT,                                -- FCL | LCL (sea only)
+      equipment TEXT,                                -- JSON [{size_ft:'40HQ',qty:2}] for FCL
+      goods_ready_date TEXT, need_by_date TEXT, week_start TEXT,
+      origin_port TEXT, origin_port_name TEXT, dest_port TEXT, dest_port_name TEXT,
+      delivery_address_id TEXT, delivery_json TEXT, delivery_date TEXT,
+      notes TEXT,
+      cartons INTEGER, weight_kg REAL, cbm REAL, units INTEGER,
+      -- the client sees these
+      price_amount REAL, price_currency TEXT NOT NULL DEFAULT 'USD', price_note TEXT, quoted_at TEXT, quoted_by TEXT,
+      -- internal only: forClient() strips every one of these
+      cost_amount REAL, cost_currency TEXT, cost_note TEXT, partner_name TEXT, costed_at TEXT, partner_transit_days INTEGER, partner_pickup_note TEXT,
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT,
+      requested_at TEXT, confirmed_at TEXT, confirmed_by TEXT, cancelled_at TEXT, cancelled_reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS ix_booking_client ON booking(client_id, status, week_start);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_booking_ref ON booking(client_id, ref);
+
+    CREATE TABLE IF NOT EXISTS booking_pickup (
+      id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, client_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 1,
+      address_id TEXT, address_json TEXT NOT NULL, ready_date TEXT, ready_note TEXT,
+      cartons INTEGER, weight_kg REAL, cbm REAL, picked_up_at TEXT, picked_up_note TEXT
+    );
+    CREATE INDEX IF NOT EXISTS ix_booking_pickup ON booking_pickup(client_id, booking_id);
+
+    CREATE TABLE IF NOT EXISTS booking_line (
+      id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, client_id TEXT NOT NULL, pickup_id TEXT, seq INTEGER NOT NULL DEFAULT 1,
+      po_number TEXT, sku_code TEXT, description TEXT, product_type TEXT, brand TEXT, style TEXT,
+      units INTEGER, cartons INTEGER, weight_kg REAL, cbm REAL, length_cm REAL, width_cm REAL, height_cm REAL
+    );
+    CREATE INDEX IF NOT EXISTS ix_booking_line ON booking_line(client_id, booking_id);
+
+    CREATE TABLE IF NOT EXISTS booking_token (
+      token TEXT PRIMARY KEY, booking_id TEXT NOT NULL, client_id TEXT NOT NULL, purpose TEXT NOT NULL,
+      expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS booking_event (
+      id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, client_id TEXT NOT NULL, at TEXT NOT NULL,
+      by_user TEXT, by_role TEXT, from_status TEXT, to_status TEXT, detail TEXT
+    );
+    CREATE INDEX IF NOT EXISTS ix_booking_event ON booking_event(client_id, booking_id, at);
+  `);
+
+  // ── ports: the ones these lanes actually use. UN/LOCODE for sea, IATA for air. ──
+  const PORTS = {
+    Sea: [['CNYTN', 'Yantian, Shenzhen'], ['CNSZX', 'Shekou, Shenzhen'], ['CNSHA', 'Shanghai'], ['CNNGB', 'Ningbo'], ['CNXMN', 'Xiamen'], ['CNTAO', 'Qingdao'], ['HKHKG', 'Hong Kong'], ['VNSGN', 'Ho Chi Minh City'], ['VNHPH', 'Haiphong'], ['INNSA', 'Nhava Sheva'], ['BDCGP', 'Chittagong'],
+      ['AUSYD', 'Sydney'], ['AUMEL', 'Melbourne'], ['AUBNE', 'Brisbane'], ['AUFRE', 'Fremantle'], ['AUADL', 'Adelaide'], ['NZAKL', 'Auckland'], ['USLAX', 'Los Angeles'], ['USLGB', 'Long Beach']],
+    Air: [['SZX', 'Shenzhen Bao\'an'], ['CAN', 'Guangzhou Baiyun'], ['HKG', 'Hong Kong'], ['PVG', 'Shanghai Pudong'], ['PEK', 'Beijing Capital'], ['SGN', 'Ho Chi Minh City'], ['HAN', 'Hanoi'], ['DEL', 'Delhi'], ['DAC', 'Dhaka'],
+      ['SYD', 'Sydney'], ['MEL', 'Melbourne'], ['BNE', 'Brisbane'], ['PER', 'Perth'], ['ADL', 'Adelaide'], ['AKL', 'Auckland'], ['LAX', 'Los Angeles'], ['DFW', 'Dallas Fort Worth']],
+  };
+  const portName = (mode, code) => { const p = (PORTS[mode] || []).find(x => x[0] === code); return p ? p[1] : null; };
+  const PRODUCT_TYPES = ['dress', 'top', 'knit', 'outerwear', 'bottoms', 'shoes', 'bag', 'accessory', 'swim', 'active', 'other'];
+  const TYPE_LABEL = { dress: 'Dresses', top: 'Tops', knit: 'Knitwear', outerwear: 'Outerwear', bottoms: 'Bottoms', shoes: 'Shoes', bag: 'Bags', accessory: 'Accessories', swim: 'Swim', active: 'Active', other: 'Other' };
+
+  // ── guards ──
+  function orgType(req) { try { const t = tenancyResolve(req.auth && req.auth.orgId, req.auth && req.auth.orgRole); return t ? t.org_type : null; } catch (_) { return null; } }
+  function requireBookings(req, res, next) {
+    const client = curClient();
+    const on = db.prepare(`SELECT 1 x FROM client_capability WHERE client_id = ? AND capability = 'bookings' AND enabled = 1`).get(client);
+    if (!on) return res.status(404).json({ error: 'not_found', message: 'Bookings are not switched on for this client.' });
+    const ot = orgType(req); if (ot !== 'internal' && ot !== 'client') return res.status(403).json({ error: 'not_available' });
+    req.bookingsInternal = ot === 'internal';
+    next();
+  }
+  const requireInternal = (req, res, next) => req.bookingsInternal ? next() : res.status(403).json({ error: 'internal_only' });
+  const who = (req) => ({ user: (req.auth && req.auth.userId) || null, role: req.bookingsInternal ? 'internal' : 'client' });
+
+  // ── shape ──
+  const J = (s, f) => { try { const v = JSON.parse(s); return v == null ? f : v; } catch (_) { return f; } };
+  const INTERNAL_ONLY = ['cost_amount', 'cost_currency', 'cost_note', 'partner_name', 'costed_at', 'partner_transit_days', 'partner_pickup_note'];
+  function load(client, bid) {
+    const b = db.prepare('SELECT * FROM booking WHERE client_id = ? AND id = ?').get(client, bid); if (!b) return null;
+    b.equipment = J(b.equipment, []); b.delivery = J(b.delivery_json, null); delete b.delivery_json;
+    b.pickups = db.prepare('SELECT * FROM booking_pickup WHERE client_id = ? AND booking_id = ? ORDER BY seq').all(client, bid).map(p => ({ ...p, address: J(p.address_json, null), address_json: undefined }));
+    b.lines = db.prepare('SELECT * FROM booking_line WHERE client_id = ? AND booking_id = ? ORDER BY seq').all(client, bid);
+    b.events = db.prepare('SELECT at, by_role, from_status, to_status, detail FROM booking_event WHERE client_id = ? AND booking_id = ? ORDER BY at').all(client, bid);
+    return b;
+  }
+  function forClient(b, internal) { if (internal || !b) return b; const o = { ...b }; for (const k of INTERNAL_ONLY) delete o[k]; o.events = (o.events || []).filter(e => e.by_role !== 'partner' && e.by_role !== 'internal-cost'); return o; }
+  function event(client, bid, w, from, to, detail) { db.prepare('INSERT INTO booking_event (id, booking_id, client_id, at, by_user, by_role, from_status, to_status, detail) VALUES (?,?,?,?,?,?,?,?,?)').run(id('bke'), bid, client, now(), w.user, w.role, from, to, detail || null); }
+  function nextRef(client) {
+    const d = new Date(); const ym = String(d.getUTCFullYear()).slice(2) + String(d.getUTCMonth() + 1).padStart(2, '0');
+    const n = db.prepare(`SELECT COUNT(*) n FROM booking WHERE client_id = ? AND ref LIKE ?`).get(client, `BK-${ym}-%`).n;
+    return `BK-${ym}-${String(n + 1).padStart(3, '0')}`;
+  }
+
+  // ── validation of the client's ask ──
+  function readBody(b, client) {
+    const out = {}; const errs = [];
+    out.mode = b.mode === 'Air' ? 'Air' : 'Sea';
+    out.load_type = out.mode === 'Sea' ? (b.load_type === 'LCL' ? 'LCL' : 'FCL') : null;
+    out.equipment = out.load_type === 'FCL' && Array.isArray(b.equipment) ? b.equipment.map(e => ({ size_ft: str(e.size_ft) || '40HQ', qty: Math.max(1, Math.round(num(e.qty) || 1)) })).filter(e => e.qty > 0) : [];
+    out.need_by_date = isYmd(b.need_by_date) ? b.need_by_date : null;
+    out.delivery_date = isYmd(b.delivery_date) ? b.delivery_date : null;
+    out.origin_port = str(b.origin_port).toUpperCase() || null; out.origin_port_name = out.origin_port ? (portName(out.mode, out.origin_port) || str(b.origin_port_name) || null) : null;
+    out.dest_port = str(b.dest_port).toUpperCase() || null; out.dest_port_name = out.dest_port ? (portName(out.mode, out.dest_port) || str(b.dest_port_name) || null) : null;
+    out.notes = str(b.notes).slice(0, 4000) || null;
+    // delivery: an address-book id, or an address typed in
+    let delivery = null;
+    if (str(b.delivery_address_id)) { const a = db.prepare('SELECT * FROM client_address WHERE client_id = ? AND id = ?').get(client, str(b.delivery_address_id)); if (a) delivery = addrSnapshot(a); else errs.push('delivery address not found'); }
+    else if (b.delivery && typeof b.delivery === 'object' && str(b.delivery.name)) delivery = addrSnapshot(b.delivery);
+    out.delivery_address_id = delivery && delivery.id || null; out.delivery_json = delivery ? JSON.stringify(delivery) : null;
+    // pickups — ids are issued here, every save (the rows are rewritten), and the form's own ids
+    // are only used to tie lines to pickups within this request
+    const pidMap = {};
+    out.pickups = (Array.isArray(b.pickups) ? b.pickups : []).map((p, i) => {
+      let a = null; if (str(p.address_id)) { const row = db.prepare('SELECT * FROM client_address WHERE client_id = ? AND id = ?').get(client, str(p.address_id)); if (row) a = addrSnapshot(row); } if (!a && p.address && typeof p.address === 'object' && str(p.address.name)) a = addrSnapshot(p.address);
+      if (!a) errs.push(`pickup ${i + 1}: address missing`);
+      const nid = id('bkp'); if (str(p.id)) pidMap[str(p.id)] = nid;
+      return { id: nid, seq: i + 1, address_id: a && a.id || null, address: a, ready_date: isYmd(p.ready_date) ? p.ready_date : null, ready_note: str(p.ready_note) || null, cartons: num(p.cartons), weight_kg: num(p.weight_kg), cbm: num(p.cbm) };
+    });
+    // lines
+    out.lines = (Array.isArray(b.lines) ? b.lines : []).map((l, i) => ({ id: id('bkl'), seq: i + 1, pickup_id: pidMap[str(l.pickup_id)] || null, po_number: str(l.po_number) || null, sku_code: str(l.sku_code) || null, description: str(l.description) || null,
+      product_type: PRODUCT_TYPES.includes(str(l.product_type)) ? str(l.product_type) : 'other', brand: str(l.brand) || null, style: str(l.style) || null, units: Math.max(0, Math.round(num(l.units) || 0)), cartons: num(l.cartons), weight_kg: num(l.weight_kg), cbm: num(l.cbm), length_cm: num(l.length_cm), width_cm: num(l.width_cm), height_cm: num(l.height_cm) }))
+      .filter(l => l.po_number || l.sku_code || l.description || l.units);
+    // a line's pickup must be one of this booking's pickups
+    const pids = new Set(out.pickups.map(p => p.id)); for (const l of out.lines) if (l.pickup_id && !pids.has(l.pickup_id)) l.pickup_id = null;
+    // totals: lines first, pickups as the fallback
+    const sum = (arr, f) => arr.reduce((a, x) => a + (f(x) || 0), 0);
+    out.units = sum(out.lines, l => l.units) || null;
+    out.cartons = sum(out.lines, l => l.cartons) || sum(out.pickups, p => p.cartons) || null;
+    out.weight_kg = sum(out.lines, l => l.weight_kg) || sum(out.pickups, p => p.weight_kg) || null;
+    out.cbm = sum(out.lines, l => l.cbm) || sum(out.lines, l => l.length_cm && l.width_cm && l.height_cm && l.cartons ? l.length_cm * l.width_cm * l.height_cm / 1e6 * l.cartons : 0) || sum(out.pickups, p => p.cbm) || null;
+    const ready = out.pickups.map(p => p.ready_date).filter(Boolean).sort();
+    out.goods_ready_date = ready[0] || (isYmd(b.goods_ready_date) ? b.goods_ready_date : null);
+    out.week_start = out.goods_ready_date ? mondayOf(out.goods_ready_date) : null;
+    return { out, errs };
+  }
+  function addrSnapshot(a) { return { id: a.id || null, name: str(a.name), company: str(a.company) || null, line1: str(a.line1) || null, line2: str(a.line2) || null, city: str(a.city) || null, state: str(a.state) || null, postcode: str(a.postcode) || null, country: str(a.country) || null, contact_name: str(a.contact_name) || null, contact_phone: str(a.contact_phone) || null, contact_email: str(a.contact_email) || null, hours_note: str(a.hours_note) || null, lat: num(a.lat), lng: num(a.lng) }; }
+  const addrLine = (a) => a ? [a.name, a.company && a.company !== a.name ? a.company : null, a.line1, a.line2, [a.city, a.state, a.postcode].filter(Boolean).join(' '), a.country].filter(Boolean).join(', ') : '';
+  // what has to be there before a client can submit
+  function submitErrors(bk) {
+    const e = [];
+    if (!bk.pickups.length) e.push('at least one pickup'); if (bk.pickups.some(p => !p.ready_date)) e.push('a goods-ready date on every pickup');
+    if (!bk.delivery) e.push('a delivery address'); if (!bk.lines.length) e.push('at least one line (PO, SKU or description with units)');
+    if (bk.mode === 'Sea' && bk.load_type === 'FCL' && !bk.equipment.length) e.push('container size and quantity');
+    return e;
+  }
+
+  function writeBooking(client, bid, o) {
+    db.prepare(`UPDATE booking SET mode=@mode, load_type=@load_type, equipment=@equipment, goods_ready_date=@goods_ready_date, need_by_date=@need_by_date, week_start=@week_start,
+      origin_port=@origin_port, origin_port_name=@origin_port_name, dest_port=@dest_port, dest_port_name=@dest_port_name, delivery_address_id=@delivery_address_id, delivery_json=@delivery_json, delivery_date=@delivery_date,
+      notes=@notes, cartons=@cartons, weight_kg=@weight_kg, cbm=@cbm, units=@units, updated_at=@now WHERE client_id=@client AND id=@id`)
+      .run({ ...o, equipment: JSON.stringify(o.equipment), now: now(), client, id: bid });
+    db.prepare('DELETE FROM booking_pickup WHERE client_id = ? AND booking_id = ?').run(client, bid);
+    db.prepare('DELETE FROM booking_line WHERE client_id = ? AND booking_id = ?').run(client, bid);
+    const ip = db.prepare('INSERT INTO booking_pickup (id, booking_id, client_id, seq, address_id, address_json, ready_date, ready_note, cartons, weight_kg, cbm) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+    for (const p of o.pickups) ip.run(p.id, bid, client, p.seq, p.address_id, JSON.stringify(p.address), p.ready_date, p.ready_note, p.cartons, p.weight_kg, p.cbm);
+    const il = db.prepare('INSERT INTO booking_line (id, booking_id, client_id, pickup_id, seq, po_number, sku_code, description, product_type, brand, style, units, cartons, weight_kg, cbm, length_cm, width_cm, height_cm) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (const l of o.lines) il.run(l.id, bid, client, l.pickup_id, l.seq, l.po_number, l.sku_code, l.description, l.product_type, l.brand, l.style, l.units, l.cartons, l.weight_kg, l.cbm, l.length_cm, l.width_cm, l.height_cm);
+  }
+
+  // ── the plan: written once, at confirmation ──
+  // One plan row per line, in the shape the weekly upload produces, so Receiving, Products and the
+  // lane key (supplier || ticket || mode) work unchanged. supplier = the pickup's name, ticket = the
+  // booking ref, department = the product type.
+  function planRowsFor(b) {
+    const byPickup = Object.fromEntries(b.pickups.map(p => [p.id, p]));
+    return b.lines.map((l, i) => { const p = (l.pickup_id && byPickup[l.pickup_id]) || b.pickups[0] || {};
+      return { po_number: l.po_number || b.ref, sku_code: l.sku_code || `${b.ref}-${String(i + 1).padStart(2, '0')}`, target_qty: l.units || 0, supplier_name: (p.address && (p.address.name || p.address.company)) || 'Pickup', zendesk_ticket: b.ref, freight_type: b.mode === 'Air' ? 'AIR' : 'SEA',
+        facility_name: 'VOZ_KY', item_description: l.description || '', brand_name: l.brand || '', department_code: TYPE_LABEL[l.product_type] || 'Other', item_color: '', item_size: '', style: l.style || '', due_date: b.need_by_date || '', booking_id: b.id, booking_ref: b.ref, pickup_ready: p.ready_date || b.goods_ready_date || '' }; });
+  }
+  function writePlan(client, b) {
+    const ws = b.week_start; if (!ws) throw new Error('no week: every pickup needs a goods-ready date');
+    const row = db.prepare('SELECT data FROM plans WHERE client_id = ? AND week_start = ?').get(client, ws);
+    const existing = row ? J(row.data, []) : [];
+    const kept = existing.filter(r => r.booking_id !== b.id); const rows = kept.concat(planRowsFor(b));
+    if (row) db.prepare(`UPDATE plans SET data = ?, updated_at = datetime('now') WHERE client_id = ? AND week_start = ?`).run(JSON.stringify(rows), client, ws);
+    else db.prepare(`INSERT INTO plans (client_id, week_start, data, updated_at) VALUES (?, ?, ?, datetime('now'))`).run(client, ws, JSON.stringify(rows));
+    return rows.length - kept.length;
+  }
+  function removePlan(client, b) {
+    if (!b.week_start) return 0; const row = db.prepare('SELECT data FROM plans WHERE client_id = ? AND week_start = ?').get(client, b.week_start); if (!row) return 0;
+    const existing = J(row.data, []); const kept = existing.filter(r => r.booking_id !== b.id); if (kept.length === existing.length) return 0;
+    db.prepare(`UPDATE plans SET data = ?, updated_at = datetime('now') WHERE client_id = ? AND week_start = ?`).run(JSON.stringify(kept), client, b.week_start); return existing.length - kept.length;
+  }
+
+  // ── mail ──
+  const fromAddr = () => process.env.BOOKING_EMAIL_FROM || process.env.EXCEPTION_EMAIL_FROM;
+  const apiBase = () => String(process.env.PUBLIC_API_URL || '').replace(/\/+$/, '');
+  const appBase = () => String(process.env.PUBLIC_APP_URL || '').replace(/\/+$/, '');
+  async function mail(to, subject, html, text) {
+    const list = parseEmailList(to); const from = fromAddr(); if (!list.length || !from) return { skipped: true, reason: !from ? 'no sender configured' : 'no recipients' };
+    try { const r = await sendViaResend({ from, to: list, subject, html, text }); return { id: r.id, to: list }; }
+    catch (e) { (log || console).error('[bookings:mail]', subject, e.message); return { error: String(e.message || e) }; }
+  }
+  const shell = (title, body) => `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#F5F5F7;padding:24px;"><div style="max-width:620px;margin:0 auto;background:#fff;border-radius:14px;padding:22px 24px;border:.5px solid rgba(0,0,0,.08);">
+      <div style="font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#6E6E73;font-weight:600;">VelOzity Pinpoint · Bookings</div><h2 style="margin:6px 0 12px;font-size:18px;color:#1C1C1E;">${esc(title)}</h2>${body}
+      <div style="margin-top:18px;font-size:11px;color:#AEAEB2;">Sent by Pinpoint. Reply to your VelOzity contact, not to this address.</div></div></div>`;
+  const facts = (rows) => `<table style="width:100%;border-collapse:collapse;font-size:13px;">${rows.filter(r => r[1] != null && r[1] !== '').map(([k, v]) => `<tr><td style="padding:4px 0;color:#6E6E73;width:40%;">${esc(k)}</td><td style="padding:4px 0;color:#1C1C1E;">${esc(String(v))}</td></tr>`).join('')}</table>`;
+  function summaryRows(b) { return [['Reference', b.ref], ['Mode', b.mode + (b.load_type ? ' · ' + b.load_type : '')], ['Equipment', b.equipment.length ? b.equipment.map(e => `${e.qty} × ${e.size_ft}'`).join(', ') : null], ['Goods ready', b.goods_ready_date], ['Need by', b.need_by_date], ['Pickups', b.pickups.map(p => `${addrLine(p.address)} (${p.ready_date || 'date tbc'})`).join(' · ')], ['Delivery', addrLine(b.delivery)], ['Ports', [b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ') || null], ['Goods', `${b.lines.length} line${b.lines.length === 1 ? '' : 's'} · ${(b.units || 0).toLocaleString()} units · ${b.cartons || '—'} cartons · ${b.weight_kg || '—'} kg · ${b.cbm ? b.cbm.toFixed(2) : '—'} cbm`], ['Notes', b.notes]]; }
+  function makeToken(client, bid, purpose, days) { const t = crypto.randomBytes(24).toString('base64url'); db.prepare('INSERT INTO booking_token (token, booking_id, client_id, purpose, expires_at) VALUES (?,?,?,?,?)').run(t, bid, client, purpose, new Date(Date.now() + days * 86400000).toISOString()); return t; }
+  async function notifyRequested(client, b) {
+    const internalTo = process.env.BOOKING_INTERNAL_EMAIL_TO || process.env.D2D_INTERNAL_EMAIL_TO || process.env.AIR_QUOTE_INTERNAL_EMAIL_TO;
+    const partnerTo = process.env.BOOKING_PARTNER_EMAIL_TO || process.env.AIR_QUOTE_PARTNER_EMAIL_TO;
+    const link = apiBase() + '/bookings/partner?token=' + makeToken(client, b.id, 'partner_quote', 14);
+    const r1 = await mail(internalTo, `New booking ${b.ref} from ${client} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ${b.pickups.length} pickup${b.pickups.length === 1 ? '' : 's'}`,
+      shell(`${b.ref} — booking requested`, facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Open in Pinpoint</a> to price and confirm it once the forwarder has costed it.</p>`),
+      `Booking ${b.ref} requested by ${client}.`);
+    // The forwarder never sees the client's name as a price signal — only what has to move, from where, by when.
+    const r2 = await mail(partnerTo, `Pickup & freight cost request ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ready ${b.goods_ready_date || 'tbc'}`,
+      shell(`${b.ref} — please cost this movement`, facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;">Open the link to enter your cost and confirm the pickup days. It works once and expires in 14 days.</p><p><a href="${esc(link)}" style="display:inline-block;background:#1C1C1E;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Cost this booking</a></p>`),
+      `Cost request ${b.ref}: ${link}`);
+    event(client, b.id, { user: null, role: 'system' }, 'requested', 'requested', `notified: internal ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}, forwarder ${r2.id ? 'sent' : (r2.skipped ? 'skipped (' + r2.reason + ')' : 'failed')}`);
+    return { internal: r1, partner: r2 };
+  }
+
+  // ── reference data ──
+  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: ['20GP', '40GP', '40HQ', '45HQ'] }));
+
+  // ── address book ──
+  router.get('/addresses', authenticateRequest, requireBookings, (req, res) => {
+    const kind = str(req.query.kind); const rows = db.prepare(`SELECT * FROM client_address WHERE client_id = ? AND active = 1 ${kind ? "AND (kind = ? OR kind = 'both')" : ''} ORDER BY name`).all(...(kind ? [curClient(), kind] : [curClient()]));
+    res.json({ addresses: rows });
+  });
+  function readAddress(b) { const a = addrSnapshot(b); if (!a.name) return { error: 'name is required' }; const kind = ['pickup', 'delivery', 'both'].includes(str(b.kind)) ? str(b.kind) : 'pickup'; return { a, kind }; }
+  router.post('/addresses', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_save'), (req, res) => {
+    const r = readAddress(req.body || {}); if (r.error) return res.status(400).json({ error: 'invalid', message: r.error });
+    const aid = id('adr'); db.prepare(`INSERT INTO client_address (id, client_id, kind, name, company, line1, line2, city, state, postcode, country, contact_name, contact_phone, contact_email, hours_note, lat, lng, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(aid, curClient(), r.kind, r.a.name, r.a.company, r.a.line1, r.a.line2, r.a.city, r.a.state, r.a.postcode, r.a.country, r.a.contact_name, r.a.contact_phone, r.a.contact_email, r.a.hours_note, r.a.lat, r.a.lng, who(req).user);
+    res.status(201).json({ address: db.prepare('SELECT * FROM client_address WHERE id = ?').get(aid) });
+  });
+  router.put('/addresses/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_save'), (req, res) => {
+    const ex = db.prepare('SELECT * FROM client_address WHERE client_id = ? AND id = ?').get(curClient(), req.params.id); if (!ex) return res.status(404).json({ error: 'not_found' });
+    const r = readAddress({ ...ex, ...(req.body || {}) }); if (r.error) return res.status(400).json({ error: 'invalid', message: r.error });
+    db.prepare(`UPDATE client_address SET kind=?, name=?, company=?, line1=?, line2=?, city=?, state=?, postcode=?, country=?, contact_name=?, contact_phone=?, contact_email=?, hours_note=?, lat=?, lng=?, updated_at=? WHERE client_id = ? AND id = ?`)
+      .run(r.kind, r.a.name, r.a.company, r.a.line1, r.a.line2, r.a.city, r.a.state, r.a.postcode, r.a.country, r.a.contact_name, r.a.contact_phone, r.a.contact_email, r.a.hours_note, r.a.lat, r.a.lng, now(), curClient(), req.params.id);
+    res.json({ address: db.prepare('SELECT * FROM client_address WHERE id = ?').get(req.params.id) });
+  });
+  router.delete('/addresses/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_delete'), (req, res) => {
+    const r = db.prepare('UPDATE client_address SET active = 0, updated_at = ? WHERE client_id = ? AND id = ?').run(now(), curClient(), req.params.id);   // soft: bookings keep their snapshot anyway
+    res.json({ ok: r.changes > 0 });
+  });
+
+  // ── the forwarder's page: no login, one token, 14 days ──
+  const pageShell = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+    <style>:root{color-scheme:light}body{margin:0;background:#F7F8FA;color:#1C1C1E;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}.wrap{max-width:760px;margin:0 auto;padding:26px 20px 60px}.card{background:#fff;border:.5px solid rgba(16,18,27,.10);border-radius:14px;padding:18px 20px;margin-bottom:14px}h1{font-size:19px;margin:0 0 4px}.muted{color:#6E6E73;font-size:12.5px}label{display:block;font-size:10px;color:#AEAEB2;text-transform:uppercase;letter-spacing:.05em;margin-top:10px}input,select,textarea{display:block;width:100%;box-sizing:border-box;font:inherit;font-size:13px;border:.5px solid rgba(0,0,0,.18);border-radius:9px;padding:9px 10px;margin-top:4px;background:#fff}.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.g2{grid-template-columns:1fr}}button{font:inherit;font-weight:600;font-size:13px;border-radius:10px;padding:11px 18px;cursor:pointer;background:#1C1C1E;color:#fff;border:0;margin-top:14px}table{width:100%;border-collapse:collapse;font-size:12.5px}td,th{padding:6px 4px;border-bottom:.5px solid rgba(0,0,0,.06);text-align:left}th{font-size:10px;color:#AEAEB2;text-transform:uppercase;letter-spacing:.05em}.brand{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#990033;font-weight:700;margin-bottom:8px}</style></head><body><div class="wrap"><div class="brand">VelOzity Pinpoint</div>${body}</div></body></html>`;
+  function tokenLookup(t) { const tok = db.prepare('SELECT * FROM booking_token WHERE token = ? AND purpose = ?').get(str(t), 'partner_quote'); if (!tok) return { error: 'invalid' }; if (tok.expires_at < now()) return { error: 'expired' }; const b = load(tok.client_id, tok.booking_id); if (!b) return { error: 'invalid' }; return { tok, b }; }
+  router.get('/partner', (req, res) => {
+    const look = tokenLookup(req.query.token);
+    if (look.error) return res.status(look.error === 'expired' ? 410 : 404).send(pageShell('Link', `<div class="card"><h1>${look.error === 'expired' ? 'This link has expired' : 'This link is not valid'}</h1><p class="muted">Ask your VelOzity contact to send a fresh one.</p></div>`));
+    const { tok, b } = look;
+    if (tok.used_at || b.status === 'cancelled') return res.send(pageShell(b.ref, `<div class="card"><h1>${esc(b.ref)} — ${b.status === 'cancelled' ? 'cancelled' : 'thank you'}</h1><p class="muted">${b.status === 'cancelled' ? 'This booking was cancelled.' : 'Your cost has been received. VelOzity will be in touch if anything changes.'}</p></div>`));
+    const pick = b.pickups.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(addrLine(p.address))}${p.address && p.address.contact_name ? `<div class="muted">${esc([p.address.contact_name, p.address.contact_phone].filter(Boolean).join(' · '))}</div>` : ''}${p.address && p.address.hours_note ? `<div class="muted">${esc(p.address.hours_note)}</div>` : ''}</td><td>${esc(p.ready_date || 'tbc')}</td><td>${[p.cartons ? p.cartons + ' ctn' : '', p.weight_kg ? p.weight_kg + ' kg' : '', p.cbm ? p.cbm + ' cbm' : ''].filter(Boolean).join(' · ') || '—'}</td></tr>`).join('');
+    res.send(pageShell(b.ref, `<div class="card"><h1>${esc(b.ref)} — please cost this movement</h1><p class="muted">${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment.length ? ' · ' + esc(b.equipment.map(e => `${e.qty} × ${e.size_ft}'`).join(', ')) : ''} · goods ready ${esc(b.goods_ready_date || 'tbc')}${b.need_by_date ? ' · needed by ' + esc(b.need_by_date) : ''}${b.origin_port || b.dest_port ? ' · ' + esc([b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ')) : ''}</p>
+      <table><thead><tr><th>#</th><th>Pickup</th><th>Ready</th><th>Volume</th></tr></thead><tbody>${pick}</tbody></table>
+      <p style="margin-top:10px"><b>Deliver to</b> ${esc(addrLine(b.delivery))}${b.delivery_date ? ' by ' + esc(b.delivery_date) : ''}</p>
+      <p class="muted">${b.lines.length} line${b.lines.length === 1 ? '' : 's'} · ${(b.units || 0).toLocaleString()} units · ${b.cartons || '—'} cartons · ${b.weight_kg || '—'} kg · ${b.cbm ? b.cbm.toFixed(2) : '—'} cbm${b.notes ? ' · ' + esc(b.notes) : ''}</p></div>
+      <form class="card" method="post" action="${esc(apiBase() + '/bookings/partner')}"><input type="hidden" name="token" value="${esc(tok.token)}">
+        <div class="g2"><div><label>Your all-in cost (USD)</label><input name="cost_amount" type="number" step="0.01" min="0" required placeholder="pickup + freight + handling"></div><div><label>Transit days (port to port)</label><input name="transit_days" type="number" min="0" step="1"></div></div>
+        <div class="g2"><div><label>Your company</label><input name="partner_name" placeholder="as it should appear on our records"></div><div><label>Pickup days you can do</label><input name="pickup_note" placeholder="e.g. all three on 12 Jan, truck 1 then truck 2"></div></div>
+        <label>Notes (breakdown, surcharges, anything we should know)</label><textarea name="cost_note" rows="3"></textarea>
+        <button type="submit">Send cost to VelOzity</button><p class="muted" style="margin-top:8px">This link works once. Your cost is seen by VelOzity only.</p></form>`));
+  });
+  router.post('/partner', express.urlencoded({ extended: false }), async (req, res) => {
+    const look = tokenLookup(req.body && req.body.token);
+    if (look.error) return res.status(look.error === 'expired' ? 410 : 404).send(pageShell('Link', `<div class="card"><h1>This link is not valid</h1></div>`));
+    const { tok, b } = look; if (tok.used_at) return res.send(pageShell(b.ref, `<div class="card"><h1>Already received</h1></div>`));
+    const amt = num(req.body.cost_amount); if (amt == null || amt < 0) return res.status(400).send(pageShell(b.ref, `<div class="card"><h1>A cost is required</h1><p class="muted">Go back and enter your all-in cost.</p></div>`));
+    db.prepare('UPDATE booking SET cost_amount = ?, cost_currency = ?, cost_note = ?, partner_name = ?, partner_transit_days = ?, partner_pickup_note = ?, costed_at = ?, updated_at = ? WHERE id = ?').run(amt, 'USD', str(req.body.cost_note).slice(0, 2000) || null, str(req.body.partner_name).slice(0, 120) || null, num(req.body.transit_days), str(req.body.pickup_note).slice(0, 500) || null, now(), now(), b.id);
+    db.prepare('UPDATE booking_token SET used_at = ? WHERE token = ?').run(now(), tok.token);
+    event(tok.client_id, b.id, { user: null, role: 'partner' }, b.status, b.status, `forwarder cost ${amt} USD${num(req.body.transit_days) != null ? ' · transit ' + num(req.body.transit_days) + ' d' : ''}`);
+    const internalTo = process.env.BOOKING_INTERNAL_EMAIL_TO || process.env.D2D_INTERNAL_EMAIL_TO || process.env.AIR_QUOTE_INTERNAL_EMAIL_TO;
+    await mail(internalTo, `Cost in for ${b.ref} — ${amt} USD`, shell(`${b.ref} — forwarder cost received`, facts([['Cost', `${amt} USD`], ['Transit', num(req.body.transit_days) != null ? num(req.body.transit_days) + ' days' : null], ['Pickup days', str(req.body.pickup_note) || null], ['Notes', str(req.body.cost_note) || null]]) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Price and confirm it in Pinpoint</a></p>`), `Cost in for ${b.ref}: ${amt} USD`);
+    res.send(pageShell(b.ref, `<div class="card"><h1>Thank you</h1><p class="muted">Your cost for ${esc(b.ref)} is with VelOzity.</p></div>`));
+  });
+
+  // ── bookings ──
+  router.get('/', authenticateRequest, requireBookings, auditLog('view_bookings'), (req, res) => {
+    const client = curClient(); const st = str(req.query.status);
+    const rows = db.prepare(`SELECT * FROM booking WHERE client_id = ? ${st ? 'AND status = ?' : ''} ORDER BY CASE status WHEN 'requested' THEN 0 WHEN 'quoted' THEN 1 WHEN 'draft' THEN 2 WHEN 'confirmed' THEN 3 ELSE 4 END, COALESCE(goods_ready_date, created_at) DESC`).all(...(st ? [client, st] : [client]));
+    const pk = db.prepare('SELECT booking_id, COUNT(*) n, MIN(ready_date) first_ready, SUM(CASE WHEN picked_up_at IS NOT NULL THEN 1 ELSE 0 END) done FROM booking_pickup WHERE client_id = ? GROUP BY booking_id').all(client); const pm = Object.fromEntries(pk.map(x => [x.booking_id, x]));
+    const ln = db.prepare('SELECT booking_id, COUNT(*) n FROM booking_line WHERE client_id = ? GROUP BY booking_id').all(client); const lm = Object.fromEntries(ln.map(x => [x.booking_id, x.n]));
+    res.json({ bookings: rows.map(b => forClient({ ...b, equipment: J(b.equipment, []), delivery: J(b.delivery_json, null), delivery_json: undefined, pickups_n: (pm[b.id] || {}).n || 0, pickups_done: (pm[b.id] || {}).done || 0, lines_n: lm[b.id] || 0 }, req.bookingsInternal)), internal: !!req.bookingsInternal });
+  });
+  router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) }); });
+
+  router.post('/', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_create'), async (req, res) => {
+    try {
+      const client = curClient(); const { out, errs } = readBody(req.body || {}, client); if (errs.length) return res.status(400).json({ error: 'invalid', message: errs.join('; ') });
+      const bid = id('bk'); const ref = nextRef(client);
+      db.prepare('INSERT INTO booking (id, client_id, ref, status, created_by) VALUES (?,?,?,?,?)').run(bid, client, ref, 'draft', who(req).user);
+      writeBooking(client, bid, out); event(client, bid, who(req), null, 'draft', 'created');
+      let b = load(client, bid); let notify = null;
+      if (req.body && req.body.submit) { const se = submitErrors(b); if (se.length) return res.status(400).json({ error: 'incomplete', message: 'Still needed: ' + se.join(', '), booking: forClient(b, req.bookingsInternal) });
+        db.prepare('UPDATE booking SET status = ?, requested_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), bid); event(client, bid, who(req), 'draft', 'requested', 'submitted'); b = load(client, bid); notify = await notifyRequested(client, b); b = load(client, bid); }
+      res.status(201).json({ booking: forClient(b, req.bookingsInternal), notify: req.bookingsInternal ? notify : undefined, submit_errors: submitErrors(b) });
+    } catch (e) { (log || console).error('[bookings] create', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
+  router.put('/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_update'), (req, res) => {
+    try {
+      const client = curClient(); const ex = load(client, req.params.id); if (!ex) return res.status(404).json({ error: 'not_found' });
+      if (!['draft', 'requested', 'quoted'].includes(ex.status) && !req.bookingsInternal) return res.status(409).json({ error: 'locked', message: `A ${ex.status} booking cannot be edited. Ask VelOzity.` });
+      if (ex.status === 'confirmed' && req.bookingsInternal) return res.status(409).json({ error: 'locked', message: 'Confirmed bookings are the plan. Cancel and rebook to change them.' });
+      const { out, errs } = readBody(req.body || {}, client); if (errs.length) return res.status(400).json({ error: 'invalid', message: errs.join('; ') });
+      writeBooking(client, ex.id, out); event(client, ex.id, who(req), ex.status, ex.status, 'edited'); const b = load(client, ex.id);
+      res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) });
+    } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+  });
+  router.post('/:id/submit', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_submit'), async (req, res) => {
+    try {
+      const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+      if (b.status !== 'draft') return res.status(409).json({ error: 'not_draft', message: `Already ${b.status}.` });
+      const se = submitErrors(b); if (se.length) return res.status(400).json({ error: 'incomplete', message: 'Still needed: ' + se.join(', ') });
+      db.prepare('UPDATE booking SET status = ?, requested_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), b.id); event(client, b.id, who(req), 'draft', 'requested', 'submitted');
+      const notify = await notifyRequested(client, load(client, b.id));
+      res.json({ booking: forClient(load(client, b.id), req.bookingsInternal), notify: req.bookingsInternal ? notify : undefined });
+    } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+  });
+  router.post('/:id/cancel', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_cancel'), (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+    if (b.status === 'cancelled') return res.json({ booking: forClient(b, req.bookingsInternal) });
+    if (b.status === 'confirmed' && !req.bookingsInternal) return res.status(409).json({ error: 'locked', message: 'A confirmed booking is being worked. Ask VelOzity to cancel it.' });
+    const removed = b.status === 'confirmed' ? removePlan(client, b) : 0;
+    db.prepare('UPDATE booking SET status = ?, cancelled_at = ?, cancelled_reason = ?, updated_at = ? WHERE id = ?').run('cancelled', now(), str(req.body && req.body.reason) || null, now(), b.id);
+    event(client, b.id, who(req), b.status, 'cancelled', (str(req.body && req.body.reason) || 'cancelled') + (removed ? ` · ${removed} plan rows removed` : ''));
+    res.json({ booking: forClient(load(client, b.id), req.bookingsInternal) });
+  });
+
+  // ── internal: cost (what the forwarder said, or typed in), price (what the client sees), confirm ──
+  router.post('/:id/cost', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_cost'), (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
+    db.prepare('UPDATE booking SET cost_amount = ?, cost_currency = ?, cost_note = ?, partner_name = ?, partner_transit_days = ?, costed_at = ?, updated_at = ? WHERE id = ?').run(num(x.cost_amount), str(x.cost_currency) || 'USD', str(x.cost_note) || null, str(x.partner_name) || b.partner_name || null, num(x.partner_transit_days), now(), now(), b.id);
+    event(client, b.id, { ...who(req), role: 'internal-cost' }, b.status, b.status, `cost entered: ${num(x.cost_amount)} ${str(x.cost_currency) || 'USD'}`);
+    res.json({ booking: load(client, b.id) });
+  });
+  router.post('/:id/quote', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_quote'), (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
+    if (!['requested', 'quoted'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot price a ${b.status} booking.` });
+    const amt = num(x.price_amount); if (amt == null || amt < 0) return res.status(400).json({ error: 'invalid', message: 'price_amount is required.' });
+    db.prepare('UPDATE booking SET status = ?, price_amount = ?, price_currency = ?, price_note = ?, quoted_at = ?, quoted_by = ?, updated_at = ? WHERE id = ?').run('quoted', amt, 'USD', str(x.price_note) || null, now(), who(req).user, now(), b.id);
+    event(client, b.id, who(req), b.status, 'quoted', `priced ${amt} USD`);
+    res.json({ booking: load(client, b.id) });
+  });
+  router.post('/:id/confirm', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_confirm'), (req, res) => {
+    try {
+      const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+      if (!['requested', 'quoted'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot confirm a ${b.status} booking.` });
+      const se = submitErrors(b); if (se.length) return res.status(400).json({ error: 'incomplete', message: 'Still needed: ' + se.join(', ') });
+      const rows = writePlan(client, b);
+      db.prepare('UPDATE booking SET status = ?, confirmed_at = ?, confirmed_by = ?, updated_at = ? WHERE id = ?').run('confirmed', now(), who(req).user, now(), b.id);
+      event(client, b.id, who(req), b.status, 'confirmed', `confirmed · ${rows} plan rows written to week ${b.week_start}`);
+      res.json({ booking: load(client, b.id), plan_rows: rows, week_start: b.week_start });
+    } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+  });
+  // what the forwarder recorded at pickup, read off the receiving rows the plan pre-populated
+  router.get('/:id/receiving', authenticateRequest, requireBookings, (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); if (!b.week_start) return res.json({ rows: [] });
+    let rows = []; try { const pos = [...new Set(b.lines.map(l => l.po_number || b.ref))]; rows = db.prepare(`SELECT po_number, supplier_name, received_at_utc, received_at_local, cartons_received, cartons_damaged FROM receiving WHERE client_id = ? AND week_start = ? AND po_number IN (${pos.map(() => '?').join(',')})`).all(client, b.week_start, ...pos); } catch (_) {}
+    res.json({ rows });
+  });
+
+  router._internals = { readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PRODUCT_TYPES, TYPE_LABEL, addrLine };
+  (log || console).log('[bookings] v1 mounted');
+  return router;
+};

@@ -488,6 +488,16 @@
         <span class="cg-slabel">${esc(label)}</span>
         <input class="cg-field" data-f="${key}" value="${esc(val || '')}" placeholder="${esc(ph || '')}" ${type ? `type="${type}"` : ''}>
       </label>`;
+  // Ports, on every movement, both modes. UN/LOCODE for sea, IATA for air; a code not in the list is
+  // still accepted — the list is the common lanes, not a rule.
+  const PORTS = { Sea: [['CNYTN', 'Yantian, Shenzhen'], ['CNSZX', 'Shekou, Shenzhen'], ['CNSHA', 'Shanghai'], ['CNNGB', 'Ningbo'], ['CNXMN', 'Xiamen'], ['CNTAO', 'Qingdao'], ['HKHKG', 'Hong Kong'], ['VNSGN', 'Ho Chi Minh City'], ['VNHPH', 'Haiphong'], ['INNSA', 'Nhava Sheva'], ['BDCGP', 'Chittagong'], ['AUSYD', 'Sydney'], ['AUMEL', 'Melbourne'], ['AUBNE', 'Brisbane'], ['AUFRE', 'Fremantle'], ['AUADL', 'Adelaide'], ['NZAKL', 'Auckland'], ['USLAX', 'Los Angeles'], ['USLGB', 'Long Beach']],
+    Air: [['SZX', "Shenzhen Bao'an"], ['CAN', 'Guangzhou Baiyun'], ['HKG', 'Hong Kong'], ['PVG', 'Shanghai Pudong'], ['PEK', 'Beijing Capital'], ['SGN', 'Ho Chi Minh City'], ['HAN', 'Hanoi'], ['DEL', 'Delhi'], ['DAC', 'Dhaka'], ['SYD', 'Sydney'], ['MEL', 'Melbourne'], ['BNE', 'Brisbane'], ['PER', 'Perth'], ['ADL', 'Adelaide'], ['AKL', 'Auckland'], ['LAX', 'Los Angeles'], ['DFW', 'Dallas Fort Worth']] };
+  function portList(mode) { const id = 'cg-ports-' + mode; if (!document.getElementById(id)) { const d = document.createElement('datalist'); d.id = id; d.innerHTML = (PORTS[mode] || []).map(([c, n]) => `<option value="${esc(c)}">${esc(n)}</option>`).join(''); document.body.appendChild(d); } return id; }
+  function portFields(mode, c) {
+    const list = portList(mode); const pf = (label, key, val) => `<label style="display:block;"><span class="cg-slabel">${esc(label)}</span><input class="cg-field" data-f="${key}" list="${list}" value="${esc(val || '')}" placeholder="${mode === 'Air' ? 'SZX' : 'CNYTN'}" style="text-transform:uppercase;"></label>`;
+    return pf(mode === 'Air' ? 'From (airport)' : 'Port of loading', 'origin_port', c && c.origin_port) + pf(mode === 'Air' ? 'To (airport)' : 'Port of discharge', 'dest_port', c && c.dest_port);
+  }
+  const loadTypeField = (val) => `<label style="display:block;"><span class="cg-slabel">Load</span><select class="cg-field" data-f="load_type"><option value="FCL" ${val === 'LCL' ? '' : 'selected'}>FCL — our box</option><option value="LCL" ${val === 'LCL' ? 'selected' : ''}>LCL — shared box, tracked by the bill</option></select></label>`;
   function newFields(mode) {
     const f = nf;
     return mode === 'Air' ? `
@@ -495,15 +505,18 @@
           ${f('Flight date', 'departure_planned', '', '', 'date')}
           ${f('Flight / airline', 'vessel', '', 'Singapore Airlines')}
           ${f('Carrier / forwarder', 'carrier', '', '')}
-          ${f('Transit days (quoted)', 'transit_days', '', 'e.g. 2', 'number')}`
+          ${f('Transit days (quoted)', 'transit_days', '', 'e.g. 2', 'number')}
+          ${portFields('Air')}`
         : `
+          ${loadTypeField('FCL')}
           ${f('Container #', 'reference', '', 'MSKU1234567')}
           <label style="display:block;"><span class="cg-slabel">Size</span>
             <select class="cg-field" data-f="size_ft"><option value="">\u2014</option><option>20</option><option>40</option><option>40HQ</option><option>45</option></select></label>
           ${f('Vessel / voyage', 'vessel', '', 'MAERSK ALTAIR 442S')}
           ${f('Carrier', 'carrier', '', 'Maersk')}
           ${f('Carrier code (SCAC)', 'scac', '', 'EGLV, MAEU, CMDU\u2026')}
-          ${f('Transit days (quoted)', 'transit_days', '', 'e.g. 26', 'number')}`;
+          ${f('Transit days (quoted)', 'transit_days', '', 'e.g. 26', 'number')}
+          ${portFields('Sea')}`;
   }
   function newForm() {
     const f = nf;
@@ -564,6 +577,8 @@
           ${f('Shipment #', 'shipment_ref', c.shipment_ref)}
           ${f('HBL', 'hbl', c.hbl)}
           ${f('MBL', 'mbl', c.mbl)}
+          ${c.mode === 'Air' ? '' : loadTypeField(c.load_type)}
+          ${portFields(c.mode, c)}
         </div>
         <div style="margin-top:14px;">
           <span class="cg-slabel">Lanes on this movement</span>
@@ -851,7 +866,7 @@
         const saved = await post('/consignments', body);
         const sc = (saved && saved.consignment) || {};
         // Ocean with an MBL starts tracking straight away, as the editor does.
-        if (sc.consignment_uid && mode === 'Sea' && body.mbl) {
+        if (sc.consignment_uid && mode === 'Sea' && (body.mbl || (body.load_type === 'LCL' && body.hbl))) {
           try { await post('/t49/subscribe', { consignment_uid: sc.consignment_uid, scac: body.scac || '' }); } catch (_) {}
         }
         slot.innerHTML = '';
@@ -881,7 +896,7 @@
         // create a second tracking request.
         const sc = (saved && saved.consignment) || {};
         const already = _tracking[c.consignment_uid];
-        if (sc.mode !== 'Air' && body.mbl && !already) {
+        if (sc.mode !== 'Air' && (body.mbl || (body.load_type === 'LCL' && body.hbl)) && !already) {
           try { await post('/t49/subscribe', { consignment_uid: c.consignment_uid }); }
           catch (e) { console.warn('[consignments] could not subscribe:', e.message); }
         }

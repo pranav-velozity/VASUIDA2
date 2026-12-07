@@ -172,6 +172,7 @@ module.exports = function mountConsignments(deps) {
   addColumn('consignment', 'origin_port_name', 'TEXT');
   addColumn('consignment', 'dest_port', 'TEXT');
   addColumn('consignment', 'dest_port_name', 'TEXT');
+  addColumn('consignment', 'load_type', 'TEXT');           // FCL | LCL — LCL tracks by the bill, not a box
   addColumn('consignment', 'via_ports', 'TEXT');          // JSON [{code, name}]
   addColumn('consignment', 'ports_at', 'TEXT');
 
@@ -692,6 +693,15 @@ module.exports = function mountConsignments(deps) {
   });
 
   // ── Create or update ──
+  // Ports and load type as entered on the form. Only an explicit value is written; a blank leaves
+  // what tracking recorded. LCL is a sea thing: a box of someone else's consolidation, tracked by its bill.
+  function portFields(b, mode) {
+    const code = (v) => { const s = String(v == null ? '' : v).trim().toUpperCase(); return s || null; };
+    const name = (v) => { const s = String(v == null ? '' : v).trim(); return s || null; };
+    const lt = String(b.load_type || '').toUpperCase();
+    return { load_type: mode === 'Sea' ? (lt === 'LCL' ? 'LCL' : lt === 'FCL' ? 'FCL' : null) : null,
+      origin_port: code(b.origin_port), origin_port_name: name(b.origin_port_name), dest_port: code(b.dest_port), dest_port_name: name(b.dest_port_name) };
+  }
   router.post('/', authenticateRequest, requireRole(['admin', 'supplier']),
     auditLog('save_consignment'), (req, res) => {
     try {
@@ -727,9 +737,12 @@ module.exports = function mountConsignments(deps) {
         db.prepare(`UPDATE consignment SET facility=@facility, mode=@mode, reference=@reference,
                       size_ft=@size, carrier=@carrier, vessel=@vessel, transit_days=@transit,
                       transit_confirmed=@tconf, departure_planned=@depPlanned,
-                      shipment_ref=@shipment, hbl=@hbl, mbl=@mbl, status=@status, updated_at=@now
+                      shipment_ref=@shipment, hbl=@hbl, mbl=@mbl, status=@status, updated_at=@now,
+                      load_type=COALESCE(@load_type, load_type),
+                      origin_port=COALESCE(@origin_port, origin_port), origin_port_name=COALESCE(@origin_port_name, origin_port_name),
+                      dest_port=COALESCE(@dest_port, dest_port), dest_port_name=COALESCE(@dest_port_name, dest_port_name)
                      WHERE consignment_uid=@uid`)
-          .run({ uid, facility: b.facility || null, mode, reference: b.reference || null,
+          .run({ uid, facility: b.facility || null, mode, reference: b.reference || null, ...portFields(b, mode),
                  size: b.size_ft || null, carrier: b.carrier || null, vessel: b.vessel || null,
                  transit,
                  // Entering a transit time IS confirming it: the field only gets a value when
@@ -741,10 +754,12 @@ module.exports = function mountConsignments(deps) {
       } else {
         db.prepare(`INSERT INTO consignment (consignment_uid, client_id, week_start, facility, mode,
                       reference, size_ft, carrier, vessel, transit_days, transit_confirmed,
-                      departure_planned, shipment_ref, hbl, mbl, status, updated_at)
+                      departure_planned, shipment_ref, hbl, mbl, status, updated_at,
+                      load_type, origin_port, origin_port_name, dest_port, dest_port_name)
                     VALUES (@uid,@client,@ws,@facility,@mode,@reference,@size,@carrier,@vessel,
-                            @transit,@tconf,@depPlanned,@shipment,@hbl,@mbl,@status,@now)`)
-          .run({ uid, client, ws, facility: b.facility || null, mode, reference: b.reference || null,
+                            @transit,@tconf,@depPlanned,@shipment,@hbl,@mbl,@status,@now,
+                            @load_type,@origin_port,@origin_port_name,@dest_port,@dest_port_name)`)
+          .run({ uid, client, ws, facility: b.facility || null, mode, reference: b.reference || null, ...portFields(b, mode),
                  size: b.size_ft || null, carrier: b.carrier || null, vessel: b.vessel || null,
                  transit: transit == null ? (r.default_transit_days || null) : transit,
                  // A transit time supplied on create is a quote; one filled in from the rule

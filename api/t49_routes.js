@@ -197,11 +197,15 @@ module.exports = function mountT49(deps) {
 
       // Master bill first: it covers the whole movement. A container number works too, but it
       // only starts tracking once the carrier has manifested it.
-      const number = String(c.mbl || req.body.request_number || c.reference || '').trim();
-      const type = c.mbl ? 'bill_of_lading' : 'container';
+      // LCL: the goods share someone else's box, so there is no container number of ours to follow —
+      // the bill (master, else house) is the only handle, and a reference typed in is not one.
+      const lcl = String(c.load_type || '').toUpperCase() === 'LCL';
+      const number = lcl ? String(c.mbl || c.hbl || req.body.request_number || '').trim()
+                         : String(c.mbl || req.body.request_number || c.reference || '').trim();
+      const type = (c.mbl || lcl) ? 'bill_of_lading' : 'container';
       if (!number) {
         return res.status(400).json({ ok: false, error: 'nothing_to_track',
-          message: 'Enter the MBL or the container number before subscribing.' });
+          message: lcl ? 'Enter the MBL or HBL before subscribing — LCL tracks by the bill.' : 'Enter the MBL or the container number before subscribing.' });
       }
 
       // Terminal49 requires either a carrier SCAC or an explicit instruction to work it out.
