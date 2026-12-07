@@ -44,6 +44,16 @@
     packing_list_ready: 'Packed', origin_cleared: 'Origin cleared', departed: 'Departed',
     arrived: 'Arrived', dest_cleared: 'Cleared', fc_receipt: 'Received at FC',
   };
+  // A door-to-door client's first stage is the forwarder collecting at the factory, and its last is
+  // delivery to their own DC — the same six milestones, said in their words. Switched by the
+  // pickup_receiving capability the tenancy module publishes; applied before every paint.
+  const _LBL0 = { label: { ...STAGE_LABEL }, tag: { ...CONFIRMED_TAG } };
+  function applyPickupLabels() {
+    const on = Array.isArray(window.pinpointCaps) && window.pinpointCaps.includes('pickup_receiving');
+    Object.assign(STAGE_LABEL, on ? { packing_list_ready: 'Picked up', fc_receipt: 'Delivered' } : { packing_list_ready: _LBL0.label.packing_list_ready, fc_receipt: _LBL0.label.fc_receipt });
+    Object.assign(CONFIRMED_TAG, on ? { packing_list_ready: 'Picked up', fc_receipt: 'Delivered' } : { packing_list_ready: _LBL0.tag.packing_list_ready, fc_receipt: _LBL0.tag.fc_receipt });
+  }
+  window.addEventListener('tenancy:ready', applyPickupLabels);
   const STAGE_VERB = {
     packing_list_ready: 'packing list', origin_cleared: 'origin clearance', departed: 'departure',
     arrived: 'arrival', dest_cleared: 'destination clearance', fc_receipt: 'FC receipt',
@@ -2143,6 +2153,7 @@
 
   // ════ Render ════
   function render() {
+    applyPickupLabels();
     // No page root means this page was never shown — but the movement panel can be open on
     // top of another page (the daily client tracker opens it). Its actions all end here, so
     // the overlays are still repainted; otherwise close, confirm and amend write their data

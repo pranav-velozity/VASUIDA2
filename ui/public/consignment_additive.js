@@ -28,6 +28,9 @@
     dest_cleared: 'Dest cleared',
     fc_receipt: 'FC receipt',
   };
+  // Door-to-door clients: collected at the factory, delivered to their DC (capability pickup_receiving).
+  function applyPickupLabels() { const on = Array.isArray(window.pinpointCaps) && window.pinpointCaps.includes('pickup_receiving'); Object.assign(STAGE_LABEL, { packing_list_ready: on ? 'Picked up' : 'Packing list', fc_receipt: on ? 'Delivered' : 'FC receipt' }); }
+  window.addEventListener('tenancy:ready', applyPickupLabels);
 
   const esc = (v) => String(v == null ? '' : v)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

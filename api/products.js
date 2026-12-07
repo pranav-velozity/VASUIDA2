@@ -98,7 +98,7 @@ module.exports = function ({ db, consignments }) {
         const j = tracked ? judge(mv, today) : { status: 'untracked', days_late: null };
         items.push({ week_start: ws, po, sku, description: str(p.item_description).trim(), brand: str(p.brand_name).trim() || '(no brand)', department: str(p.department_code).trim() || '(no department)',
           colour: str(p.item_color).trim(), size: str(p.item_size).trim(), style: str(p.style).trim(), season: str(p.season).trim(), ean: str(p.ean).trim(),
-          category: categoryOf(p), product_key: productKey(p), image_url: str(p.image_url).trim() || null,
+          category: categoryOf(p), product_key: productKey(p), image_url: str(p.image_url).trim() || null, booking_ref: str(p.booking_ref).trim() || null, pickup_ready: str(p.pickup_ready).slice(0, 10) || null,
           supplier: str(p.supplier_name).trim() || '(not stated)', ticket: str(p.zendesk_ticket).trim(), freight: modeOf(p.freight_type ?? p.freight), lane_key: lk,
           planned_units: num(p.target_qty), applied_units: applied.get(k) || 0, due_date: str(p.due_date).slice(0, 10) || null,
           planned_fc: mv ? mv.planned_fc : null, planned_basis: mv ? mv.planned_basis : null, current_fc: mv ? mv.current_fc : null, actual_fc: mv ? mv.actual_fc : null,
@@ -140,7 +140,7 @@ module.exports = function ({ db, consignments }) {
     const wb = new ExcelJS.Workbook(); wb.creator = 'VelOzity Pinpoint'; wb.created = new Date();
     const sheet = (name, rows, widths) => { const ws = wb.addWorksheet(name); if (!rows.length) { ws.addRow(['Nothing in this range.']); return ws; } const keys = Object.keys(rows[0]); ws.columns = keys.map(k => ({ header: k, key: k, width: (widths && widths[k]) || Math.min(40, Math.max(10, k.length + 4)) })); ws.getRow(1).font = { bold: true }; ws.views = [{ state: 'frozen', ySplit: 1 }]; ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: keys.length } }; for (const r of rows) ws.addRow(r); return ws; };
     const statusOf = (i) => i.status === 'delivered' ? (i.delivered_late ? 'Delivered late' : 'Delivered on time') : STATUS_LABEL[i.status];
-    const lines = data.items.map(i => ({ 'Week': i.week_start, 'Brand': i.brand, 'Category': CAT_LABEL[i.category] || i.category, 'Product': i.description, 'Style': i.style, 'Colour': i.colour, 'Size': i.size, 'SKU': i.sku, 'PO': i.po, 'Supplier': i.supplier, 'Ticket': i.ticket, 'Mode': i.freight,
+    const lines = data.items.map(i => ({ 'Week': i.week_start, 'Brand': i.brand, 'Category': CAT_LABEL[i.category] || i.category, 'Product': i.description, 'Style': i.style, 'Colour': i.colour, 'Size': i.size, 'SKU': i.sku, 'PO': i.po, 'Supplier': i.supplier, 'Ticket': i.ticket, 'Booking': i.booking_ref || '', 'Mode': i.freight,
       'Planned Units': i.planned_units, 'Applied Units': i.applied_units, 'Planned FC': i.planned_fc || '', 'Planned Basis': i.planned_basis || '', 'Current FC': i.current_fc || '', 'Actual FC': i.actual_fc || '', 'Status': statusOf(i), 'Days Late': i.days_late == null ? '' : i.days_late,
       'Movement': i.movement ? (i.movement.reference || '') : '', 'Movement Stage': i.movement ? i.movement.stage : '', 'Confidence': i.movement ? (i.movement.confidence || '') : '' }));
     sheet('Lines', lines, { Product: 34, Supplier: 30, Style: 16 });

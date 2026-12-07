@@ -908,6 +908,18 @@ CREATE TABLE IF NOT EXISTS role_alias (
     console.log('[caps] v7 — bookings granted to GRBA and VOZ');
   }
 
+  // v8 — GRBA moves onto the shared board: Transit Movements (live_map), Receiving Ops and the
+  // pickup wording (pickup_receiving). The separate Shipments hub (freight_d2d) is retired —
+  // switched off, not deleted, so a re-enable is a config flip.
+  const capsV8 = db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='caps_v8'`).get();
+  if (!capsV8) {
+    const setCap = db.prepare(`INSERT INTO client_capability (client_id, capability, enabled) VALUES (?,?,?) ON CONFLICT(client_id, capability) DO UPDATE SET enabled=excluded.enabled`);
+    for (const c of ['live_map', 'receiving_ops', 'pickup_receiving', 'bookings']) setCap.run('GRBA', c, 1);
+    db.prepare(`UPDATE client_capability SET enabled = 0 WHERE capability = 'freight_d2d'`).run();
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta','caps_v8',1)`).run();
+    console.log('[caps] v8 — GRBA on Transit Movements + Receiving with pickup wording; Shipments hub off');
+  }
+
   ins(`INSERT OR IGNORE INTO role_alias (clerk_role,role) VALUES (?,?)`, [
     ['org:admin_auth','admin'],
     ['org:member','ops'],          // legacy 'member'
