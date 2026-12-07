@@ -2003,6 +2003,26 @@ module.exports = function mountConsignments(deps) {
         }
       }
     }
+    // Booking lanes: a confirmed booking writes plan rows (supplier = pickup, ticket = booking ref)
+    // but no flow_week entry — that table is the Week Hub's and keyed by facility, not client.
+    // Read them off the plan, which is client-scoped, so a door-to-door client's lanes sit on
+    // the same board as everyone else's without touching the Week Hub.
+    try {
+      const planWeeks = db.prepare('SELECT week_start, data FROM plans WHERE client_id = ? AND week_start >= ? AND week_start <= ?').all(client, fromWs, (ctx && ctx.bookingTo && ctx.bookingTo > toWs) ? ctx.bookingTo : toWs);
+      for (const pw of planWeeks) {
+        let rows = []; try { rows = JSON.parse(pw.data) || []; } catch (_) { continue; }
+        const bookingRows = rows.filter(r => r && r.booking_ref); if (!bookingRows.length) continue;
+        const assigned = new Set(db.prepare('SELECT lane_key FROM consignment_lane WHERE week_start = ? AND client_id = ?').all(pw.week_start, client).map(r => r.lane_key));
+        const seen = new Set(out.filter(o => o.week_start === pw.week_start).map(o => o.lane_key));
+        for (const r of bookingRows) {
+          const k = planLaneKey(r); if (assigned.has(k) || seen.has(k)) continue; seen.add(k);
+          const [sup = '', zd = '', fr = ''] = k.split('||');
+          const pos = new Set(bookingRows.filter(x => planLaneKey(x) === k).map(x => String(x.po_number || '').trim()).filter(Boolean));
+          out.push({ week_start: pw.week_start, lane_key: k, supplier: sup, zendesk: zd, freight: fr, legacy_dates: false, legacy_departed: null, pos: pos.size,
+            booking_ref: r.booking_ref, booking_id: r.booking_id || null, pickup_ready: r.pickup_ready || null, units: bookingRows.filter(x => planLaneKey(x) === k).reduce((a, x) => a + (Number(x.target_qty) || 0), 0) });
+        }
+      }
+    } catch (e) { console.error('[consignments] booking lanes:', e.message); }
     return out;
   }
 
@@ -2348,6 +2368,7 @@ module.exports = function mountConsignments(deps) {
       // Lanes in a week that no consignment carries — named, never placed.
       const owns = ownsWeekModel(client);
       const liveFrom = addW(thisMonday, -5);
+      ctx.bookingTo = to;   // booking lanes are forward-looking: goods ready in five weeks still belong on the board
       const unassigned = owns ? unassignedLanes(client, liveFrom > from ? liveFrom : from, thisMonday, ctx) : [];
 
       let lastEvent = null;

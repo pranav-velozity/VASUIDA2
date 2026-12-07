@@ -1,4 +1,7 @@
 /* ── VelOzity Pinpoint — Products v3 ──
+   v6: how-late dots are one per product type per day (count badge), clipped to the axis; a product
+       from a booking shows its booking reference; Journey board stages read "Picked up" / "Delivered"
+       for door-to-door clients.
    v3: landing runway — the calendar is about product, not a scale: one column per landing day,
        the product types landing that day as clickable icon chips sized by units and coloured by
        status, the promised units as a tick; chips arrive with a stagger, today sweeps, late chips
@@ -78,6 +81,8 @@
   };
   const STAGES = [['packing_list_ready', 'Packing list'], ['origin_cleared', 'Origin cleared'], ['departed', 'Departed'], ['arrived', 'Arrived'], ['dest_cleared', 'Dest. cleared'], ['fc_receipt', 'FC receipt']];
   const STAGE_LABEL = Object.fromEntries(STAGES);
+  // Door-to-door clients: collected at the factory, delivered to their DC (capability pickup_receiving).
+  function applyPickupLabels() { const on = Array.isArray(window.pinpointCaps) && window.pinpointCaps.includes('pickup_receiving'); STAGES[0][1] = on ? 'Picked up' : 'Packing list'; STAGES[5][1] = on ? 'Delivered' : 'FC receipt'; STAGE_LABEL.packing_list_ready = STAGES[0][1]; STAGE_LABEL.fc_receipt = STAGES[5][1]; }
 
   const S = window._products = { state: { data: null, loading: false, err: null, from: null, to: null, view: 'dashboard', category: '', status: '', q: '', supplier: '', brand: '', day: '', bucket: '', open: {}, modal: null, isOpen: false } };
   const st = S.state;
@@ -156,7 +161,7 @@
       .prd-buck div .fill{position:absolute;left:0;right:0;bottom:0;height:var(--h,0%);background:linear-gradient(180deg,rgba(226,75,74,.10),rgba(226,75,74,.28));transform-origin:bottom;animation:prd-rise .9s cubic-bezier(.2,.8,.2,1) both;pointer-events:none;} .prd-buck div.on .fill{background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.18));}
       .prd-buck div.worst::after{content:'';position:absolute;inset:0;border-radius:10px;border:1.5px solid ${C.red};animation:prd-breathe 2.4s ease-in-out infinite;pointer-events:none;} .prd-buck div > *{position:relative;}
       @keyframes prd-rise{from{transform:scaleY(0)}to{transform:scaleY(1)}}
-      .prd-axis{position:relative;height:var(--h,96px);margin:14px 4px 0;border-bottom:1px solid ${C.line};} .prd-axis .tk{position:absolute;bottom:-16px;font-size:9.5px;color:${C.dim};transform:translateX(-50%);} .prd-axis .tk i{position:absolute;left:50%;bottom:16px;width:1px;height:6px;background:${C.line};}
+      .prd-axis{position:relative;height:var(--h,96px);margin:14px 4px 0;border-bottom:1px solid ${C.line};overflow:hidden;} .prd-axis .dot .n{position:absolute;top:-6px;right:-6px;min-width:16px;height:16px;border-radius:8px;background:${C.ink};color:#fff;font-size:9.5px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px;font-style:normal;} .prd-axis .tk{position:absolute;bottom:-16px;font-size:9.5px;color:${C.dim};transform:translateX(-50%);} .prd-axis .tk i{position:absolute;left:50%;bottom:16px;width:1px;height:6px;background:${C.line};}
       .prd-axis .dot{position:absolute;bottom:var(--y,8px);width:var(--s);height:var(--s);border-radius:50%;background:var(--c);border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.18);transform:translateX(-50%);left:var(--x);cursor:pointer;animation:prd-slide 1.1s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,0ms);display:flex;align-items:center;justify-content:center;color:${C.ink};} .prd-axis .dot svg{width:55%;height:55%;} .prd-axis .dot:hover{z-index:2;transform:translateX(-50%) scale(1.15);}
       @keyframes prd-slide{from{left:0;opacity:0}to{left:var(--x);opacity:1}}
       .prd-axis .zero{position:absolute;left:0;bottom:0;top:0;width:1px;background:${C.ink};opacity:.5;} .prd-axis .lab{position:absolute;top:0;left:4px;font-size:9.5px;color:${C.dim};}
@@ -331,7 +336,7 @@
 
   // ── paint ──
   function render() {
-    const s = section(); const d = st.data;
+    applyPickupLabels(); const s = section(); const d = st.data;
     const chips = [['', 'All', null], ['delayed', 'Delayed', C.red], ['on_time', 'On time', C.lime], ['delivered', 'Delivered', '#3A3A3C'], ['not_booked', 'Not booked', '#D9D9D6']];
     const base = filtered({ status: true }); const counts = {}; for (const [k] of chips) counts[k] = base.filter(i => !k || (k === 'delayed' ? isLate(i) : i.status === k)).length;
     const opt = (list, cur, all) => `<option value="">${esc(all)}</option>` + (list || []).map(v => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
@@ -434,16 +439,19 @@
   }
 
   // Every late product as a dot on a days-late axis, sized by units; dots slide out from zero to where they sit.
+  // Every late product type, per day late, as one dot sized by units with a count badge — so eighty
+  // products that slipped on the same sailing read as one mark, not a tower. Dots on the same day
+  // stack by type (at most one per type, eleven types), and the axis clips anything beyond it.
   function lateAxisHtml(late) {
     if (!late.length) return `<div style="margin-top:12px;font-size:11.5px;color:${C.dim}">Nothing is behind the promise in this view.</div>`;
-    const prods = by(late, i => i.product_key).map(([k, r]) => ({ key: k, p: r[0], units: sum(r, i => i.planned_units), days: Math.max(...r.map(i => i.days_late || 0)) })).sort((a, b) => b.units - a.units);
-    const maxD = Math.max(15, ...prods.map(x => x.days)), maxU = Math.max(1, ...prods.map(x => x.units));
+    const prods = by(late, i => i.product_key).map(([k, r]) => ({ key: k, p: r[0], units: sum(r, i => i.planned_units), days: Math.max(...r.map(i => i.days_late || 0)) }));
+    const groups = by(prods, x => x.days + '|' + x.p.category).map(([k, g]) => ({ days: g[0].days, cat: g[0].p.category, n: g.length, units: sum(g, x => x.units), delivered: g.every(x => x.p.status === 'delivered'), top: g.slice().sort((a, b) => b.units - a.units)[0].p })).sort((a, b) => b.units - a.units);
+    const maxD = Math.max(15, ...groups.map(x => x.days)), maxU = Math.max(1, ...groups.map(x => x.units));
     const ticks = [1, 3, 7, 14, maxD].filter((v, i, a) => a.indexOf(v) === i && v <= maxD);
-    // dots on the same day stack upwards instead of covering each other; the axis grows to fit the tallest stack
-    const lanes = {}; const placed = prods.slice(0, 60).map(x => { const lane = lanes[x.days] || 0; lanes[x.days] = lane + 1; return { ...x, lane }; }); const tallest = Math.max(1, ...Object.values(lanes));
-    return `<div class="prd-axis" style="--h:${Math.min(260, 40 + tallest * 30 + 24)}px"><span class="zero"></span><span class="lab">${nf(prods.length)} late product${prods.length === 1 ? '' : 's'} · days behind the promise →</span>
+    const lanes = {}; const placed = groups.map(x => { const lane = lanes[x.days] || 0; lanes[x.days] = lane + 1; return { ...x, lane }; }); const tallest = Math.max(1, ...Object.values(lanes));
+    return `<div class="prd-axis" style="--h:${Math.min(220, 44 + tallest * 34)}px"><span class="zero"></span><span class="lab">${nf(prods.length)} late product${prods.length === 1 ? '' : 's'} · days behind the promise → · a dot is one product type on one day, sized by units</span>
       ${ticks.map(v => `<span class="tk" style="left:${(v / maxD * 100).toFixed(1)}%"><i></i>${v}${v === maxD ? 'd' : ''}</span>`).join('')}
-      ${placed.map((x, i) => `<span class="dot" style="--x:${(x.days / maxD * 100).toFixed(1)}%;--y:${8 + x.lane * 30}px;--s:${(14 + 14 * Math.sqrt(x.units / maxU)).toFixed(0)}px;--c:${x.p.status === 'delivered' ? STATUS.delivered_late.bar : STATUS.delayed.bar};--d:${(i % 12) * 60}ms" data-q="${esc(x.p.style || x.p.description)}" title="${esc(x.p.description)} · ${esc(x.p.brand)} · ${nf(x.units)} units · ${x.days} day${x.days === 1 ? '' : 's'} late">${ICON[x.p.category] || ICON.other}</span>`).join('')}
+      ${placed.map((x, i) => `<span class="dot" style="--x:${(x.days / maxD * 100).toFixed(1)}%;--y:${8 + x.lane * 34}px;--s:${(22 + 12 * Math.sqrt(x.units / maxU)).toFixed(0)}px;--c:${x.delivered ? STATUS.delivered_late.bar : STATUS.delayed.bar};--d:${(i % 12) * 60}ms" data-cat="${esc(x.cat)}" data-bucket="${bucketOf(x.days)}" title="${esc(CAT[x.cat] || x.cat)} · ${x.n} product${x.n === 1 ? '' : 's'} · ${nf(x.units)} units · ${x.days} day${x.days === 1 ? '' : 's'} late${x.n === 1 ? ' · ' + esc(x.top.description) : ''}">${ICON[x.cat] || ICON.other}${x.n > 1 ? `<b class="n">${x.n}</b>` : ''}</span>`).join('')}
     </div>`;
   }
 
@@ -507,7 +515,7 @@
             <svg class="prd-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
             <div class="ic">${p.image_url ? `<img src="${esc(p.image_url)}" alt="" loading="lazy">` : (ICON[p.category] || ICON.other)}</div>
             <div><div class="nm" title="${esc(p.description)}">${esc(p.description || pk)}</div><div class="d">${esc([colours.join(' / '), p.style, prows.length + (prows.length === 1 ? ' size' : ' sizes')].filter(Boolean).join(' · '))}</div></div>
-            <div class="d" title="${esc(p.supplier)}">${esc(p.supplier)}<br>${esc(wk(p.week_start))} · ${esc(p.freight)}</div>
+            <div class="d" title="${esc(p.supplier)}">${esc(p.supplier)}<br>${esc(wk(p.week_start))} · ${esc(p.freight)}${p.booking_ref ? ' · <span style="color:' + C.sky + '">' + esc(p.booking_ref) + '</span>' : ''}</div>
             <div class="num"><small>units</small>${nf(pt.units)}</div>
             <div class="num"><small>applied</small>${nf(pt.applied)}</div>
             <div><span class="prd-pill" style="color:${sc.fg};background:${sc.bg}">${sc.label}</span>${late ? `<span class="prd-late">+${late}d</span>` : ''}<div class="d">${p.actual_fc ? 'received ' + dmy(p.actual_fc) : p.current_fc ? 'lands ' + dmy(p.current_fc) + (p.planned_fc && p.planned_fc !== p.current_fc ? ', promised ' + dmy(p.planned_fc) : '') : '—'}</div></div>
@@ -548,7 +556,7 @@
     s.querySelectorAll('.prd-day[data-day]').forEach(r => r.onclick = () => { const k = r.getAttribute('data-day'); st.day = st.day === k ? '' : k; render(); });
     s.querySelectorAll('#prd-body [data-view]').forEach(a => a.onclick = () => S.setView(a.getAttribute('data-view')));
     s.querySelectorAll('.prd-pcard[data-pg]').forEach(c => c.onclick = (e) => { if (e.target.closest('[data-mv],td.sku')) return; const k = 'p:' + c.getAttribute('data-pg'); st.open[k] = !st.open[k]; rerender(); if (st.open[k]) pin(c.querySelector('.nm').textContent); });
-    s.querySelectorAll('.prd-axis .dot[data-q]').forEach(d => d.onclick = () => { st.q = d.getAttribute('data-q'); S.setView('list'); });
+    s.querySelectorAll('.prd-axis .dot[data-cat]').forEach(d => d.onclick = () => { st.category = d.getAttribute('data-cat'); st.bucket = d.getAttribute('data-bucket'); st.status = 'delayed'; render(); });
     // bucket figures count up as their fills rise
     if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) s.querySelectorAll('.prd-buck .cu[data-n]').forEach(b => { const n = Number(b.getAttribute('data-n')); if (!n) return; const t0 = performance.now(); const step = (t) => { const k = Math.min(1, (t - t0) / 800), e = 1 - Math.pow(1 - k, 3); b.textContent = Math.round(n * e).toLocaleString(); if (k < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); });
   }
@@ -575,7 +583,7 @@
         <div><div class="k">On board</div><div class="v">${nf(t.units)} u</div><div style="font-size:10.5px;color:${C.mute}">${prods.length} product${prods.length === 1 ? '' : 's'} · ${on.length} lines · ${new Set(on.map(i => i.po)).size} PO${new Set(on.map(i => i.po)).size === 1 ? '' : 's'}</div></div>
       </div>
       <div class="t" style="font-size:12.5px;font-weight:600;margin-top:4px">What is on it</div>
-      <div style="max-height:260px;overflow:auto;margin-top:6px">${prods.map(([pk, r]) => { const p = r[0]; return `<div class="prd-prod" style="grid-template-columns:34px 1.6fr 1fr 70px 70px;padding-left:0;cursor:default"><div class="ic">${p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : (ICON[p.category] || ICON.other)}</div><div><div class="nm">${esc(p.description || pk)}</div><div class="d">${esc([p.brand, p.style, r.length + (r.length === 1 ? ' size' : ' sizes')].filter(Boolean).join(' · '))}</div></div><div class="d">${esc(p.supplier)}<br>PO ${esc([...new Set(r.map(i => i.po))].join(', '))}</div><div class="num"><small>units</small>${nf(sum(r, i => i.planned_units))}</div><div class="num"><small>applied</small>${nf(sum(r, i => i.applied_units))}</div></div>`; }).join('')}</div>
+      <div style="max-height:260px;overflow:auto;margin-top:6px">${prods.map(([pk, r]) => { const p = r[0]; return `<div class="prd-prod" style="grid-template-columns:34px 1.6fr 1fr 70px 70px;padding-left:0;cursor:default"><div class="ic">${p.image_url ? `<img src="${esc(p.image_url)}" alt="">` : (ICON[p.category] || ICON.other)}</div><div><div class="nm">${esc(p.description || pk)}</div><div class="d">${esc([p.brand, p.style, r.length + (r.length === 1 ? ' size' : ' sizes')].filter(Boolean).join(' · '))}</div></div><div class="d">${esc(p.supplier)}<br>PO ${esc([...new Set(r.map(i => i.po))].join(', '))}${p.booking_ref ? ' · ' + esc(p.booking_ref) : ''}</div><div class="num"><small>units</small>${nf(sum(r, i => i.planned_units))}</div><div class="num"><small>applied</small>${nf(sum(r, i => i.applied_units))}</div></div>`; }).join('')}</div>
       <div class="acts">
         ${typeof window.__openMovementPanel === 'function' ? `<button class="prd-btn" data-open>Open in Transit Movements</button>` : ''}
         <button class="prd-btn ghost" data-ask>Ask Pulse about it</button>

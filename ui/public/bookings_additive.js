@@ -79,6 +79,8 @@
     const a = el('nav-bookings'); if (!a) return; const caps = window.pinpointCaps; const role = window._pnRoleKey || document.body.getAttribute('data-pn-role') || '';
     const want = Array.isArray(caps) && caps.includes('bookings') && role !== 'org:supplier_auth' ? '' : 'none';
     if (a.style.display !== want) a.style.display = want;
+    // Door-to-door clients collect rather than receive: the Receiving tab is where the forwarder records pickups.
+    const rc = el('nav-receiving'); if (rc) { const pick = Array.isArray(caps) && caps.includes('pickup_receiving'); const txt = pick ? 'Pickups' : (rc.dataset.bkLabel || rc.textContent); if (!rc.dataset.bkLabel) rc.dataset.bkLabel = rc.textContent; if (rc.textContent !== txt) rc.textContent = txt; }
   }
   function section() { let s = el('page-bookings'); if (!s) { s = document.createElement('section'); s.id = 'page-bookings'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main'); if (main) main.appendChild(s); } return s; }
   const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products'];
