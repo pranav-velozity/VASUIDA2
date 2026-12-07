@@ -1,4 +1,4 @@
-/* ── VelOzity Pinpoint — weekly report workbook builder (shared) v2 ──
+/* ── VelOzity Pinpoint — weekly report workbook builder (shared) v3 ──
    The six sheets of Pinpoint_Report_<week>.xlsx, in one place.
 
    The logic lived in index.html, which is why the server could not produce the workbook and
@@ -568,6 +568,6 @@
     appliedUidRows, poSkuRows, skuSummaryRows, mobileBinRows,
     shipmentSummaryRows, shipmentDetailRows, joinPoProgress, unitsByPo,
     buildShipmentSummary, buildShipmentDetail, cbmPerCarton,
-    overTolerance, unitCost,
+    overTolerance, unitCost, poSkuRows,
   };
 });
