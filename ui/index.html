@@ -1459,7 +1459,10 @@ function computeBinQA(ws, records=[], bins=[]) {
     const head=header.map(esc).join(','), body=rows.map(r=>header.map(h=>esc(r[h])).join(',')).join('\r\n');
     return '\ufeff'+head+'\r\n'+body+'\r\n';
   }
-function buildDiscrepancyPOSKU(plan, recRows){
+function buildDiscrepancyPOSKU(plan, recRows, tolerance){
+// The shared workbook builder owns this sheet (it is what the Sunday pack and Download All use);
+// the standalone CSV must be the same rows, so it delegates when the builder is loaded.
+if (window.REPORT_BUILDER && typeof window.REPORT_BUILDER.poSkuRows === 'function') return window.REPORT_BUILDER.poSkuRows(plan, recRows, tolerance);
 const byPS=new Map();
 const binsByPS=new Map();
 
@@ -1502,6 +1505,9 @@ for(const r of recRows||[]){
     seen.add(k);
 
     const planned=toNum(p.target_qty), applied=byPS.get(k)||0;
+    const tol=(Number.isFinite(Number(tolerance))&&Number(tolerance)>=0)?Number(tolerance):5;
+    const cost=(p.cost===null||p.cost===undefined||p.cost==='')?null:(Number.isFinite(Number(p.cost))?Number(p.cost):null);
+    const over=Math.max(0, applied-planned-tol);
 
 const binSet = binsByPS.get(k) || new Set();
 const binList = Array.from(binSet).sort();
@@ -1517,7 +1523,10 @@ outRows.push({
   'Mobile Bins': binList.join('; '),
   'Planned': planned,
   'Applied': applied,
-  'Discrepancy (Applied - Planned)': applied - planned
+  'Discrepancy (Applied - Planned)': applied - planned,
+  'Unit Cost (USD)': cost==null?'':cost,
+  'Over Tolerance (units)': over,
+  'Over Tolerance Value (USD)': (over>0&&cost!=null)?Math.round(over*cost*100)/100:(over>0?'':0)
 });
   }
   return outRows;
@@ -2654,9 +2663,9 @@ renderInsights(state.records, state.plan, state.weekStart);
       const dlWe = (() => { try { const d=new Date(dlWs); d.setDate(d.getDate()+6); return d.toISOString().slice(0,10); } catch{ return dlWs; } })();
       const p = new URLSearchParams({ from: dlWs, to: dlWe, status: 'complete' });
       const resp = await api(`/summary/po_sku?${p.toString()}`).catch(()=>({}));
-      const rows=buildDiscrepancyPOSKU(state.plan, resp?.rows || []);
+      const rows=buildDiscrepancyPOSKU(state.plan, resp?.rows || [], resp?.over_delivery_tolerance);
       const csv=toCSV(
-  ['PO','SKU','Supplier Name','Facility Name','Freight Type','Zendesk Ticket #','Planned','Applied','Discrepancy (Applied - Planned)'],
+  ['PO','SKU','Supplier Name','Facility Name','Freight Type','Zendesk Ticket #','Planned','Applied','Discrepancy (Applied - Planned)','Unit Cost (USD)','Over Tolerance (units)','Over Tolerance Value (USD)'],
   rows
 );
       const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})); a.download=`po_sku_discrepancy_${dlWs}.csv`; a.click();
@@ -6537,7 +6546,7 @@ window.__openPrebookModal = function(){
   <script src="/public/tile_polish_additive.js?v=3" defer></script>
     <script src="/public/transit_history_additive.js?v=3"></script>
     <script src="/public/consignment_additive.js?v=17"></script>
-    <script src="/public/report_builder.js?v=2"></script>
+    <script src="/public/report_builder.js?v=3"></script>
     <script src="/public/apo_builder.js?v=2"></script>
   <script src="/public/weekly_history_additive.js?v=4" defer></script>
     <script src="/public/lastmile_history_additive.js?v=4" defer></script>
