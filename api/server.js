@@ -20472,6 +20472,24 @@ function overDeliveryToleranceFor(clientId) {
 }
 // Over-delivery recovery figures, shared by the discrepancy workbook (both builders) and the printed report.
 const overDelivery = require('./over_delivery')({ db, rateFor, toleranceFor: overDeliveryToleranceFor });
+
+// ── Supplier receiving timeliness workbook: on time / late ≤24h / 24–48h / >48h / not received against
+// the Monday-noon Shenzhen cut-off, by supplier, by supplier × week and by PO, over a range of plan weeks.
+const supplierTimeliness = require('./supplier_timeliness')({ db, ExcelJS, toleranceFor: overDeliveryToleranceFor });
+app.get('/report/supplier-timeliness.xlsx', authenticateRequest, requireClientOrInternal, auditLog('download_supplier_timeliness'), async (req, res) => {
+  try {
+    const from = String(req.query.from || '').trim(), to = String(req.query.to || from).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return res.status(400).json({ error: 'from and to must be YYYY-MM-DD' });
+    if (to < from) return res.status(400).json({ error: 'to must not be before from' });
+    const data = supplierTimeliness.collect(curClient(), { from, to, supplier: String(req.query.supplier || '').trim() });
+    if (data.weeks.length > 60) return res.status(400).json({ error: 'range too long', message: 'Up to 60 weeks at a time.' });
+    const buf = await supplierTimeliness.workbook(data);
+    const tag = `${data.from}_to_${data.to}${data.supplier ? '_' + data.supplier.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 24) : ''}`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Supplier_Timeliness_${tag}.xlsx"`);
+    res.send(buf);
+  } catch (e) { console.error('[report] supplier timeliness failed:', e); res.status(500).json({ error: String(e.message || e) }); }
+});
 // Configured rate for a service, falling back to the historic literal so a missing or
 // blank rate can never silently zero an invoice line.
 function rateFor(clientId, code, fallback) {
