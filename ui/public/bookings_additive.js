@@ -1,0 +1,304 @@
+/* ── VelOzity Pinpoint — Bookings v1 ──
+   A plain booking form a client can fill in without help, and the list of what they have asked for.
+   One booking → several pickups → (later) several containers. The address book saves the places
+   they ship from and to, so the second booking is three clicks.
+
+   Client sees: status, price (once set), pickups, lines, the plan week, what was collected.
+   Internal sees the same plus the forwarder's cost, the price box, Confirm and Cancel.
+   Nothing here names a partner or shows a cost to a client — the server strips both before
+   the browser ever gets them, this module just does not ask.
+
+   Additive: nav item "Bookings" after Products, gated on the 'bookings' capability the tenancy
+   module publishes (window.pinpointCaps); owns #bookings; wraps window.show like the other pages.
+
+   Test hook: window._bookings { state, open, render, startNew } */
+(function () {
+  'use strict';
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nf = n => n == null ? '—' : Number(n).toLocaleString();
+  const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
+  async function tok() { if (window.Clerk?.session) { try { return await window.Clerk.session.getToken(); } catch (e) {} } return null; }
+  async function req(path, opts) {
+    const t = await tok(), o = opts || {}; const headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+    if (t) headers.Authorization = 'Bearer ' + t; if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
+    const r = await fetch(apiBase() + path, { ...o, headers }); const txt = await r.text(); let d = null; try { d = txt ? JSON.parse(txt) : null; } catch (e) { d = txt; }
+    if (!r.ok) { const e = new Error((d && (d.message || d.error)) || ('HTTP ' + r.status)); e.status = r.status; e.body = d; throw e; }
+    return d;
+  }
+  const dmy = (iso) => { if (!iso) return '—'; const d = new Date(String(iso).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(iso).slice(0, 10) : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+  const wk = (ws) => { const d = new Date(ws + 'T00:00:00Z'); if (isNaN(d)) return ws; const x = new Date(d); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7) + 3); const f = new Date(Date.UTC(x.getUTCFullYear(), 0, 4)); return 'W' + (1 + Math.round(((x - f) / 86400000 - 3 + ((f.getUTCDay() + 6) % 7)) / 7)); };
+  const C = { ink: '#1C1C1E', mute: '#6E6E73', dim: '#8E8E93', faint: '#AEAEB2', line: 'rgba(0,0,0,.08)', tint: '#F5F5F7', wine: '#990033', lime: '#C8F902', amber: '#F5BD25', red: '#E24B4A', sky: '#2F6FED' };
+  const STATUS = { draft: ['Draft', C.mute, C.tint], requested: ['Requested', '#8A5A00', '#FFF4D6'], quoted: ['Priced', '#1C4FA8', '#E6EEFF'], confirmed: ['Confirmed', '#4A6A00', '#F3FBD6'], cancelled: ['Cancelled', C.dim, C.tint] };
+  const STEPS = ['draft', 'requested', 'quoted', 'confirmed'];
+  const addrLine = (a) => a ? [a.name, a.company && a.company !== a.name ? a.company : null, a.line1, [a.city, a.state, a.postcode].filter(Boolean).join(' '), a.country].filter(Boolean).join(', ') : '';
+  const I = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const ICON = { ship: I('<path d="M3 17l2 3h14l2-3"/><path d="M4 17l1-5h14l1 5"/><path d="M7 12V8h10v4"/><path d="M12 8V5h3"/><path d="M2 20c2 1 4 1 6 0s4-1 6 0 4 1 6 0"/>'), plane: I('<path d="M3 14l8-2 4-8h2l-2 8 6 2v2l-6-1-2 5h-2l1-5-8 1z"/>'), pin: I('<path d="M12 21s7-6.5 7-12a7 7 0 0 0-14 0c0 5.5 7 12 7 12z"/><circle cx="12" cy="9" r="2.5"/>'), box: I('<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>'), plus: I('<path d="M12 5v14M5 12h14"/>'), x: I('<path d="M6 6l12 12M18 6L6 18"/>') };
+
+  const S = window._bookings = { state: { list: null, ref: null, open: null, form: null, addresses: [], loading: false, err: null, internal: false, enabled: null, filter: '', isOpen: false } };
+  const st = S.state;
+
+  function styles() {
+    if (el('bk-css')) return; const s = document.createElement('style'); s.id = 'bk-css';
+    s.textContent = `
+      #page-bookings{padding:0;} .bk{color:${C.ink};padding:4px 0 28px;} .bk *{box-sizing:border-box;}
+      .bk-eyebrow{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:${C.mute};font-weight:600;} .bk-h1{font-size:24px;font-weight:700;letter-spacing:-.02em;line-height:1.15;margin:4px 0 0;} .bk-h1 em{font-style:normal;color:${C.wine};} .bk-sub{font-size:12.5px;color:${C.mute};margin-top:6px;max-width:760px;}
+      .bk-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px;}
+      .bk-btn{font:inherit;font-size:11.5px;font-weight:500;background:${C.ink};color:#fff;border:none;border-radius:8px;padding:0 14px;height:32px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;} .bk-btn.ghost{background:#fff;color:${C.ink};border:0.5px solid rgba(0,0,0,.18);} .bk-btn.wine{background:${C.wine};} .bk-btn.sm{height:26px;font-size:11px;padding:0 10px;} .bk-btn:disabled{opacity:.5;cursor:default;} .bk-btn svg{width:13px;height:13px;}
+      .bk-card{background:#fff;border:0.5px solid ${C.line};border-radius:12px;padding:14px 16px;margin-bottom:12px;} .bk-card .t{font-size:12.5px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;} .bk-card .t small{font-weight:400;color:${C.dim};font-size:10.5px;}
+      .bk-pill{display:inline-block;font-size:10px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap;}
+      .bk-row{display:grid;grid-template-columns:110px 1.3fr 1fr 1fr 110px 110px;gap:12px;align-items:center;padding:12px 16px;background:#fff;border:0.5px solid ${C.line};border-radius:12px;margin-bottom:8px;cursor:pointer;transition:box-shadow .15s;} .bk-row:hover{box-shadow:0 8px 20px rgba(0,0,0,.08);}
+      .bk-row .ref{font-weight:700;font-size:13px;} .bk-row .ref small{display:block;font-weight:400;color:${C.dim};font-size:10.5px;} .bk-row .d{font-size:11px;color:${C.mute};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .bk-row .d b{color:${C.ink};font-weight:500;}
+      .bk-steps{display:flex;gap:4px;align-items:center;} .bk-steps i{height:5px;flex:1;border-radius:3px;background:${C.tint};} .bk-steps i.on{background:${C.lime};} .bk-steps i.now{background:${C.wine};}
+      .bk-f{display:block;} .bk-f span{display:block;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600;margin-bottom:4px;} .bk-f input,.bk-f select,.bk-f textarea{font:inherit;font-size:12.5px;color:${C.ink};background:#fff;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:7px 9px;width:100%;height:34px;} .bk-f textarea{height:auto;min-height:64px;}
+      .bk-f input:focus,.bk-f select:focus,.bk-f textarea:focus{outline:none;border-color:${C.wine};box-shadow:0 0 0 3px rgba(153,0,51,.08);}
+      .bk-g{display:grid;gap:10px;} .g2{grid-template-columns:1fr 1fr;} .g3{grid-template-columns:1fr 1fr 1fr;} .g4{grid-template-columns:repeat(4,1fr);} @media(max-width:900px){.g2,.g3,.g4{grid-template-columns:1fr 1fr;}}
+      .bk-seg{display:inline-flex;background:${C.tint};border:0.5px solid rgba(0,0,0,.06);border-radius:10px;padding:3px;} .bk-seg button{font:inherit;font-size:12px;font-weight:500;border:0;background:transparent;color:${C.mute};padding:7px 14px;border-radius:8px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;} .bk-seg button.on{background:#fff;color:${C.wine};box-shadow:0 1px 3px rgba(0,0,0,.12);} .bk-seg svg{width:15px;height:15px;}
+      .bk-pick{border:0.5px solid ${C.line};border-radius:10px;padding:12px;margin-bottom:8px;background:#FCFCFB;position:relative;} .bk-pick .n{position:absolute;top:10px;left:12px;width:20px;height:20px;border-radius:50%;background:${C.ink};color:#fff;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center;} .bk-pick .rm{position:absolute;top:8px;right:8px;width:24px;height:24px;border:0;background:transparent;cursor:pointer;color:${C.dim};} .bk-pick .rm svg{width:14px;height:14px;}
+      .bk-addr{font-size:12px;} .bk-addr b{display:block;font-size:12.5px;}
+      .bk-tbl{width:100%;border-collapse:collapse;font-size:12px;} .bk-tbl th{font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600;text-align:left;padding:6px 6px;border-bottom:0.5px solid ${C.line};} .bk-tbl td{padding:4px 4px;border-bottom:0.5px solid rgba(0,0,0,.04);vertical-align:middle;} .bk-tbl input,.bk-tbl select{font:inherit;font-size:12px;border:0.5px solid rgba(0,0,0,.14);border-radius:6px;padding:5px 7px;width:100%;height:30px;background:#fff;} .bk-tbl td.r input{text-align:right;} .bk-tbl .rm{border:0;background:transparent;cursor:pointer;color:${C.dim};width:24px;height:24px;} .bk-tbl .rm svg{width:13px;height:13px;}
+      .bk-tot{font-size:11.5px;color:${C.mute};margin-top:8px;display:flex;gap:16px;flex-wrap:wrap;} .bk-tot b{color:${C.ink};}
+      .bk-note{background:#FFF4D6;border:0.5px solid rgba(199,122,0,.25);border-radius:10px;padding:9px 13px;font-size:11.5px;color:#7A4B00;margin-bottom:12px;} .bk-note.bad{background:#FCEBEB;border-color:rgba(226,75,74,.3);color:#8A1A1A;} .bk-note.ok{background:#F3FBD6;border-color:rgba(120,160,0,.3);color:#3E6B12;}
+      .bk-empty{text-align:center;color:${C.mute};padding:40px 20px;font-size:12.5px;}
+      .bk-ov{position:fixed;inset:0;background:rgba(20,8,12,.42);backdrop-filter:blur(1.5px);z-index:9700;display:flex;align-items:center;justify-content:center;padding:20px;} .bk-modal{background:#fff;border-radius:16px;width:min(680px,100%);max-height:92vh;overflow:auto;box-shadow:0 30px 80px rgba(0,0,0,.3);padding:20px 22px;position:relative;} .bk-modal h3{margin:0 0 10px;font-size:16px;font-weight:700;} .bk-modal .x{position:absolute;top:12px;right:12px;width:28px;height:28px;border-radius:8px;border:0.5px solid ${C.line};background:#fff;cursor:pointer;}
+      .bk-alist{max-height:260px;overflow:auto;border:0.5px solid ${C.line};border-radius:10px;} .bk-aitem{padding:9px 12px;border-bottom:0.5px solid rgba(0,0,0,.04);cursor:pointer;font-size:12px;display:flex;justify-content:space-between;gap:8px;align-items:center;} .bk-aitem:hover{background:#FAFAF8;} .bk-aitem b{display:block;font-size:12.5px;} .bk-aitem .k{font-size:9.5px;color:${C.dim};text-transform:uppercase;letter-spacing:.06em;}
+      .bk-fact{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;} .bk-fact div{background:${C.tint};border-radius:10px;padding:9px 12px;} .bk-fact .k{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:${C.mute};font-weight:600;} .bk-fact .v{font-size:14px;font-weight:600;margin-top:2px;} .bk-fact .v small{font-weight:400;color:${C.mute};font-size:11px;}
+      .bk-ev{font-size:11px;color:${C.mute};padding:4px 0;border-bottom:0.5px solid rgba(0,0,0,.04);display:flex;gap:10px;} .bk-ev b{color:${C.ink};font-weight:500;}
+      .bk-price{background:#E6EEFF;border-radius:12px;padding:14px 16px;} .bk-price .v{font-size:24px;font-weight:700;letter-spacing:-.02em;} .bk-price .k{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#1C4FA8;font-weight:600;}
+      .bk-int{background:#FFF8E6;border:0.5px dashed rgba(199,122,0,.35);border-radius:12px;padding:12px 14px;} .bk-int .k{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#8A5A00;font-weight:600;margin-bottom:8px;}
+    `; document.head.appendChild(s);
+  }
+
+  // ── nav + route (capability gated) ──
+  function injectNav() {
+    if (el('nav-bookings')) { gateNav(); return; } const after = el('nav-products') || el('nav-map'); if (!after) return;
+    const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-bookings'; a.href = '#bookings'; a.textContent = 'Bookings'; a.style.display = 'none';
+    a.onclick = (e) => { e.preventDefault(); window.show('#bookings'); }; after.insertAdjacentElement('afterend', a); gateNav();
+  }
+  function gateNav() {
+    const a = el('nav-bookings'); if (!a) return; const caps = window.pinpointCaps; const role = window._pnRoleKey || document.body.getAttribute('data-pn-role') || '';
+    const want = Array.isArray(caps) && caps.includes('bookings') && role !== 'org:supplier_auth' ? '' : 'none';
+    if (a.style.display !== want) a.style.display = want;
+  }
+  function section() { let s = el('page-bookings'); if (!s) { s = document.createElement('section'); s.id = 'page-bookings'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main'); if (main) main.appendChild(s); } return s; }
+  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products'];
+  function wrapRouter() {
+    if (window.__bkRouted) return; window.__bkRouted = true; const orig = window.show;
+    window.show = function (hash) {
+      let h = String(hash || location.hash || '').trim(); if (h.startsWith('#/')) h = '#' + h.slice(2);
+      if (/^#bookings/.test(h)) {
+        PAGES.forEach(id => { const p = el(id); if (p) { p.classList.add('hidden'); p.style.display = 'none'; } }); if (typeof window.hideReceivingPage === 'function') { try { window.hideReceivingPage(); } catch (_) {} }
+        if (location.hash !== h) history.replaceState(null, '', h);
+        const s = section(); s.classList.remove('hidden'); s.style.display = 'block'; document.querySelectorAll('.pn-nav-item').forEach(x => x.classList.remove('active')); const n = el('nav-bookings'); if (n) n.classList.add('active');
+        const m = h.match(/^#bookings\/(new|bk_[a-z0-9]+)/); st.isOpen = true; open(m ? m[1] : null).catch(e => console.error('[bookings] open failed', e)); return;
+      }
+      st.isOpen = false; const s = el('page-bookings'); if (s) { s.classList.add('hidden'); s.style.display = 'none'; } closeModal();
+      if (typeof orig === 'function') return orig.apply(this, arguments);
+    };
+  }
+
+  // ── data ──
+  async function open(what) {
+    styles(); section(); st.loading = true; st.err = null; render();
+    try {
+      if (!st.ref) st.ref = await req('/bookings/ports');
+      const l = await req('/bookings'); st.list = l.bookings; st.internal = !!l.internal; st.enabled = true;
+      if (what === 'new') { await loadAddresses(); st.form = blankForm(); st.open = null; }
+      else if (what) { const r = await req('/bookings/' + what); st.open = r.booking; st.open.submit_errors = r.submit_errors; st.form = null; try { st.open.receiving = (await req('/bookings/' + what + '/receiving')).rows; } catch (_) {} }
+      else { st.open = null; st.form = null; }
+    } catch (e) { st.err = e; if (e.status === 404) st.enabled = false; }
+    st.loading = false; render();
+  }
+  S.open = open;
+  async function loadAddresses() { try { st.addresses = (await req('/bookings/addresses')).addresses || []; } catch (_) { st.addresses = []; } }
+  const blankForm = () => ({ mode: 'Sea', load_type: 'FCL', equipment: [{ size_ft: '40HQ', qty: 1 }], pickups: [{ id: 'p1', address: null, address_id: null, ready_date: '', ready_note: '', cartons: '', weight_kg: '', cbm: '' }], delivery: null, delivery_address_id: null, delivery_date: '', need_by_date: '', origin_port: '', dest_port: '', notes: '', lines: [blankLine('p1')], err: null, saving: false });
+  const blankLine = (pid) => ({ id: 'l' + Math.random().toString(36).slice(2, 8), pickup_id: pid, po_number: '', sku_code: '', description: '', product_type: 'other', brand: '', units: '', cartons: '', weight_kg: '', cbm: '' });
+  S.startNew = () => window.show('#bookings/new');
+  function formFromBooking(b) { return { ...blankForm(), id: b.id, mode: b.mode, load_type: b.load_type || 'FCL', equipment: b.equipment && b.equipment.length ? b.equipment : [{ size_ft: '40HQ', qty: 1 }], pickups: b.pickups.map(p => ({ id: p.id, address: p.address, address_id: p.address_id, ready_date: p.ready_date || '', ready_note: p.ready_note || '', cartons: p.cartons ?? '', weight_kg: p.weight_kg ?? '', cbm: p.cbm ?? '' })), delivery: b.delivery, delivery_address_id: b.delivery_address_id, delivery_date: b.delivery_date || '', need_by_date: b.need_by_date || '', origin_port: b.origin_port || '', dest_port: b.dest_port || '', notes: b.notes || '', lines: b.lines.map(l => ({ id: l.id, pickup_id: l.pickup_id || (b.pickups[0] || {}).id, po_number: l.po_number || '', sku_code: l.sku_code || '', description: l.description || '', product_type: l.product_type || 'other', brand: l.brand || '', units: l.units ?? '', cartons: l.cartons ?? '', weight_kg: l.weight_kg ?? '', cbm: l.cbm ?? '' })) }; }
+
+  // ── paint ──
+  function render() {
+    const s = section();
+    const head = `<div class="bk-head"><div><div class="bk-eyebrow">Bookings</div><div class="bk-h1">Ask once, <em>we move it</em></div><div class="bk-sub">Where to collect, where to deliver, what is in it and when it is ready. VelOzity prices and confirms; from then on it is a plan the whole of Pinpoint tracks.</div></div>
+      <div style="display:flex;gap:8px;align-items:center;">${st.form || st.open ? `<button class="bk-btn ghost" data-act="list">All bookings</button>` : ''}<button class="bk-btn ghost" data-act="addresses">Address book</button><button class="bk-btn wine" data-act="new">${ICON.plus}New booking</button></div></div>`;
+    let body = '';
+    if (st.enabled === false) body = `<div class="bk-empty">Bookings are not switched on for this client. Ask VelOzity.</div>`;
+    else if (st.err) body = `<div class="bk-note bad">${esc(st.err.message || 'Could not load')}</div>`;
+    else if (st.loading && !st.list) body = `<div class="bk-empty">Loading…</div>`;
+    else if (st.form) body = formHtml(st.form);
+    else if (st.open) body = detailHtml(st.open);
+    else body = listHtml(st.list || []);
+    s.innerHTML = `<div class="bk">${head}${body}</div>`; bind();
+  }
+  S.render = render;
+
+  function listHtml(list) {
+    const groups = [['requested', 'Waiting on VelOzity'], ['quoted', 'Priced — awaiting confirmation'], ['draft', 'Drafts'], ['confirmed', 'Confirmed — in the plan'], ['cancelled', 'Cancelled']];
+    const row = (b) => { const stp = STATUS[b.status] || STATUS.draft; const idx = STEPS.indexOf(b.status);
+      return `<div class="bk-row" data-open="${esc(b.id)}"><div class="ref">${esc(b.ref)}<small>${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment && b.equipment.length ? ' · ' + esc(b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ')) : ''}</small></div>
+        <div class="d">${b.pickups_n} pickup${b.pickups_n === 1 ? '' : 's'} · ready <b>${dmy(b.goods_ready_date)}</b>${b.week_start ? ' · ' + esc(wk(b.week_start)) : ''}<br>${esc(b.delivery ? [b.delivery.name, b.delivery.city].filter(Boolean).join(', ') : 'delivery tbc')}${b.need_by_date ? ' by <b>' + dmy(b.need_by_date) + '</b>' : ''}</div>
+        <div class="d">${nf(b.lines_n)} line${b.lines_n === 1 ? '' : 's'} · <b>${nf(b.units)}</b> units<br>${b.cartons ? nf(b.cartons) + ' ctn · ' : ''}${b.weight_kg ? nf(b.weight_kg) + ' kg · ' : ''}${b.cbm ? Number(b.cbm).toFixed(1) + ' cbm' : ''}</div>
+        <div class="d">${b.price_amount != null ? `<b>USD ${nf(b.price_amount)}</b><br>${esc(b.price_note || 'price set')}` : b.status === 'requested' ? 'price to follow' : ''}${st.internal && b.cost_amount != null ? `<br><span style="color:#8A5A00">cost ${nf(b.cost_amount)}</span>` : ''}</div>
+        <div class="bk-steps">${STEPS.map((x, i) => `<i class="${b.status === 'cancelled' ? '' : i < idx ? 'on' : i === idx ? 'now' : ''}"></i>`).join('')}</div>
+        <div style="text-align:right"><span class="bk-pill" style="color:${stp[1]};background:${stp[2]}">${stp[0]}</span></div></div>`; };
+    if (!list.length) return `<div class="bk-empty">No bookings yet. <a data-act="new" style="color:${C.wine};font-weight:600;cursor:pointer">Make the first one</a> — it takes two minutes.</div>`;
+    return groups.map(([k, l]) => { const rows = list.filter(b => b.status === k); return rows.length ? `<div class="bk-eyebrow" style="margin:14px 0 8px">${l} · ${rows.length}</div>${rows.map(row).join('')}` : ''; }).join('');
+  }
+
+  // ── the form ──
+  function formHtml(f) {
+    const ports = (st.ref && st.ref.ports && st.ref.ports[f.mode]) || []; const types = (st.ref && st.ref.product_types) || []; const equip = (st.ref && st.ref.equipment) || ['20GP', '40GP', '40HQ'];
+    const addrBox = (a, pickKey, label) => a ? `<div class="bk-addr"><b>${esc(a.name)}</b>${esc(addrLine({ ...a, name: '' }).replace(/^, /, ''))}${a.contact_name ? `<div style="color:${C.mute}">${esc([a.contact_name, a.contact_phone].filter(Boolean).join(' · '))}</div>` : ''}</div><div style="margin-top:6px;display:flex;gap:6px"><button class="bk-btn ghost sm" data-pick="${pickKey}">Change</button></div>` : `<button class="bk-btn ghost" data-pick="${pickKey}">${ICON.pin}Choose ${label}</button>`;
+    const sum = (k) => f.lines.reduce((a, l) => a + (Number(l[k]) || 0), 0);
+    return `${f.err ? `<div class="bk-note bad">${esc(f.err)}</div>` : ''}
+      <div class="bk-card"><div class="t">How it moves</div>
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+          <div class="bk-seg">${[['Sea', ICON.ship], ['Air', ICON.plane]].map(([m, ic]) => `<button data-mode="${m}" class="${f.mode === m ? 'on' : ''}">${ic}${m}</button>`).join('')}</div>
+          ${f.mode === 'Sea' ? `<div class="bk-seg">${[['FCL', 'Full container'], ['LCL', 'Shared container']].map(([m, l]) => `<button data-load="${m}" class="${f.load_type === m ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}
+          ${f.mode === 'Sea' && f.load_type === 'FCL' ? `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${f.equipment.map((e, i) => `<span style="display:inline-flex;gap:4px;align-items:center"><input type="number" min="1" value="${esc(e.qty)}" data-eq="${i}" data-k="qty" style="width:52px;height:34px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:0 8px;font:inherit;font-size:12.5px"> ×
+            <select data-eq="${i}" data-k="size_ft" style="height:34px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;font:inherit;font-size:12.5px;background:#fff">${equip.map(x => `<option ${e.size_ft === x ? 'selected' : ''}>${x}</option>`).join('')}</select>${f.equipment.length > 1 ? `<button class="bk-btn ghost sm" data-eqrm="${i}">${ICON.x}</button>` : ''}</span>`).join('')}<button class="bk-btn ghost sm" data-act="eqadd">${ICON.plus}size</button></div>` : ''}
+        </div>
+        <div class="bk-g g4" style="margin-top:12px">
+          <label class="bk-f"><span>${f.mode === 'Air' ? 'From airport' : 'Port of loading'} <i style="font-style:normal;color:${C.faint}">optional</i></span><input list="bk-ports" data-f="origin_port" value="${esc(f.origin_port)}" placeholder="${f.mode === 'Air' ? 'SZX' : 'CNYTN'}" style="text-transform:uppercase"></label>
+          <label class="bk-f"><span>${f.mode === 'Air' ? 'To airport' : 'Port of discharge'} <i style="font-style:normal;color:${C.faint}">optional</i></span><input list="bk-ports" data-f="dest_port" value="${esc(f.dest_port)}" placeholder="${f.mode === 'Air' ? 'SYD' : 'AUSYD'}" style="text-transform:uppercase"></label>
+          <label class="bk-f"><span>Needed at destination by</span><input type="date" data-f="need_by_date" value="${esc(f.need_by_date)}"></label>
+          <label class="bk-f"><span>Deliver to site by <i style="font-style:normal;color:${C.faint}">optional</i></span><input type="date" data-f="delivery_date" value="${esc(f.delivery_date)}"></label>
+        </div><datalist id="bk-ports">${ports.map(([c, n]) => `<option value="${esc(c)}">${esc(n)}</option>`).join('')}</datalist>
+      </div>
+      <div class="bk-card"><div class="t">Pickups <small>where we collect, and the day the goods are ready</small></div>
+        ${f.pickups.map((p, i) => `<div class="bk-pick"><span class="n">${i + 1}</span>${f.pickups.length > 1 ? `<button class="rm" data-prm="${i}" title="Remove">${ICON.x}</button>` : ''}
+          <div class="bk-g" style="grid-template-columns:1.6fr 1fr 1fr;padding-left:28px"><div>${addrBox(p.address, 'p' + i, 'pickup address')}</div>
+            <label class="bk-f"><span>Goods ready on</span><input type="date" data-pf="${i}" data-k="ready_date" value="${esc(p.ready_date)}"></label>
+            <label class="bk-f"><span>Note for the driver <i style="font-style:normal;color:${C.faint}">optional</i></span><input data-pf="${i}" data-k="ready_note" value="${esc(p.ready_note)}" placeholder="dock 3, after 10am"></label></div></div>`).join('')}
+        <button class="bk-btn ghost sm" data-act="padd">${ICON.plus}Another pickup</button>
+      </div>
+      <div class="bk-card"><div class="t">Deliver to</div><div style="display:grid;grid-template-columns:1fr auto;gap:12px;align-items:start"><div>${addrBox(f.delivery, 'd', 'delivery address')}</div></div></div>
+      <div class="bk-card"><div class="t">What is in it <small>one line per PO × SKU (or just a description) — units drive the plan; cartons, kg and cbm size the freight</small></div>
+        <table class="bk-tbl"><thead><tr><th style="width:90px">PO</th><th style="width:110px">SKU</th><th>Description</th><th style="width:120px">Type</th><th style="width:100px">Brand</th><th style="width:78px" class="r">Units</th><th style="width:70px" class="r">Cartons</th><th style="width:70px" class="r">kg</th><th style="width:70px" class="r">cbm</th>${f.pickups.length > 1 ? '<th style="width:70px">From</th>' : ''}<th style="width:28px"></th></tr></thead><tbody>
+          ${f.lines.map((l, i) => `<tr><td><input data-lf="${i}" data-k="po_number" value="${esc(l.po_number)}"></td><td><input data-lf="${i}" data-k="sku_code" value="${esc(l.sku_code)}"></td><td><input data-lf="${i}" data-k="description" value="${esc(l.description)}" placeholder="what it is"></td>
+            <td><select data-lf="${i}" data-k="product_type">${types.map(t => `<option value="${t.key}" ${l.product_type === t.key ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></td><td><input data-lf="${i}" data-k="brand" value="${esc(l.brand)}"></td>
+            <td class="r"><input type="number" min="0" data-lf="${i}" data-k="units" value="${esc(l.units)}"></td><td class="r"><input type="number" min="0" data-lf="${i}" data-k="cartons" value="${esc(l.cartons)}"></td><td class="r"><input type="number" min="0" step="0.1" data-lf="${i}" data-k="weight_kg" value="${esc(l.weight_kg)}"></td><td class="r"><input type="number" min="0" step="0.01" data-lf="${i}" data-k="cbm" value="${esc(l.cbm)}"></td>
+            ${f.pickups.length > 1 ? `<td><select data-lf="${i}" data-k="pickup_id">${f.pickups.map((p, j) => `<option value="${p.id}" ${l.pickup_id === p.id ? 'selected' : ''}>#${j + 1}</option>`).join('')}</select></td>` : ''}<td><button class="rm" data-lrm="${i}">${ICON.x}</button></td></tr>`).join('')}
+        </tbody></table>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;flex-wrap:wrap;gap:8px"><div style="display:flex;gap:6px"><button class="bk-btn ghost sm" data-act="ladd">${ICON.plus}Line</button><button class="bk-btn ghost sm" data-act="lpaste" title="Paste rows from a spreadsheet: PO, SKU, description, units, cartons, kg, cbm">Paste from spreadsheet</button></div>
+          <div class="bk-tot"><span><b>${nf(sum('units'))}</b> units</span><span><b>${nf(sum('cartons'))}</b> cartons</span><span><b>${nf(Math.round(sum('weight_kg')))}</b> kg</span><span><b>${sum('cbm').toFixed(2)}</b> cbm</span></div></div>
+      </div>
+      <div class="bk-card"><label class="bk-f"><span>Anything else</span><textarea data-f="notes" placeholder="fragile, stackable, palletised, documents to collect…">${esc(f.notes)}</textarea></label></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="bk-btn wine" data-act="submit" ${f.saving ? 'disabled' : ''}>${f.saving ? 'Sending…' : 'Submit booking'}</button><button class="bk-btn ghost" data-act="draft" ${f.saving ? 'disabled' : ''}>Save as draft</button><button class="bk-btn ghost" data-act="list">Cancel</button><span style="font-size:11px;color:${C.dim}">Submitting tells VelOzity and the forwarder. You will see a price here before anything is confirmed.</span></div>`;
+  }
+  function readForm() {
+    const f = st.form; const s = section(); const v = (sel) => { const n = s.querySelector(sel); return n ? n.value : ''; };
+    f.origin_port = v('[data-f="origin_port"]').toUpperCase(); f.dest_port = v('[data-f="dest_port"]').toUpperCase(); f.need_by_date = v('[data-f="need_by_date"]'); f.delivery_date = v('[data-f="delivery_date"]'); f.notes = v('[data-f="notes"]');
+    s.querySelectorAll('[data-eq]').forEach(n => { f.equipment[Number(n.getAttribute('data-eq'))][n.getAttribute('data-k')] = n.value; });
+    s.querySelectorAll('[data-pf]').forEach(n => { f.pickups[Number(n.getAttribute('data-pf'))][n.getAttribute('data-k')] = n.value; });
+    s.querySelectorAll('[data-lf]').forEach(n => { f.lines[Number(n.getAttribute('data-lf'))][n.getAttribute('data-k')] = n.value; });
+    return f;
+  }
+  const payload = (f, submit) => ({ mode: f.mode, load_type: f.load_type, equipment: f.equipment, origin_port: f.origin_port, dest_port: f.dest_port, need_by_date: f.need_by_date || null, delivery_date: f.delivery_date || null, delivery_address_id: f.delivery_address_id || null, delivery: f.delivery, notes: f.notes,
+    pickups: f.pickups.map(p => ({ id: p.id, address_id: p.address_id, address: p.address, ready_date: p.ready_date || null, ready_note: p.ready_note, cartons: p.cartons, weight_kg: p.weight_kg, cbm: p.cbm })), lines: f.lines.map(l => ({ ...l })), submit: !!submit });
+  async function save(submit) {
+    const f = readForm(); f.err = null; f.saving = true; render();
+    try {
+      let r; if (f.id) { r = await req('/bookings/' + f.id, { method: 'PUT', body: JSON.stringify(payload(f, false)) }); if (submit) r = await req('/bookings/' + f.id + '/submit', { method: 'POST', body: '{}' }); }
+      else r = await req('/bookings', { method: 'POST', body: JSON.stringify(payload(f, submit)) });
+      st.form = null; window.show('#bookings/' + r.booking.id);
+    } catch (e) { f.saving = false; f.err = e.message || 'Could not save'; render(); }
+  }
+
+  // ── detail ──
+  function detailHtml(b) {
+    const stp = STATUS[b.status] || STATUS.draft; const idx = STEPS.indexOf(b.status);
+    const rec = b.receiving || []; const recBy = Object.fromEntries(rec.map(r => [String(r.po_number), r]));
+    const facts = [['Mode', b.mode + (b.load_type ? ' · ' + b.load_type : '') + (b.equipment && b.equipment.length ? ' · ' + b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ') : '')], ['Goods ready', dmy(b.goods_ready_date) + (b.week_start ? ` <small>${wk(b.week_start)}</small>` : '')], ['Needed by', dmy(b.need_by_date)], ['Ports', [b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ') || '—'], ['Goods', `${nf(b.units)} <small>units · ${nf(b.lines.length)} lines</small>`], ['Freight', `${b.cartons ? nf(b.cartons) + ' ctn' : ''} ${b.weight_kg ? '· ' + nf(b.weight_kg) + ' kg' : ''} ${b.cbm ? '· ' + Number(b.cbm).toFixed(2) + ' cbm' : ''}`.trim() || '—']];
+    const price = b.price_amount != null ? `<div class="bk-price"><div class="k">Price</div><div class="v">USD ${nf(b.price_amount)}</div><div style="font-size:11.5px;color:#1C4FA8;margin-top:2px">${esc(b.price_note || 'all-in, door to door')}</div></div>` : b.status === 'requested' ? `<div class="bk-note" style="margin:0">Price to follow — VelOzity is costing this with the forwarder.</div>` : '';
+    const internal = st.internal ? `<div class="bk-int"><div class="k">VelOzity only</div>
+        <div class="bk-g g3"><div><div style="font-size:10px;color:${C.mute}">Forwarder cost</div><div style="font-size:16px;font-weight:700">${b.cost_amount != null ? 'USD ' + nf(b.cost_amount) : '<span style="color:' + C.dim + '">not in yet</span>'}</div><div style="font-size:11px;color:${C.mute}">${esc([b.partner_name, b.partner_transit_days != null ? b.partner_transit_days + ' d transit' : null, b.partner_pickup_note].filter(Boolean).join(' · '))}${b.cost_note ? '<br>' + esc(b.cost_note) : ''}</div></div>
+          <div><label class="bk-f"><span>Cost (manual)</span><input type="number" step="0.01" id="bk-cost" value="${b.cost_amount != null ? esc(b.cost_amount) : ''}"></label><button class="bk-btn ghost sm" data-act="cost" style="margin-top:6px">Save cost</button></div>
+          <div><label class="bk-f"><span>Price to client (USD)</span><input type="number" step="0.01" id="bk-price" value="${b.price_amount != null ? esc(b.price_amount) : ''}" ${['requested', 'quoted'].includes(b.status) ? '' : 'disabled'}></label><input id="bk-price-note" placeholder="note the client sees" value="${esc(b.price_note || '')}" style="margin-top:6px;font:inherit;font-size:12px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:6px 9px;width:100%" ${['requested', 'quoted'].includes(b.status) ? '' : 'disabled'}><div style="margin-top:6px;display:flex;gap:6px"><button class="bk-btn sm" data-act="quote" ${['requested', 'quoted'].includes(b.status) ? '' : 'disabled'}>Set price</button><button class="bk-btn wine sm" data-act="confirm" ${['requested', 'quoted'].includes(b.status) ? '' : 'disabled'}>Confirm → plan</button></div></div></div>
+        ${b.cost_amount != null && b.price_amount != null ? `<div style="font-size:11px;color:#8A5A00;margin-top:8px">margin ${Math.round((b.price_amount - b.cost_amount) / Math.max(1, b.price_amount) * 1000) / 10}%</div>` : ''}</div>` : '';
+    return `<div class="bk-card"><div class="t"><span style="font-size:16px">${esc(b.ref)} <span class="bk-pill" style="color:${stp[1]};background:${stp[2]};margin-left:8px;vertical-align:middle">${stp[0]}</span></span><span style="display:flex;gap:6px">${['draft', 'requested', 'quoted'].includes(b.status) ? `<button class="bk-btn ghost sm" data-act="edit">Edit</button>` : ''}${b.status === 'draft' ? `<button class="bk-btn wine sm" data-act="submit-open">Submit</button>` : ''}${b.status !== 'cancelled' && (st.internal || b.status !== 'confirmed') ? `<button class="bk-btn ghost sm" data-act="cancel">Cancel booking</button>` : ''}</span></div>
+        <div class="bk-steps" style="margin:0 0 12px">${STEPS.map((x, i) => `<i class="${b.status === 'cancelled' ? '' : i < idx ? 'on' : i === idx ? 'now' : ''}"></i>`).join('')}</div>
+        ${b.submit_errors && b.submit_errors.length && b.status === 'draft' ? `<div class="bk-note">Before it can be submitted: ${esc(b.submit_errors.join(', '))}.</div>` : ''}
+        ${b.status === 'confirmed' ? `<div class="bk-note ok">In the plan for ${esc(wk(b.week_start))} (${dmy(b.week_start)}). Pickups show on Receiving Ops as the forwarder records them; the lines are on the Products page; containers appear on Transit Movements once booked.</div>` : ''}
+        <div class="bk-fact">${facts.map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
+        <div style="margin-top:12px">${price}</div></div>
+      ${internal ? `<div style="margin-bottom:12px">${internal}</div>` : ''}
+      <div class="bk-g g2"><div class="bk-card"><div class="t">Pickups</div>${b.pickups.map((p, i) => `<div class="bk-pick"><span class="n">${i + 1}</span><div style="padding-left:28px" class="bk-addr"><b>${esc(p.address && p.address.name)}</b>${esc(addrLine({ ...(p.address || {}), name: '' }).replace(/^, /, ''))}<div style="color:${C.mute};margin-top:3px">ready <b style="color:${C.ink}">${dmy(p.ready_date)}</b>${p.ready_note ? ' · ' + esc(p.ready_note) : ''}${p.address && p.address.contact_name ? ' · ' + esc([p.address.contact_name, p.address.contact_phone].filter(Boolean).join(' ')) : ''}</div>
+          ${(() => { const r = b.lines.filter(l => (l.pickup_id || (b.pickups[0] || {}).id) === p.id).map(l => recBy[l.po_number || b.ref]).filter(Boolean); return r.length ? `<div style="margin-top:4px;font-size:11px;color:#3E6B12">collected: ${r.map(x => nf(x.cartons_received) + ' ctn ' + (x.received_at_local || x.received_at_utc || '').slice(0, 16)).join(' · ')}</div>` : b.status === 'confirmed' ? `<div style="margin-top:4px;font-size:11px;color:${C.dim}">not collected yet</div>` : ''; })()}</div></div>`).join('')}</div>
+        <div class="bk-card"><div class="t">Deliver to</div><div class="bk-addr"><b>${esc(b.delivery && b.delivery.name || '—')}</b>${esc(addrLine({ ...(b.delivery || {}), name: '' }).replace(/^, /, ''))}${b.delivery_date ? `<div style="color:${C.mute};margin-top:3px">by ${dmy(b.delivery_date)}</div>` : ''}</div>${b.notes ? `<div style="margin-top:10px;font-size:12px;color:${C.mute}"><b style="color:${C.ink}">Notes</b><br>${esc(b.notes)}</div>` : ''}</div></div>
+      <div class="bk-card"><div class="t">Lines <small>${nf(b.lines.length)}</small></div><div style="overflow-x:auto"><table class="bk-tbl"><thead><tr><th>PO</th><th>SKU</th><th>Description</th><th>Type</th><th>Brand</th><th class="r">Units</th><th class="r">Cartons</th><th class="r">kg</th><th class="r">cbm</th><th>From</th></tr></thead><tbody>
+        ${b.lines.map(l => `<tr><td>${esc(l.po_number || '—')}</td><td>${esc(l.sku_code || '—')}</td><td>${esc(l.description || '—')}</td><td>${esc((st.ref && st.ref.product_types.find(t => t.key === l.product_type) || {}).label || l.product_type)}</td><td>${esc(l.brand || '')}</td><td class="r">${nf(l.units)}</td><td class="r">${l.cartons != null ? nf(l.cartons) : ''}</td><td class="r">${l.weight_kg != null ? nf(l.weight_kg) : ''}</td><td class="r">${l.cbm != null ? Number(l.cbm).toFixed(2) : ''}</td><td>#${b.pickups.findIndex(p => p.id === (l.pickup_id || (b.pickups[0] || {}).id)) + 1}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="bk-card"><div class="t">History</div>${(b.events || []).map(e => `<div class="bk-ev"><span>${esc(String(e.at).slice(0, 16).replace('T', ' '))}</span><b>${esc(e.to_status || '')}</b><span>${esc(e.detail || '')}</span></div>`).join('') || '<div class="bk-empty">—</div>'}</div>`;
+  }
+
+  // ── address picker / book ──
+  function closeModal() { const o = el('bk-ov'); if (o) o.remove(); }
+  async function pickAddress(forKey) {
+    await loadAddresses(); const kind = forKey === 'd' ? 'delivery' : 'pickup';
+    const list = st.addresses.filter(a => a.kind === kind || a.kind === 'both');
+    const o = document.createElement('div'); o.id = 'bk-ov'; o.className = 'bk-ov'; let editing = null;
+    const paint = () => { o.innerHTML = `<div class="bk-modal"><button class="x" data-x>✕</button><h3>${editing ? (editing.id ? 'Edit address' : 'New ' + kind + ' address') : 'Choose a ' + kind + ' address'}</h3>
+      ${editing ? addrFormHtml(editing, kind) : `<div class="bk-alist">${list.map(a => `<div class="bk-aitem" data-a="${esc(a.id)}"><div><b>${esc(a.name)}</b>${esc(addrLine({ ...a, name: '' }).replace(/^, /, ''))}</div><span class="k">${esc(a.kind)}</span></div>`).join('') || `<div class="bk-empty">No saved ${kind} addresses yet.</div>`}</div>
+        <div style="margin-top:12px;display:flex;gap:8px"><button class="bk-btn" data-new>${ICON.plus}New address</button></div>`}</div>`;
+      o.querySelector('[data-x]').onclick = closeModal; o.onclick = (e) => { if (e.target === o) closeModal(); };
+      o.querySelectorAll('[data-a]').forEach(n => n.onclick = () => { const a = st.addresses.find(x => x.id === n.getAttribute('data-a')); assign(forKey, a); closeModal(); render(); });
+      const nw = o.querySelector('[data-new]'); if (nw) nw.onclick = () => { editing = { kind }; paint(); };
+      const sv = o.querySelector('[data-asave]'); if (sv) sv.onclick = async () => { const body = {}; o.querySelectorAll('[data-af]').forEach(i => body[i.getAttribute('data-af')] = i.value); body.kind = kind; if (!body.name) { alert('A name is needed — the factory or site name.'); return; }
+        try { const r = await req('/bookings/addresses', { method: 'POST', body: JSON.stringify(body) }); st.addresses.push(r.address); assign(forKey, r.address); closeModal(); render(); } catch (e) { alert(e.message); } };
+      const bk = o.querySelector('[data-aback]'); if (bk) bk.onclick = () => { editing = null; paint(); }; };
+    paint(); document.body.appendChild(o);
+  }
+  function assign(forKey, a) { const f = readForm(); if (forKey === 'd') { f.delivery = a; f.delivery_address_id = a.id; } else { const p = f.pickups[Number(forKey.slice(1))]; p.address = a; p.address_id = a.id; } }
+  const addrFormHtml = (a, kind) => `<div class="bk-g g2"><label class="bk-f" style="grid-column:1/-1"><span>Name (factory / site)</span><input data-af="name" value="${esc(a.name || '')}"></label><label class="bk-f"><span>Company</span><input data-af="company" value="${esc(a.company || '')}"></label><label class="bk-f"><span>Country</span><input data-af="country" value="${esc(a.country || (kind === 'delivery' ? 'Australia' : 'China'))}"></label>
+    <label class="bk-f" style="grid-column:1/-1"><span>Address line 1</span><input data-af="line1" value="${esc(a.line1 || '')}"></label><label class="bk-f" style="grid-column:1/-1"><span>Address line 2</span><input data-af="line2" value="${esc(a.line2 || '')}"></label>
+    <label class="bk-f"><span>City</span><input data-af="city" value="${esc(a.city || '')}"></label><label class="bk-f"><span>State / province</span><input data-af="state" value="${esc(a.state || '')}"></label><label class="bk-f"><span>Postcode</span><input data-af="postcode" value="${esc(a.postcode || '')}"></label><label class="bk-f"><span>Hours / access note</span><input data-af="hours_note" value="${esc(a.hours_note || '')}" placeholder="Mon–Fri 9–5, loading dock at rear"></label>
+    <label class="bk-f"><span>Contact name</span><input data-af="contact_name" value="${esc(a.contact_name || '')}"></label><label class="bk-f"><span>Contact phone</span><input data-af="contact_phone" value="${esc(a.contact_phone || '')}"></label><label class="bk-f" style="grid-column:1/-1"><span>Contact email</span><input data-af="contact_email" value="${esc(a.contact_email || '')}"></label></div>
+    <div style="margin-top:12px;display:flex;gap:8px"><button class="bk-btn" data-asave>Save address</button><button class="bk-btn ghost" data-aback>Back</button></div>`;
+  async function addressBook() {
+    await loadAddresses(); const o = document.createElement('div'); o.id = 'bk-ov'; o.className = 'bk-ov'; let editing = null;
+    const paint = () => { o.innerHTML = `<div class="bk-modal"><button class="x" data-x>✕</button><h3>Address book</h3>${editing ? addrFormHtml(editing, editing.kind || 'pickup') + `<div style="margin-top:8px"><label class="bk-f"><span>Used for</span><select data-af="kind"><option value="pickup" ${editing.kind === 'pickup' ? 'selected' : ''}>Pickups</option><option value="delivery" ${editing.kind === 'delivery' ? 'selected' : ''}>Deliveries</option><option value="both" ${editing.kind === 'both' ? 'selected' : ''}>Both</option></select></label></div>` :
+      `<div class="bk-alist">${st.addresses.map(a => `<div class="bk-aitem"><div><b>${esc(a.name)}</b>${esc(addrLine({ ...a, name: '' }).replace(/^, /, ''))}</div><span style="display:flex;gap:6px;align-items:center"><span class="k">${esc(a.kind)}</span><button class="bk-btn ghost sm" data-ae="${esc(a.id)}">Edit</button><button class="bk-btn ghost sm" data-ad="${esc(a.id)}">Remove</button></span></div>`).join('') || '<div class="bk-empty">Nothing saved yet.</div>'}</div><div style="margin-top:12px"><button class="bk-btn" data-new>${ICON.plus}New address</button></div>`}</div>`;
+      o.querySelector('[data-x]').onclick = closeModal; o.onclick = (e) => { if (e.target === o) closeModal(); };
+      const nw = o.querySelector('[data-new]'); if (nw) nw.onclick = () => { editing = { kind: 'pickup' }; paint(); };
+      o.querySelectorAll('[data-ae]').forEach(b => b.onclick = () => { editing = { ...st.addresses.find(x => x.id === b.getAttribute('data-ae')) }; paint(); });
+      o.querySelectorAll('[data-ad]').forEach(b => b.onclick = async () => { if (!confirm('Remove this address from the book? Existing bookings keep it.')) return; await req('/bookings/addresses/' + b.getAttribute('data-ad'), { method: 'DELETE' }); await loadAddresses(); paint(); });
+      const sv = o.querySelector('[data-asave]'); if (sv) sv.onclick = async () => { const body = {}; o.querySelectorAll('[data-af]').forEach(i => body[i.getAttribute('data-af')] = i.value); if (!body.name) { alert('A name is needed.'); return; }
+        try { if (editing.id) await req('/bookings/addresses/' + editing.id, { method: 'PUT', body: JSON.stringify(body) }); else await req('/bookings/addresses', { method: 'POST', body: JSON.stringify(body) }); await loadAddresses(); editing = null; paint(); } catch (e) { alert(e.message); } };
+      const bk = o.querySelector('[data-aback]'); if (bk) bk.onclick = () => { editing = null; paint(); }; };
+    paint(); document.body.appendChild(o);
+  }
+
+  // ── wiring ──
+  function bind() {
+    const s = section(); const on = (sel, fn) => s.querySelectorAll(sel).forEach(n => n.onclick = fn);
+    on('[data-act="new"]', () => window.show('#bookings/new')); on('[data-act="list"]', () => window.show('#bookings')); on('[data-act="addresses"]', addressBook);
+    on('[data-open]', (e) => window.show('#bookings/' + e.currentTarget.getAttribute('data-open')));
+    if (st.form) {
+      const f = st.form;
+      on('[data-mode]', (e) => { readForm(); f.mode = e.currentTarget.getAttribute('data-mode'); f.origin_port = ''; f.dest_port = ''; render(); });
+      on('[data-load]', (e) => { readForm(); f.load_type = e.currentTarget.getAttribute('data-load'); render(); });
+      on('[data-act="eqadd"]', () => { readForm(); f.equipment.push({ size_ft: '20GP', qty: 1 }); render(); }); on('[data-eqrm]', (e) => { readForm(); f.equipment.splice(Number(e.currentTarget.getAttribute('data-eqrm')), 1); render(); });
+      on('[data-act="padd"]', () => { readForm(); f.pickups.push({ id: 'p' + Math.random().toString(36).slice(2, 7), address: null, address_id: null, ready_date: '', ready_note: '', cartons: '', weight_kg: '', cbm: '' }); render(); });
+      on('[data-prm]', (e) => { readForm(); const i = Number(e.currentTarget.getAttribute('data-prm')); const gone = f.pickups[i].id; f.pickups.splice(i, 1); f.lines.forEach(l => { if (l.pickup_id === gone) l.pickup_id = f.pickups[0].id; }); render(); });
+      on('[data-pick]', (e) => { readForm(); pickAddress(e.currentTarget.getAttribute('data-pick')); });
+      on('[data-act="ladd"]', () => { readForm(); f.lines.push(blankLine(f.pickups[0].id)); render(); }); on('[data-lrm]', (e) => { readForm(); f.lines.splice(Number(e.currentTarget.getAttribute('data-lrm')), 1); if (!f.lines.length) f.lines.push(blankLine(f.pickups[0].id)); render(); });
+      on('[data-act="lpaste"]', () => { readForm(); const txt = prompt('Paste rows (tab or comma separated): PO, SKU, description, units, cartons, kg, cbm'); if (!txt) return; const rows = txt.split(/\r?\n/).map(r => r.split(/\t|,/).map(x => x.trim())).filter(r => r.some(Boolean)); if (f.lines.length === 1 && !f.lines[0].po_number && !f.lines[0].sku_code && !f.lines[0].description) f.lines = []; for (const r of rows) f.lines.push({ ...blankLine(f.pickups[0].id), po_number: r[0] || '', sku_code: r[1] || '', description: r[2] || '', units: r[3] || '', cartons: r[4] || '', weight_kg: r[5] || '', cbm: r[6] || '' }); render(); });
+      on('[data-act="submit"]', () => save(true)); on('[data-act="draft"]', () => save(false));
+    }
+    if (st.open) {
+      const b = st.open;
+      on('[data-act="edit"]', async () => { await loadAddresses(); st.form = formFromBooking(b); st.open = null; render(); });
+      on('[data-act="submit-open"]', async () => { try { await req('/bookings/' + b.id + '/submit', { method: 'POST', body: '{}' }); open(b.id); } catch (e) { alert(e.message); } });
+      on('[data-act="cancel"]', async () => { const reason = prompt('Cancel ' + b.ref + '? Add a reason (optional):'); if (reason === null) return; try { await req('/bookings/' + b.id + '/cancel', { method: 'POST', body: JSON.stringify({ reason }) }); open(b.id); } catch (e) { alert(e.message); } });
+      on('[data-act="cost"]', async () => { try { await req('/bookings/' + b.id + '/cost', { method: 'POST', body: JSON.stringify({ cost_amount: el('bk-cost').value }) }); open(b.id); } catch (e) { alert(e.message); } });
+      on('[data-act="quote"]', async () => { try { await req('/bookings/' + b.id + '/quote', { method: 'POST', body: JSON.stringify({ price_amount: el('bk-price').value, price_note: el('bk-price-note').value }) }); open(b.id); } catch (e) { alert(e.message); } });
+      on('[data-act="confirm"]', async () => { if (!confirm('Confirm ' + b.ref + '? This writes its lines into the plan for ' + (b.week_start ? wk(b.week_start) : 'its week') + '.')) return; try { const r = await req('/bookings/' + b.id + '/confirm', { method: 'POST', body: '{}' }); open(b.id); if (r.plan_rows != null) setTimeout(() => alert(r.plan_rows + ' plan rows written to ' + r.week_start + '.'), 50); } catch (e) { alert(e.message); } });
+    }
+  }
+
+  // ── boot ──
+  const boot = () => { styles(); injectNav(); section(); wrapRouter(); if (/^#bookings/.test(String(location.hash || ''))) setTimeout(() => { try { window.show(location.hash); } catch (_) {} }, 120); };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  window.addEventListener('tenancy:ready', gateNav); setInterval(gateNav, 2000);
+  new MutationObserver(() => { try { injectNav(); } catch (_) {} }).observe(document.documentElement, { childList: true, subtree: true });
+})();

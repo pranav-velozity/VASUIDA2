@@ -899,6 +899,15 @@ CREATE TABLE IF NOT EXISTS role_alias (
     console.log('[caps] v6 — quote_review granted to VOZ only; revoked for ICONIC and EHP');
   }
 
+  // v7 — Bookings (the client-written ask) is GRBA's front door; ICONIC and EHP keep their
+  // weekly plan upload. Granted to GRBA and VOZ; nobody else sees the nav item or the routes.
+  const capsV7 = db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='caps_v7'`).get();
+  if (!capsV7) {
+    for (const c of ['GRBA', 'VOZ']) db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES (?, 'bookings', 1)`).run(c);
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta','caps_v7',1)`).run();
+    console.log('[caps] v7 — bookings granted to GRBA and VOZ');
+  }
+
   ins(`INSERT OR IGNORE INTO role_alias (clerk_role,role) VALUES (?,?)`, [
     ['org:admin_auth','admin'],
     ['org:member','ops'],          // legacy 'member'
@@ -20515,6 +20524,30 @@ app.get('/products/status.xlsx', authenticateRequest, requireClientOrInternal, a
     res.send(buf);
   } catch (e) { console.error('[products] xlsx failed:', e); res.status(500).json({ error: String(e.message || e) }); }
 });
+
+// Anyone signed in can mail the view they are looking at to addresses they type, from the Pulse sender.
+// Same filters and audience as the page; the workbook rides along; audited and rate-limited like every send.
+app.post('/products/status/email', authenticateRequest, requireClientOrInternal, writeOpLimiter, auditLog('email_products_summary'), async (req, res) => {
+  try {
+    const b = req.body || {}; const q = b.filters && typeof b.filters === 'object' ? b.filters : {};
+    const to = parseEmailList(Array.isArray(b.to) ? b.to.join(',') : b.to).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 10);
+    if (!to.length) return res.status(400).json({ error: 'no_recipients', message: 'Enter at least one e-mail address.' });
+    const from = process.env.PULSE_SUMMARY_FROM || process.env.EXCEPTION_EMAIL_FROM; if (!from) return res.status(503).json({ error: 'no_sender', message: 'No sender address is configured (PULSE_SUMMARY_FROM).' });
+    for (const k of ['from', 'to']) if (q[k] && !/^\d{4}-\d{2}-\d{2}$/.test(String(q[k]))) return res.status(400).json({ error: `${k} must be YYYY-MM-DD` });
+    const data = products.collect(curClient(), { from: q.from, to: q.to, status: q.status, supplier: q.supplier, brand: q.brand, department: q.department, category: q.category, q: q.q });
+    if (data.weeks.length > 26) return res.status(400).json({ error: 'range too long' });
+    const note = String(b.note || '').slice(0, 2000); const html = products.emailHtml(data, { ...q, note }, escHtml);
+    const xlsx = await products.workbook(data, ExcelJS);
+    const subject = String(b.subject || '').trim().slice(0, 140) || `Pinpoint products — ${curClient()} — ${data.from} to ${data.to}${q.category ? ' — ' + q.category : ''}`;
+    const r = await sendViaResend({ from, to, subject, html, text: `Products summary ${data.from} to ${data.to}. Planned ${data.total_units} units; delayed ${data.summary.delayed.units + data.summary.delivered_late.units}; on time ${data.summary.on_time_units_pct == null ? '—' : data.summary.on_time_units_pct + '%'}.${note ? '\n\n' + note : ''}`,
+      attachments: [{ filename: `Products_${data.from}_to_${data.to}.xlsx`, content: xlsx.toString('base64') }] });
+    res.json({ ok: true, id: r.id || null, to, subject });
+  } catch (e) { console.error('[products] email failed:', e); res.status(500).json({ error: String(e.message || e) }); }
+});
+
+// ── Bookings: a client's ask (pickups, delivery, lines), costed by the forwarder through a one-use link,
+// priced and confirmed by VelOzity; confirmation writes the week's plan rows. Capability 'bookings'.
+app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console }));
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,

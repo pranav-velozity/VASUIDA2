@@ -258,6 +258,22 @@ module.exports = function makePulseTools(deps) {
       },
     },
     {
+      name: 'get_bookings',
+      description: 'Bookings the client has asked for (GRBA-style door-to-door): reference, status (draft / requested / quoted / confirmed / cancelled), mode and load type, pickups with goods-ready dates, delivery address, lines and units, the plan week once confirmed, and the price once set. Use for "where is my booking", "what has GRBA asked for", "what is waiting on us". Cost and the forwarder are never included for a client; for VelOzity staff the server includes cost so margin questions can be answered. Only the current client\'s bookings are ever returned.',
+      input_schema: { type: 'object', properties: { status: { type: 'string', enum: ['draft', 'requested', 'quoted', 'confirmed', 'cancelled'], description: 'optional: only this status' }, ref: { type: 'string', description: 'optional: one booking by reference (BK-2612-001) for its full detail' } } },
+      tier: 'read', roles: ['admin', 'ops', 'client'],
+      async run(a, ctx) {
+        const r = await callRoute(ctx, 'GET', '/bookings' + (a.status ? '?status=' + encodeURIComponent(a.status) : ''));
+        if (!r.ok) return { error: r.error === 'not_found' ? 'Bookings are not switched on for this client.' : r.error };
+        const list = r.data.bookings || [];
+        const brief = (b) => ({ ref: b.ref, status: b.status, mode: b.mode, load_type: b.load_type || undefined, equipment: b.equipment && b.equipment.length ? b.equipment.map(e => e.qty + 'x' + e.size_ft).join(', ') : undefined, goods_ready: b.goods_ready_date, need_by: b.need_by_date, week: b.week_start || undefined, pickups: b.pickups_n, lines: b.lines_n, units: b.units, cartons: b.cartons, cbm: b.cbm, deliver_to: b.delivery ? [b.delivery.name, b.delivery.city].filter(Boolean).join(', ') : undefined, price_usd: b.price_amount == null ? undefined : b.price_amount, cost_usd: b.cost_amount == null ? undefined : b.cost_amount });
+        if (a.ref) { const hit = list.find(b => String(b.ref).toUpperCase() === String(a.ref).toUpperCase()); if (!hit) return { error: `No booking ${a.ref} for this client.` };
+          const d = await callRoute(ctx, 'GET', '/bookings/' + hit.id); if (!d.ok) return { error: d.error }; const b = d.data.booking;
+          return { ...brief(b), pickups: b.pickups.map(p => ({ where: [p.address && p.address.name, p.address && p.address.city].filter(Boolean).join(', '), ready: p.ready_date, note: p.ready_note || undefined })), delivery: b.delivery, lines: b.lines.slice(0, 40).map(l => ({ po: l.po_number, sku: l.sku_code, description: l.description, type: l.product_type, units: l.units, cartons: l.cartons })), ports: [b.origin_port, b.dest_port].filter(Boolean).join(' -> ') || undefined, notes: b.notes || undefined, price_note: b.price_note || undefined, history: (b.events || []).slice(-6).map(e => `${String(e.at).slice(0, 10)} ${e.to_status}: ${e.detail || ''}`), still_needed: d.data.submit_errors && d.data.submit_errors.length ? d.data.submit_errors : undefined }; }
+        return { bookings: list.slice(0, 30).map(brief), counts: Object.fromEntries(['requested', 'quoted', 'draft', 'confirmed', 'cancelled'].map(k => [k, list.filter(b => b.status === k).length])) };
+      },
+    },
+    {
       name: 'get_quote_intel',
       description: 'Pricing intelligence for one air quote (internal only): partner cost against the vendor\'s history, the client\'s usual sell per kg and per unit, the win curve by price position, the ceiling (lowest price the client has declined), and priced options — rate card, hold the average, best expected margin — each with sell, markup, gross margin, /kg and win likelihood. Use it for "what should we charge", "is this a margin opportunity", "what if we go 20%". Never do the arithmetic yourself; quote these figures. Sell and margin figures are never for the client or the partner.',
       input_schema: { type: 'object', properties: { ref: { type: 'string', description: 'quote reference like AQ-2611-003, or the quote id' } }, required: ['ref'] },

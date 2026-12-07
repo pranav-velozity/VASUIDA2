@@ -165,5 +165,28 @@ module.exports = function ({ db, consignments }) {
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
 
-  return { collect, workbook, _internal: { judge, laneKey, modeOf, categoryOf, productKey } };
+  // ── the e-mail summary: the same view, in a mail a buyer can read on a phone, workbook attached ──
+  function emailHtml(data, opts, esc) {
+    const o = opts || {}; const s = data.summary; const money = (n) => Number(n || 0).toLocaleString();
+    const late = data.items.filter(i => i.days_late > 0).sort((a, b) => (b.days_late || 0) - (a.days_late || 0) || b.planned_units - a.planned_units);
+    const byProd = new Map(); for (const i of late) { const k = i.brand + '|' + i.product_key; if (!byProd.has(k)) byProd.set(k, { p: i, units: 0, days: 0 }); const g = byProd.get(k); g.units += i.planned_units; g.days = Math.max(g.days, i.days_late || 0); }
+    const prods = [...byProd.values()].slice(0, 25);
+    const soon = data.items.filter(i => !i.actual_fc && i.current_fc && i.current_fc >= data.today && (new Date(i.current_fc + 'T00:00:00Z') - new Date(data.today + 'T00:00:00Z')) / 86400000 <= 7);
+    const dl = s.delayed.units + s.delivered_late.units;
+    const tile = (k, v, sub, c) => `<td style="padding:0 6px 10px 0;width:33%"><div style="background:#F5F5F7;border-left:3px solid ${c};border-radius:8px;padding:10px 12px"><div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#6E6E73;font-weight:600">${k}</div><div style="font-size:20px;font-weight:700;color:#1C1C1E">${v}</div><div style="font-size:11px;color:#8E8E93">${sub}</div></div></td>`;
+    const filt = [o.category ? CAT_LABEL[o.category] || o.category : null, o.brand, o.supplier, o.status ? STATUS_LABEL[o.status] || o.status : null, o.q ? '"' + o.q + '"' : null].filter(Boolean);
+    return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#F5F5F7;padding:24px"><div style="max-width:640px;margin:0 auto;background:#fff;border-radius:14px;padding:22px 24px;border:.5px solid rgba(0,0,0,.08)">
+      <div style="font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#6E6E73;font-weight:600">Pinpoint · Products</div>
+      <h2 style="margin:6px 0 2px;font-size:19px;color:#1C1C1E">What is landing, and when</h2>
+      <div style="font-size:12px;color:#6E6E73;margin-bottom:14px">Plan weeks ${esc(data.from)} to ${esc(data.to)}${filt.length ? ' · ' + esc(filt.join(' · ')) : ''} · judged against the FC date first promised for each movement</div>
+      ${o.note ? `<div style="font-size:13px;color:#1C1C1E;background:#FFF8E6;border-radius:8px;padding:10px 12px;margin-bottom:14px;white-space:pre-wrap">${esc(o.note)}</div>` : ''}
+      <table style="width:100%;border-collapse:collapse"><tr>${tile('Planned units', money(data.total_units), `${money(data.total_lines)} PO × SKU lines`, '#1C1C1E')}${tile('On time', s.on_time_units_pct == null ? '—' : s.on_time_units_pct + '%', 'of judged units', s.on_time_units_pct >= 90 ? '#C8F902' : s.on_time_units_pct >= 75 ? '#F5BD25' : '#E24B4A')}${tile('Delayed', money(dl), `${money(s.delivered_late.units)} already landed late`, '#E24B4A')}</tr>
+      <tr>${tile('Days late', s.days_late_median == null ? '—' : s.days_late_median, `median · worst ${s.days_late_max == null ? '—' : s.days_late_max + ' days'}`, '#F5BD25')}${tile('Delivered', money(s.delivered.units), `${money(s.delivered.lines)} lines at the FC`, '#3A3A3C')}${tile('Not booked', money(s.not_booked.units), `${money(s.not_booked.lines)} lines, no movement yet`, '#D9D9D6')}</tr></table>
+      <h3 style="font-size:13px;margin:10px 0 6px;color:#1C1C1E">Behind the promise${prods.length ? ` <span style="font-weight:400;color:#8E8E93">· worst first${byProd.size > prods.length ? `, ${prods.length} of ${byProd.size}` : ''}</span>` : ''}</h3>
+      ${prods.length ? `<table style="width:100%;border-collapse:collapse;font-size:12px">${prods.map(g => `<tr><td style="padding:5px 0;border-bottom:.5px solid rgba(0,0,0,.06)"><b>${esc(g.p.description || g.p.product_key)}</b><div style="color:#6E6E73;font-size:11px">${esc([g.p.brand, CAT_LABEL[g.p.category] || g.p.category, g.p.supplier].filter(Boolean).join(' · '))}${g.p.movement && g.p.movement.reference ? ' · ' + esc(g.p.movement.reference) : ''}</div></td><td style="padding:5px 0;text-align:right;white-space:nowrap;border-bottom:.5px solid rgba(0,0,0,.06)">${money(g.units)} u<br><span style="color:#B3122F;font-weight:600">+${g.days}d</span> · ${g.p.actual_fc ? 'landed ' + esc(g.p.actual_fc) : 'now ' + esc(g.p.current_fc || '—')}</td></tr>`).join('')}</table>` : `<div style="font-size:12.5px;color:#4A6A00">Nothing is behind the promise in this view.</div>`}
+      <h3 style="font-size:13px;margin:16px 0 6px;color:#1C1C1E">Next 7 days</h3><div style="font-size:12.5px;color:#1C1C1E">${money(soon.reduce((a, i) => a + i.planned_units, 0))} units land across ${new Set(soon.map(i => i.product_key)).size} products${soon.some(i => i.days_late > 0) ? `, <b style="color:#B3122F">${money(soon.filter(i => i.days_late > 0).reduce((a, i) => a + i.planned_units, 0))}</b> of them late` : ''}.</div>
+      <div style="margin-top:18px;font-size:11px;color:#AEAEB2">The workbook attached carries every line, product, brand, category and movement behind these figures. Sent from Pinpoint by a signed-in user; reply to them, not to this address.</div></div></div>`;
+  }
+
+  return { collect, workbook, emailHtml, _internal: { judge, laneKey, modeOf, categoryOf, productKey } };
 };

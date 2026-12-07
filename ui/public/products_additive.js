@@ -97,7 +97,7 @@
       .prd-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
       .prd-ctl label{font-size:10.5px;color:${C.mute};display:flex;align-items:center;gap:5px;}
       .prd-ctl input,.prd-ctl select{font:inherit;font-size:11.5px;color:${C.ink};background:#fff;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:6px 9px;height:30px;}
-      .prd-ctl input[type=search]{min-width:200px;}
+      .prd-ctl input[type=search]{min-width:200px;flex:1 1 240px;font-size:11.5px;} .prd-ctl input[type=search]::placeholder{font-size:11.5px;color:${C.faint};}
       .prd-btn{font:inherit;font-size:11.5px;font-weight:500;background:${C.ink};color:#fff;border:none;border-radius:8px;padding:0 14px;height:30px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;}
       .prd-btn.ghost{background:#fff;color:${C.ink};border:0.5px solid rgba(0,0,0,.18);} .prd-btn.wine{background:${C.wine};} .prd-btn svg{width:13px;height:13px;}
       .prd-btn:disabled{opacity:.5;cursor:default;}
@@ -121,7 +121,7 @@
       .prd-tile.beat .v{animation:prd-pulse 2.4s ease-in-out infinite;transform-origin:left center;color:${C.wine};}
       .prd-bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:${C.tint};} .prd-bar i{display:block;height:100%;}
       /* chips + view switch */
-      .prd-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px;}
+      .prd-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px;} .prd-row input[type=search]{flex:1 1 220px;min-width:180px;height:30px;font:inherit;font-size:11.5px;color:${C.ink};background:#fff;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:0 10px;} .prd-row input[type=search]::placeholder{font-size:11.5px;color:${C.faint};} .prd-row select{font:inherit;font-size:11.5px;height:30px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;background:#fff;color:${C.ink};padding:0 8px;}
       .prd-chip{font-size:11px;font-weight:500;padding:5px 11px;border-radius:999px;border:0.5px solid rgba(0,0,0,.14);background:#fff;color:${C.mute};cursor:pointer;display:inline-flex;gap:6px;align-items:center;font-family:inherit;}
       .prd-chip b{font-weight:600;color:${C.ink};} .prd-chip.on{background:${C.ink};color:#fff;border-color:${C.ink};} .prd-chip.on b{color:#fff;}
       .prd-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--c);}
@@ -156,8 +156,8 @@
       .prd-buck div .fill{position:absolute;left:0;right:0;bottom:0;height:var(--h,0%);background:linear-gradient(180deg,rgba(226,75,74,.10),rgba(226,75,74,.28));transform-origin:bottom;animation:prd-rise .9s cubic-bezier(.2,.8,.2,1) both;pointer-events:none;} .prd-buck div.on .fill{background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.18));}
       .prd-buck div.worst::after{content:'';position:absolute;inset:0;border-radius:10px;border:1.5px solid ${C.red};animation:prd-breathe 2.4s ease-in-out infinite;pointer-events:none;} .prd-buck div > *{position:relative;}
       @keyframes prd-rise{from{transform:scaleY(0)}to{transform:scaleY(1)}}
-      .prd-axis{position:relative;height:64px;margin:14px 4px 0;border-bottom:1px solid ${C.line};} .prd-axis .tk{position:absolute;bottom:-16px;font-size:9.5px;color:${C.dim};transform:translateX(-50%);} .prd-axis .tk i{position:absolute;left:50%;bottom:16px;width:1px;height:6px;background:${C.line};}
-      .prd-axis .dot{position:absolute;bottom:8px;width:var(--s);height:var(--s);border-radius:50%;background:var(--c);border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.18);transform:translateX(-50%);left:var(--x);cursor:pointer;animation:prd-slide 1.1s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,0ms);display:flex;align-items:center;justify-content:center;color:${C.ink};} .prd-axis .dot svg{width:55%;height:55%;} .prd-axis .dot:hover{z-index:2;transform:translateX(-50%) scale(1.15);}
+      .prd-axis{position:relative;height:var(--h,96px);margin:14px 4px 0;border-bottom:1px solid ${C.line};} .prd-axis .tk{position:absolute;bottom:-16px;font-size:9.5px;color:${C.dim};transform:translateX(-50%);} .prd-axis .tk i{position:absolute;left:50%;bottom:16px;width:1px;height:6px;background:${C.line};}
+      .prd-axis .dot{position:absolute;bottom:var(--y,8px);width:var(--s);height:var(--s);border-radius:50%;background:var(--c);border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.18);transform:translateX(-50%);left:var(--x);cursor:pointer;animation:prd-slide 1.1s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,0ms);display:flex;align-items:center;justify-content:center;color:${C.ink};} .prd-axis .dot svg{width:55%;height:55%;} .prd-axis .dot:hover{z-index:2;transform:translateX(-50%) scale(1.15);}
       @keyframes prd-slide{from{left:0;opacity:0}to{left:var(--x);opacity:1}}
       .prd-axis .zero{position:absolute;left:0;bottom:0;top:0;width:1px;background:${C.ink};opacity:.5;} .prd-axis .lab{position:absolute;top:0;left:4px;font-size:9.5px;color:${C.dim};}
       .prd-buck b{display:block;font-size:18px;font-weight:700;letter-spacing:-.02em;} .prd-buck small{font-size:10px;color:${C.dim};} .prd-buck div.on small{color:rgba(255,255,255,.7);} .prd-buck em{font-style:normal;font-size:10px;display:block;color:${C.mute};margin-top:2px;} .prd-buck div.on em{color:#fff;}
@@ -181,7 +181,7 @@
       .prd-pcard .rt{text-align:right;white-space:nowrap;flex:none;} .prd-pcard .bd{min-width:0;} .prd-pcard .rt .mv{display:block;font-size:10.5px;color:${C.sky};margin-top:2px;} .prd-pcard .sz{grid-column:1 / -1;margin:4px -14px -12px;border-top:0.5px solid ${C.line};} .prd-pcard .sz .prd-tbl-wrap{padding-left:0;}
       /* list */
       .prd-group{background:#fff;border:0.5px solid ${C.line};border-radius:12px;margin-bottom:10px;overflow:hidden;}
-      .prd-brand{display:grid;grid-template-columns:18px minmax(140px,1.2fr) 1fr 80px 80px 70px;gap:12px;align-items:center;padding:11px 16px;cursor:pointer;border-bottom:0.5px solid rgba(0,0,0,.04);} .prd-brand:hover{background:#FAFAF8;}
+      .prd-brand{display:grid;grid-template-columns:18px 260px 1fr 90px 90px 90px;gap:12px;align-items:center;padding:11px 16px;cursor:pointer;border-bottom:0.5px solid rgba(0,0,0,.04);} .prd-brand:hover{background:#FAFAF8;}
       .prd-brand .nm{font-size:12.5px;font-weight:600;} .prd-brand .nm small{font-weight:400;color:${C.dim};margin-left:6px;}
       .num{font-size:11.5px;text-align:right;font-variant-numeric:tabular-nums;} .num small{display:block;font-size:9.5px;color:${C.dim};text-transform:uppercase;letter-spacing:.06em;} .num.bad{color:${C.wine};font-weight:600;} .num.good{color:#4A6A00;}
       .prd-caret{width:14px;height:14px;transition:transform .15s;color:${C.dim};} .open > .prd-caret,.prd-brand.open .prd-caret,.prd-prod.open .prd-caret{transform:rotate(90deg);}
@@ -276,6 +276,28 @@
     } catch (e) { alert('Could not build the workbook: ' + (e.message || e)); }
     finally { if (b) { b.disabled = false; b.innerHTML = DL_LABEL; } }
   }
+  const MAIL_LABEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>Email';
+  const filterParams = () => { const f = { from: st.from, to: st.to }; if (st.category) f.category = st.category; if (st.brand) f.brand = st.brand; if (st.supplier) f.supplier = st.supplier; if (st.status) f.status = st.status; if (st.q) f.q = st.q; return f; };
+  // E-mail this view: addresses typed in, an optional note, the workbook attached. Sent by the server from the Pulse sender.
+  function emailView() {
+    closeModal(); const f = filterParams(); const what = [st.category ? (CAT[st.category] || st.category) : null, st.brand, st.supplier, st.status ? (STATUS[st.status] || {}).label : null].filter(Boolean).join(' · ');
+    const o = document.createElement('div'); o.id = 'prd-ov'; o.className = 'prd-ov';
+    o.innerHTML = `<div class="prd-modal" style="width:min(560px,100%)"><button class="x" data-x>✕</button><h3>${MAIL_LABEL.replace('Email', '')}E-mail this view</h3>
+      <div class="meta">Plan weeks ${esc(st.from)} to ${esc(st.to)}${what ? ' · ' + esc(what) : ''} · the tiles, what is behind the promise, the next 7 days, and the workbook attached.</div>
+      <label style="display:block;margin-top:14px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600">To <span style="text-transform:none;letter-spacing:0;font-weight:400">(comma-separated, up to 10)</span></label>
+      <textarea id="prd-mail-to" rows="2" style="width:100%;font:inherit;font-size:12.5px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;margin-top:4px" placeholder="name@client.com, buyer@client.com"></textarea>
+      <label style="display:block;margin-top:10px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600">Subject</label>
+      <input id="prd-mail-subject" style="width:100%;font:inherit;font-size:12.5px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;margin-top:4px" value="Products — what is landing, ${esc(st.from)} to ${esc(st.to)}${what ? ' — ' + esc(what) : ''}">
+      <label style="display:block;margin-top:10px;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600">Note <span style="text-transform:none;letter-spacing:0;font-weight:400">(optional, goes at the top)</span></label>
+      <textarea id="prd-mail-note" rows="3" style="width:100%;font:inherit;font-size:12.5px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;margin-top:4px" placeholder="Two products slipped a week on the Yantian sailing; the rest is on plan."></textarea>
+      <div class="acts"><button class="prd-btn wine" data-send>Send</button><button class="prd-btn ghost" data-x>Cancel</button><span id="prd-mail-msg" style="font-size:11.5px;color:${C.mute};align-self:center"></span></div></div>`;
+    document.body.appendChild(o); o.onclick = (e) => { if (e.target === o || e.target.closest('[data-x]')) closeModal(); }; setTimeout(() => el('prd-mail-to').focus(), 30);
+    o.querySelector('[data-send]').onclick = async () => { const to = el('prd-mail-to').value, note = el('prd-mail-note').value, subject = el('prd-mail-subject').value, msg = el('prd-mail-msg'), btn = o.querySelector('[data-send]');
+      if (!to.trim()) { msg.textContent = 'Enter at least one address.'; return; } btn.disabled = true; msg.textContent = 'Sending…';
+      try { const r = await req('/products/status/email', { method: 'POST', body: JSON.stringify({ to, note, subject, filters: f }) }); msg.textContent = 'Sent to ' + r.to.join(', '); btn.textContent = 'Sent'; setTimeout(closeModal, 1400); }
+      catch (e) { btn.disabled = false; msg.textContent = e.message || 'Could not send'; } };
+  }
+  S.emailView = emailView;
   const DL_LABEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6"/><path d="M4 21h16"/></svg>Excel';
 
   // ── filters apply client-side on the loaded range, so a chip or a search never re-fetches ──
@@ -335,7 +357,7 @@
           <label>From <input type="date" id="prd-from" value="${esc(st.from || '')}"></label>
           <label>To <input type="date" id="prd-to" value="${esc(st.to || '')}"></label>
           <button class="prd-btn" id="prd-go">Show</button>
-          ${d ? `<button class="prd-btn ghost" id="prd-dl" title="Download these figures as a workbook">${DL_LABEL}</button>` : ''}
+          ${d ? `<button class="prd-btn ghost" id="prd-dl" title="Download these figures as a workbook">${DL_LABEL}</button><button class="prd-btn ghost" id="prd-mail" title="E-mail this view, workbook attached">${MAIL_LABEL}</button>` : ''}
         </div>
       </div>
       ${st.err ? `<div class="prd-note" style="background:#FBE9EE;border-color:rgba(153,0,51,.25);color:${C.wine}">${esc(st.err.message || 'Could not load')}</div>` : ''}
@@ -354,7 +376,7 @@
     countUp(s);
 
     const go = () => { const f = el('prd-from').value, t = el('prd-to').value; if (!f || !t) return; st.from = mondayOf(f); st.to = mondayOf(t); if (st.to < st.from) { const x = st.from; st.from = st.to; st.to = x; } st.day = ''; open(true); };
-    el('prd-go').onclick = go; const dl = el('prd-dl'); if (dl) dl.onclick = download;
+    el('prd-go').onclick = go; const dl = el('prd-dl'); if (dl) dl.onclick = download; const ml = el('prd-mail'); if (ml) ml.onclick = emailView;
     s.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { st.status = b.getAttribute('data-status'); if (st.status !== 'delayed') st.bucket = ''; render(); });
     s.querySelectorAll('[data-view]').forEach(b => b.onclick = () => S.setView(b.getAttribute('data-view')));
     s.querySelectorAll('[data-clear]').forEach(a => a.onclick = () => { const k = a.getAttribute('data-clear'); if (k === 'all') Object.assign(st, { category: '', brand: '', supplier: '', day: '', bucket: '', status: '', q: '' }); else st[k] = ''; render(); });
@@ -399,7 +421,7 @@
       if (!r.length && !p && !isToday) { let j = k; while (j + 1 < n) { const nd = addDays(d0, j + 1); if (days.has(nd) || prom.has(nd) || nd === today) break; j++; } const span = j - k + 1; out += `<div class="prd-day empty"><div class="dh">${span === 1 ? dmy(day) : dmy(day) + ' – ' + dmy(addDays(d0, j)) + ' · ' + span + ' quiet days'}</div></div>`; k = j; continue; }
       const u = sum(r, i => i.planned_units); const cats = by(r, i => i.category).sort((a, b) => sum(b[1], i => i.planned_units) - sum(a[1], i => i.planned_units));
       const chips = cats.map(([c, cr]) => { const cu = sum(cr, i => i.planned_units), w = worst(cr), late = w === 'delayed' || w === 'delivered_late', size = cu >= maxU * 0.5 ? 'huge' : cu >= maxU * 0.2 ? 'big' : ''; const lateD = Math.max(0, ...cr.map(i => i.days_late || 0));
-        return `<span class="prd-pc ${size}${late ? ' late' : ''}${st.category === c && st.day === day ? ' on' : ''}" style="--c:${STATUS[w].bar};--d:${(idx++ % 14) * 40}ms" data-day="${day}" data-cat="${c}" title="${esc(CAT[c])} · ${nf(cu)} units · ${new Set(cr.map(i => i.product_key)).size} products · ${STATUS[w].label}${lateD ? ' +' + lateD + 'd' : ''}">${ICON[c] || ICON.other}${nf(cu)}<span class="st"></span></span>`; }).join('');
+        return `<span class="prd-pc ${size}${late ? ' late' : ''}${st.category === c && st.day === day ? ' on' : ''}" style="--c:${STATUS[w].bar};--d:${(idx++ % 14) * 40}ms" data-day="${day}" data-cat="${c}" title="${esc(CAT[c])} · ${nf(cu)} units · ${new Set(cr.map(i => i.product_key)).size} products · ${STATUS[w].label}${lateD ? ' +' + lateD + 'd' : ''}">${ICON[c] || ICON.other}${nf(cu)}</span>`; }).join('');
       const tw = worst(r); out += `<div class="prd-day${isToday ? ' today' : ''}${wkend ? ' wkend' : ''}${st.day === day ? ' on' : ''}" data-day="${day}" title="${dmy(day)} · ${nf(u)} units land · ${r.length} lines">${isToday ? '<span class="prd-today-dot"></span>' : ''}
         <div class="dh"><span><b>${dmy(day)}</b> ${dow(day)}</span><span class="u">${u ? nf(u) : ''}</span></div>
         <div class="pcs">${chips || (isToday ? `<span style="font-size:10px;color:${C.wine};font-weight:600">today — nothing lands</span>` : `<span style="font-size:10px;color:${C.dim}">promised ${nf(p)} u · slipped</span>`)}</div>
@@ -417,9 +439,11 @@
     const prods = by(late, i => i.product_key).map(([k, r]) => ({ key: k, p: r[0], units: sum(r, i => i.planned_units), days: Math.max(...r.map(i => i.days_late || 0)) })).sort((a, b) => b.units - a.units);
     const maxD = Math.max(15, ...prods.map(x => x.days)), maxU = Math.max(1, ...prods.map(x => x.units));
     const ticks = [1, 3, 7, 14, maxD].filter((v, i, a) => a.indexOf(v) === i && v <= maxD);
-    return `<div class="prd-axis"><span class="zero"></span><span class="lab">${nf(prods.length)} late product${prods.length === 1 ? '' : 's'} · days behind the promise →</span>
+    // dots on the same day stack upwards instead of covering each other; the axis grows to fit the tallest stack
+    const lanes = {}; const placed = prods.slice(0, 60).map(x => { const lane = lanes[x.days] || 0; lanes[x.days] = lane + 1; return { ...x, lane }; }); const tallest = Math.max(1, ...Object.values(lanes));
+    return `<div class="prd-axis" style="--h:${Math.min(260, 40 + tallest * 30 + 24)}px"><span class="zero"></span><span class="lab">${nf(prods.length)} late product${prods.length === 1 ? '' : 's'} · days behind the promise →</span>
       ${ticks.map(v => `<span class="tk" style="left:${(v / maxD * 100).toFixed(1)}%"><i></i>${v}${v === maxD ? 'd' : ''}</span>`).join('')}
-      ${prods.slice(0, 60).map((x, i) => `<span class="dot" style="--x:${(x.days / maxD * 100).toFixed(1)}%;--s:${(14 + 26 * Math.sqrt(x.units / maxU)).toFixed(0)}px;--c:${x.p.status === 'delivered' ? STATUS.delivered_late.bar : STATUS.delayed.bar};--d:${(i % 12) * 60}ms" data-q="${esc(x.p.style || x.p.description)}" title="${esc(x.p.description)} · ${esc(x.p.brand)} · ${nf(x.units)} units · ${x.days} day${x.days === 1 ? '' : 's'} late">${ICON[x.p.category] || ICON.other}</span>`).join('')}
+      ${placed.map((x, i) => `<span class="dot" style="--x:${(x.days / maxD * 100).toFixed(1)}%;--y:${8 + x.lane * 30}px;--s:${(14 + 14 * Math.sqrt(x.units / maxU)).toFixed(0)}px;--c:${x.p.status === 'delivered' ? STATUS.delivered_late.bar : STATUS.delayed.bar};--d:${(i % 12) * 60}ms" data-q="${esc(x.p.style || x.p.description)}" title="${esc(x.p.description)} · ${esc(x.p.brand)} · ${nf(x.units)} units · ${x.days} day${x.days === 1 ? '' : 's'} late">${ICON[x.p.category] || ICON.other}</span>`).join('')}
     </div>`;
   }
 

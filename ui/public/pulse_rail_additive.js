@@ -1,4 +1,5 @@
 /* ── VelOzity Pinpoint — Pulse rail v11 ──
+   v12: Conversational welcome is ink on the page, not a colour block — orb, eyebrow, headline, hairline.
    v11: Conversational is a chat canvas: a centred welcome (orb, briefing, composer, verb chips) until
         the first message, then a chat column that fills the page with the composer docked below.
    v10: Layout toggle right of the logo — Dashboard (rail folded), Half (rail takes half the screen),
@@ -140,7 +141,10 @@
     body.pr-full #pr-rail.pr-empty{justify-content:center}
     body.pr-full #pr-rail.pr-empty .pr-scroll{flex:0 0 auto;max-width:min(1800px,90vw);gap:20px}
     body.pr-full #pr-rail.pr-empty #pulse-bar{max-width:min(1800px,90vw);order:1}
-    body.pr-full #pr-rail.pr-empty .pr-surface{flex-direction:column;align-items:center;text-align:center;border-radius:28px;padding:clamp(34px,6vh,72px) 32px clamp(28px,5vh,56px);gap:12px;background:radial-gradient(90% 120% at 50% 0%,#5B0020 0%,#2A0612 55%,#17060B 100%)}
+    body.pr-full #pr-rail.pr-empty .pr-surface{flex-direction:column;align-items:center;text-align:center;border-radius:0;padding:clamp(24px,5vh,56px) 0 clamp(18px,3vh,28px);gap:10px;background:transparent;color:${DARK};border-bottom:1px solid rgba(0,0,0,.08);box-shadow:none}
+    body.pr-full #pr-rail.pr-empty .pr-surface::after,body.pr-full #pr-rail.pr-empty .pr-surface::before{display:none}
+    body.pr-full #pr-rail.pr-empty .pr-eyebrow{color:${MID}} body.pr-full #pr-rail.pr-empty .pr-head{color:${DARK};font-weight:600} body.pr-full #pr-rail.pr-empty .pr-head em{color:${BRAND}} body.pr-full #pr-rail.pr-empty .pr-sub{color:${MID}}
+    body.pr-full #pr-rail.pr-empty .pr-spk{color:${MID}} body.pr-full #pr-rail.pr-empty .pr-spk .sw{background:rgba(0,0,0,.14)} body.pr-full #pr-rail.pr-empty .pr-close{border-color:rgba(0,0,0,.14);background:#fff;color:${DARK}}
     body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb{width:clamp(58px,7vh,84px);height:clamp(58px,7vh,84px);order:0} body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb .c{inset:22%}
     body.pr-full #pr-rail.pr-empty .pr-eyebrow{max-width:none;order:1} body.pr-full #pr-rail.pr-empty .pr-head{font-size:clamp(32px,4vw,56px);white-space:normal;order:2;line-height:1.08;margin:2px 0 0}
     body.pr-full #pr-rail.pr-empty .pr-sub{display:block;font-size:clamp(14px,1.1vw,18px);max-width:720px;margin:6px auto 0;order:3}
