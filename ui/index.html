@@ -3962,6 +3962,53 @@ window._supplierDiscrepancyOpenModal = function() {
   document.getElementById('sd-cost').addEventListener('change', function(){ document.getElementById('sd-pw-wrap').style.display = this.checked ? 'block' : 'none'; });
 };
 
+window._supplierTimelinessOpenModal = function() {
+  const BRAND = '#990033';
+  const y = new Date().getUTCFullYear();
+  const mondayOf = (d) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); };
+  const from0 = mondayOf(`${y}-01-04`), to0 = mondayOf(`${y}-03-28`);   // Jan–Mar of this year: the season being planned
+  const sups = Array.isArray(window.state?.plan) ? [...new Set(window.state.plan.map(p => String(p.supplier_name || '').trim()).filter(Boolean))].sort() : [];
+  document.getElementById('st-report-modal')?.remove();
+  const overlay = document.createElement('div'); overlay.id = 'st-report-modal';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.35);z-index:1200;display:flex;align-items:center;justify-content:center;padding:20px;';
+  overlay.innerHTML = `
+    <div style="background:#fff;border-radius:16px;padding:26px 28px;width:min(96vw,460px);box-shadow:0 20px 60px rgba(0,0,0,0.2);font-family:inherit;">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;"><div style="font-size:15px;font-weight:700;color:#1C1C1E;">Supplier Timeliness</div></div>
+      <div style="font-size:11px;color:#6E6E73;margin-bottom:16px;">Receiving against the Monday-noon Shenzhen cut-off, by supplier, by week and by PO. Pick a range of plan weeks.</div>
+      <div style="display:flex;gap:10px;margin-bottom:12px;">
+        <div style="flex:1;"><div style="font-size:10px;color:#AEAEB2;margin-bottom:4px;">From week</div><input type="date" id="st-from" value="${from0}" style="width:100%;border:0.5px solid rgba(0,0,0,0.15);border-radius:8px;padding:8px 10px;font-size:12px;font-family:inherit;"></div>
+        <div style="flex:1;"><div style="font-size:10px;color:#AEAEB2;margin-bottom:4px;">To week</div><input type="date" id="st-to" value="${to0}" style="width:100%;border:0.5px solid rgba(0,0,0,0.15);border-radius:8px;padding:8px 10px;font-size:12px;font-family:inherit;"></div>
+      </div>
+      <div style="margin-bottom:16px;"><div style="font-size:10px;color:#AEAEB2;margin-bottom:4px;">Supplier (optional)</div>
+        <input list="st-sup-list" id="st-supplier" placeholder="All suppliers" style="width:100%;border:0.5px solid rgba(0,0,0,0.15);border-radius:8px;padding:8px 10px;font-size:12px;font-family:inherit;"><datalist id="st-sup-list">${sups.map(s => `<option value="${s.replace(/"/g, '&quot;')}">`).join('')}</datalist></div>
+      <div id="st-error" style="display:none;font-size:11px;color:#EF4444;margin-bottom:10px;"></div>
+      <div style="display:flex;gap:10px;">
+        <button onclick="document.getElementById('st-report-modal').remove()" style="flex:1;background:#F5F5F7;color:#6E6E73;border:none;border-radius:10px;padding:11px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;">Cancel</button>
+        <button id="st-submit-btn" onclick="window._supplierTimelinessSubmit()" style="flex:2;background:${BRAND};color:#fff;border:none;border-radius:10px;padding:11px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;">Download Excel →</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+};
+
+window._supplierTimelinessSubmit = async function() {
+  const from = document.getElementById('st-from')?.value, to = document.getElementById('st-to')?.value, supplier = document.getElementById('st-supplier')?.value || '';
+  const errEl = document.getElementById('st-error'), btn = document.getElementById('st-submit-btn');
+  if (!from || !to || to < from) { errEl.textContent = 'Pick a from week and a to week, in order.'; errEl.style.display = 'block'; return; }
+  errEl.style.display = 'none'; btn.textContent = 'Building…'; btn.disabled = true;
+  try {
+    const _base = (document.querySelector('meta[name="api-base"]')?.content || '').replace(/\/+$/, '');
+    let _token = null; if (window.Clerk?.session) { try { _token = await window.Clerk.session.getToken(); } catch(_){} }
+    const H = Object.assign({}, _token ? {'Authorization': 'Bearer ' + _token} : {}, window.pinpointClient ? {'x-pinpoint-client': window.pinpointClient} : {});
+    const r = await fetch(`${_base}/report/supplier-timeliness.xlsx?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&supplier=${encodeURIComponent(supplier)}`, { headers: H });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); errEl.textContent = e.message || e.error || ('HTTP ' + r.status); errEl.style.display = 'block'; btn.textContent = 'Download Excel →'; btn.disabled = false; return; }
+    const blob = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = (r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || `Supplier_Timeliness_${from}_to_${to}.xlsx`;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    document.getElementById('st-report-modal')?.remove();
+  } catch (e) { errEl.textContent = 'Request failed: ' + e.message; errEl.style.display = 'block'; btn.textContent = 'Download Excel →'; btn.disabled = false; }
+};
+
 window._supplierDiscrepancySubmit = async function() {
   const week = document.getElementById('sd-week')?.value;
   const supplier = document.getElementById('sd-supplier')?.value || '';
@@ -8009,6 +8056,7 @@ function renderReportsPage(container){
         ${reportCard('Monthly Client Report','Monthly client-facing XLSX: Shipping Data and VAS Dashboard — one row per container, with transit dates, utilization, and costs.','XLSX','Admin only','__monthly-client-direct__')}
         ${reportCard('Supplier Cost Allocation','Splits the week\'s VAS invoice across suppliers — VAS charges on units completed, carton replacement on cartons replaced per receiving. Ties back to the invoice subtotal. Ex GST.','XLSX','Admin · password','__vas-allocation-direct__')}
         ${reportCard('Air PO Milestone Report','Every air PO for the week with baseline against actual: receiving, VAS completion, the six transit and clearing stages, and last-mile delivery. Variance in days, late milestones highlighted.','XLSX','Admin · Ops','__air-po-report-direct__')}
+        ${reportCard('Supplier Timeliness','Receiving against the Monday-noon Shenzhen cut-off over a range of weeks — on time, late by up to 24 h, 24–48 h, over 48 h, not received — by supplier, by week and by PO. For planning the next season.','XLSX','Admin · Client','__supplier-timeliness-direct__')}
         ${reportCard('Supplier Discrepancy Reporting','Weekly vendor non-compliance — rework and delivery-failure categories, affected qty, photo evidence and carton reconciliation. One page per supplier; Excel companion for reconciliation. Cost columns password-gated.','PDF · XLSX','Admin · Client','__supplier-discrepancy-direct__')}
       </div>
     </div>
@@ -8170,6 +8218,10 @@ function renderReportsPage(container){
       }
       if(proxyId === '__supplier-discrepancy-direct__'){
         window._supplierDiscrepancyOpenModal();
+        return;
+      }
+      if(proxyId === '__supplier-timeliness-direct__'){
+        window._supplierTimelinessOpenModal();
         return;
       }
       const target = document.getElementById(proxyId);
