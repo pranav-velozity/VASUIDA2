@@ -12,6 +12,12 @@
      not_booked       the lane has no consignment yet (nothing to judge)
      untracked        week before the consignment cut-over (no movement model to read)
 
+   Category: a product type read off the department and description with plain keyword rules
+   (dress, top, knit, outerwear, bottoms, shoes, bag, accessory, swim, active, other) — no lookup,
+   no model, so any client's plan gets the same icons. Product: the style code the client uploads
+   (ICONIC's config SKU) or, failing that, description + colour — the grain a buyer thinks in,
+   with sizes beneath it.
+
    Client-agnostic by construction: any client with plan rows and consignments gets the same
    page. A client whose "plan" is a booking (door-to-door, no VAS) feeds the same shape once
    bookings carry lines. Read-only; nothing here writes. */
@@ -28,6 +34,15 @@ module.exports = function ({ db, consignments }) {
   const hasCol = (t, c) => { try { return db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c); } catch (_) { return false; } };
   // The Week Hub's lane key, exactly as consignment_routes builds it from a plan row.
   const modeOf = (v) => { const s = str(v).trim(); if (!s) return 'Sea'; const l = s.toLowerCase(); if (l.includes('sea') || l.includes('ocean')) return 'Sea'; if (l.includes('air')) return 'Air'; return s.charAt(0).toUpperCase() + s.slice(1); };
+  const CATEGORY_RULES = [
+    ['dress', /\bdress(es)?\b|\bgown\b|\bmaxi\b|\bmidi\b|\bmini dr/i], ['swim', /\bswim|bikini|\bone[- ]?piece\b|boardshort|rashie/i],
+    ['active', /\bactive|legging|\bsports? bra\b|\bgym\b|\btight(s)?\b/i], ['shoes', /\bshoe|sneaker|\bboot|sandal|\bheel|loafer|slide(s)?\b|thong(s)?\b|footwear|\bflat(s)?\b/i],
+    ['bag', /\bbag\b|tote|backpack|clutch|crossbody|wallet|purse/i], ['accessory', /\bhat\b|\bcap\b|belt|scarf|sunglass|jewel|earring|necklace|ring\b|watch|sock|beanie|headband|accessor/i],
+    ['outerwear', /jacket|coat|blazer|parka|puffer|trench|vest\b|gilet|hoodie|sweatshirt/i], ['knit', /\bknit|jumper|sweater|cardigan|pullover/i],
+    ['bottoms', /\bpant|trouser|jean|short(s)?\b|skirt|chino|jogger|culotte/i], ['top', /\btop\b|\btee\b|t-shirt|tshirt|shirt|blouse|bodysuit|\bcami|tank|polo|crop/i],
+  ];
+  const categoryOf = (p) => { const text = [p.department_code, p.item_description, p.product_type, p.category].map(str).join(' '); for (const [c, re] of CATEGORY_RULES) if (re.test(text)) return c; return 'other'; };
+  const productKey = (p) => { const st = str(p.style).trim(); if (st) return st; return (str(p.item_description).trim() + '|' + str(p.item_color).trim()).toLowerCase(); };
   const laneKey = (r) => `${str(r.supplier_name ?? r.supplier ?? r.vendor).trim() || 'Unknown'}||${str(r.zendesk_ticket ?? r.zendesk ?? r.ticket).trim() || 'NO_TICKET'}||${modeOf(r.freight_type ?? r.freight ?? r.mode)}`;
 
   function weeksBetween(from, to) { const out = []; let w = mondayOf(from); const end = mondayOf(to) || w; if (!w) return out; while (w <= end && out.length < 27) { out.push(w); w = addDays(w, 7); } return out; }
@@ -50,8 +65,11 @@ module.exports = function ({ db, consignments }) {
       const fc = (sh.milestones || []).find(m => m.stage === 'fc_receipt') || {};
       const planned = c.baseline_fc_at || fc.planned_at || null;
       const actual = fc.state && fc.state !== 'assumed' && fc.actual_at ? fc.actual_at : null;
-      const mv = { consignment_uid: c.consignment_uid, reference: c.reference || null, mode: c.mode, carrier: c.carrier || null, vessel: c.vessel || null,
-        planned_fc: planned, planned_basis: c.baseline_fc_at ? 'baseline' : 'rule', current_fc: actual || sh.eta_fc || null, actual_fc: actual, confidence: sh.confidence ? sh.confidence.level : null, status: c.status };
+      const ms = (sh.milestones || []).map(m => ({ stage: m.stage, planned_at: m.planned_at || null, actual_at: m.actual_at || null, state: m.state || 'assumed' }));
+      const done = ms.filter(m => m.actual_at && m.state !== 'assumed'); const stage = done.length ? done[done.length - 1].stage : 'planned';
+      const mv = { consignment_uid: c.consignment_uid, reference: c.reference || null, mode: c.mode, carrier: c.carrier || null, vessel: c.vessel || null, size_ft: c.size_ft || null,
+        planned_fc: planned, planned_basis: c.baseline_fc_at ? 'baseline' : 'rule', current_fc: actual || sh.eta_fc || null, actual_fc: actual, confidence: sh.confidence ? sh.confidence.level : null, status: c.status,
+        stage, milestones: ms, transit_confirmed: !!c.transit_confirmed };
       for (const k of sh.lanes || []) { const prev = byLane.get(k); if (!prev || (mv.current_fc || '') > (prev.current_fc || '')) byLane.set(k, mv); }
     }
     return byLane;
@@ -80,11 +98,12 @@ module.exports = function ({ db, consignments }) {
         const j = tracked ? judge(mv, today) : { status: 'untracked', days_late: null };
         items.push({ week_start: ws, po, sku, description: str(p.item_description).trim(), brand: str(p.brand_name).trim() || '(no brand)', department: str(p.department_code).trim() || '(no department)',
           colour: str(p.item_color).trim(), size: str(p.item_size).trim(), style: str(p.style).trim(), season: str(p.season).trim(), ean: str(p.ean).trim(),
+          category: categoryOf(p), product_key: productKey(p), image_url: str(p.image_url).trim() || null,
           supplier: str(p.supplier_name).trim() || '(not stated)', ticket: str(p.zendesk_ticket).trim(), freight: modeOf(p.freight_type ?? p.freight), lane_key: lk,
           planned_units: num(p.target_qty), applied_units: applied.get(k) || 0, due_date: str(p.due_date).slice(0, 10) || null,
           planned_fc: mv ? mv.planned_fc : null, planned_basis: mv ? mv.planned_basis : null, current_fc: mv ? mv.current_fc : null, actual_fc: mv ? mv.actual_fc : null,
           days_late: j.days_late, status: j.status, delivered_late: j.status === 'delivered' ? !!j.late : null,
-          movement: mv ? { consignment_uid: mv.consignment_uid, reference: mv.reference, mode: mv.mode, carrier: mv.carrier, vessel: mv.vessel, confidence: mv.confidence } : null });
+          movement: mv ? { consignment_uid: mv.consignment_uid, reference: mv.reference, mode: mv.mode, carrier: mv.carrier, vessel: mv.vessel, size_ft: mv.size_ft, confidence: mv.confidence, stage: mv.stage, transit_confirmed: mv.transit_confirmed } : null });
       }
     }
     // filters
@@ -94,6 +113,7 @@ module.exports = function ({ db, consignments }) {
     if (opts && opts.supplier) out = out.filter(i => i.supplier === opts.supplier);
     if (opts && opts.brand) out = out.filter(i => i.brand === opts.brand);
     if (opts && opts.department) out = out.filter(i => i.department === opts.department);
+    if (opts && opts.category) out = out.filter(i => i.category === opts.category);
     if (q) out = out.filter(i => [i.sku, i.po, i.description, i.brand, i.department, i.colour, i.size, i.style, i.supplier, i.ticket, i.movement && i.movement.reference].some(v => str(v).toLowerCase().includes(q)));
     // roll-ups (over the unfiltered items of the range, so the tiles describe the period, not the filter)
     const sum = (arr, f) => arr.reduce((a, i) => a + f(i), 0);
@@ -107,9 +127,43 @@ module.exports = function ({ db, consignments }) {
     const groups = [...groupBy(out, i => i.brand)].map(([brand, rows]) => ({ brand, ...bucket(rows), lines: rows.length, units: sum(rows, i => i.planned_units),
       departments: [...groupBy(rows, i => i.department)].map(([department, drows]) => ({ department, ...bucket(drows), lines: drows.length, units: sum(drows, i => i.planned_units) })).sort((a, b) => (b.delayed.units + b.delivered_late.units) - (a.delayed.units + a.delivered_late.units)) }))
       .sort((a, b) => (b.delayed.units + b.delivered_late.units) - (a.delayed.units + a.delivered_late.units));
+    const movements = {}; for (const ws of weeks) if (ws >= CUTOVER_WEEK) for (const mv of new Set(movementsFor(client, ws).values())) movements[mv.consignment_uid] = mv;
+    const byCategory = [...groupBy(items, i => i.category)].map(([category, rows]) => ({ category, ...bucket(rows), lines: rows.length, units: sum(rows, i => i.planned_units), products: new Set(rows.map(i => i.product_key)).size })).sort((a, b) => b.units - a.units);
     const options = { suppliers: [...new Set(items.map(i => i.supplier))].sort(), brands: [...new Set(items.map(i => i.brand))].sort(), departments: [...new Set(items.map(i => i.department))].sort() };
-    return { client, from, to, weeks, weeks_no_plan: weeksNoPlan, cutover_week: CUTOVER_WEEK, today, summary: bucket(items), total_lines: items.length, total_units: sum(items, i => i.planned_units), items: out, groups, options };
+    return { client, from, to, weeks, weeks_no_plan: weeksNoPlan, cutover_week: CUTOVER_WEEK, today, summary: bucket(items), total_lines: items.length, total_units: sum(items, i => i.planned_units), items: out, groups, by_category: byCategory, movements: Object.values(movements), options };
   }
 
-  return { collect, _internal: { judge, laneKey, modeOf } };
+  // ── workbook: the same figures as the page, for whoever needs to sort and total them ──
+  const STATUS_LABEL = { delivered: 'Delivered', delayed: 'Delayed', on_time: 'On time', not_booked: 'Not booked', untracked: 'Untracked' };
+  const CAT_LABEL = { dress: 'Dresses', top: 'Tops', knit: 'Knitwear', outerwear: 'Outerwear', bottoms: 'Bottoms', shoes: 'Shoes', bag: 'Bags', accessory: 'Accessories', swim: 'Swim', active: 'Active', other: 'Other' };
+  async function workbook(data, ExcelJS) {
+    const wb = new ExcelJS.Workbook(); wb.creator = 'VelOzity Pinpoint'; wb.created = new Date();
+    const sheet = (name, rows, widths) => { const ws = wb.addWorksheet(name); if (!rows.length) { ws.addRow(['Nothing in this range.']); return ws; } const keys = Object.keys(rows[0]); ws.columns = keys.map(k => ({ header: k, key: k, width: (widths && widths[k]) || Math.min(40, Math.max(10, k.length + 4)) })); ws.getRow(1).font = { bold: true }; ws.views = [{ state: 'frozen', ySplit: 1 }]; ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: keys.length } }; for (const r of rows) ws.addRow(r); return ws; };
+    const statusOf = (i) => i.status === 'delivered' ? (i.delivered_late ? 'Delivered late' : 'Delivered on time') : STATUS_LABEL[i.status];
+    const lines = data.items.map(i => ({ 'Week': i.week_start, 'Brand': i.brand, 'Category': CAT_LABEL[i.category] || i.category, 'Product': i.description, 'Style': i.style, 'Colour': i.colour, 'Size': i.size, 'SKU': i.sku, 'PO': i.po, 'Supplier': i.supplier, 'Ticket': i.ticket, 'Mode': i.freight,
+      'Planned Units': i.planned_units, 'Applied Units': i.applied_units, 'Planned FC': i.planned_fc || '', 'Planned Basis': i.planned_basis || '', 'Current FC': i.current_fc || '', 'Actual FC': i.actual_fc || '', 'Status': statusOf(i), 'Days Late': i.days_late == null ? '' : i.days_late,
+      'Movement': i.movement ? (i.movement.reference || '') : '', 'Movement Stage': i.movement ? i.movement.stage : '', 'Confidence': i.movement ? (i.movement.confidence || '') : '' }));
+    sheet('Lines', lines, { Product: 34, Supplier: 30, Style: 16 });
+    const groupBy = (arr, f) => { const m = new Map(); for (const i of arr) { const k = f(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return [...m]; };
+    const sum = (arr, f) => arr.reduce((a, i) => a + (f(i) || 0), 0);
+    const roll = (rows) => { const u = (f) => sum(rows.filter(f), i => i.planned_units); const delayed = u(i => i.status === 'delayed') + u(i => i.status === 'delivered' && i.delivered_late), onTime = u(i => i.status === 'on_time') + u(i => i.status === 'delivered' && !i.delivered_late); const judged = delayed + onTime;
+      const late = rows.filter(i => i.days_late > 0).map(i => i.days_late); return { 'Lines': rows.length, 'Planned Units': sum(rows, i => i.planned_units), 'Applied Units': sum(rows, i => i.applied_units), 'On Time Units': onTime, 'Delayed Units': delayed, 'Delivered Units': u(i => i.status === 'delivered'), 'Not Booked Units': u(i => i.status === 'not_booked'), 'Untracked Units': u(i => i.status === 'untracked'), 'On Time %': judged ? Math.round(onTime / judged * 1000) / 10 : '', 'Worst Days Late': late.length ? Math.max(...late) : '' }; };
+    sheet('By product', groupBy(data.items, i => i.brand + '|' + i.product_key).map(([, rows]) => ({ 'Brand': rows[0].brand, 'Category': CAT_LABEL[rows[0].category] || rows[0].category, 'Product': rows[0].description, 'Style': rows[0].style, 'Colour': rows[0].colour, 'Supplier': rows[0].supplier, 'Sizes': rows.length, ...roll(rows), 'Planned FC': rows[0].planned_fc || '', 'Current FC': rows[0].current_fc || '', 'Movement': rows[0].movement ? (rows[0].movement.reference || '') : '' })).sort((a, b) => b['Delayed Units'] - a['Delayed Units'] || b['Planned Units'] - a['Planned Units']), { Product: 34, Supplier: 30 });
+    sheet('By brand', groupBy(data.items, i => i.brand).map(([brand, rows]) => ({ 'Brand': brand, 'Products': new Set(rows.map(i => i.product_key)).size, ...roll(rows) })).sort((a, b) => b['Delayed Units'] - a['Delayed Units']));
+    sheet('By category', groupBy(data.items, i => i.category).map(([c, rows]) => ({ 'Category': CAT_LABEL[c] || c, 'Products': new Set(rows.map(i => i.product_key)).size, ...roll(rows) })).sort((a, b) => b['Planned Units'] - a['Planned Units']));
+    sheet('Movements', (data.movements || []).map(m => { const on = data.items.filter(i => i.movement && i.movement.consignment_uid === m.consignment_uid); const ms = Object.fromEntries((m.milestones || []).map(x => [x.stage, x])); const col = (st, f) => ms[st] ? (ms[st][f] || '') : '';
+      return { 'Reference': m.reference || '', 'Mode': m.mode, 'Size': m.size_ft || '', 'Carrier': m.carrier || '', 'Vessel / Flight': m.vessel || '', 'Stage': m.stage, 'Confidence': m.confidence || '', 'Planned FC': m.planned_fc || '', 'Planned Basis': m.planned_basis, 'Current FC': m.current_fc || '', 'Actual FC': m.actual_fc || '', 'Lines On It': on.length, 'Units On It': sum(on, i => i.planned_units),
+        'Packing List Planned': col('packing_list_ready', 'planned_at'), 'Packing List Actual': col('packing_list_ready', 'actual_at'), 'Origin Cleared Planned': col('origin_cleared', 'planned_at'), 'Origin Cleared Actual': col('origin_cleared', 'actual_at'), 'Departed Planned': col('departed', 'planned_at'), 'Departed Actual': col('departed', 'actual_at'), 'Arrived Planned': col('arrived', 'planned_at'), 'Arrived Actual': col('arrived', 'actual_at'), 'Dest Cleared Planned': col('dest_cleared', 'planned_at'), 'Dest Cleared Actual': col('dest_cleared', 'actual_at'), 'FC Receipt Planned': col('fc_receipt', 'planned_at'), 'FC Receipt Actual': col('fc_receipt', 'actual_at') }; }).sort((a, b) => b['Units On It'] - a['Units On It']));
+    const basis = wb.addWorksheet('Basis'); basis.columns = [{ width: 110 }];
+    [`Products — ${data.client} — plan weeks ${data.from} to ${data.to} (${data.weeks.length} week${data.weeks.length === 1 ? '' : 's'}), generated ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`, '',
+      'Each line is one PO x SKU of the weekly plan, judged against the planned FC receipt date of the consignment carrying its lane (supplier / ticket / mode).',
+      'Planned FC = the FC date first promised once the carrier transit was confirmed (basis "baseline"); before that, the rule-planned date (basis "rule").',
+      'Current FC = what the movement now expects; Actual FC = the confirmed FC receipt. Delayed = current after planned; Delivered late = actual after planned.',
+      'Not booked = no consignment on the lane yet. Untracked = plan week before the consignment cut-over (' + data.cutover_week + '); no movement model to read.',
+      'Category is read off the department and description with keyword rules; Product is the style code uploaded with the plan, else description + colour.',
+      data.weeks_no_plan.length ? 'Weeks with no plan uploaded (excluded): ' + data.weeks_no_plan.join(', ') : 'Every week in the range has a plan.'].forEach(t => basis.addRow([t]));
+    return Buffer.from(await wb.xlsx.writeBuffer());
+  }
+
+  return { collect, workbook, _internal: { judge, laneKey, modeOf, categoryOf, productKey } };
 };

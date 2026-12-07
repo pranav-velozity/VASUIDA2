@@ -20498,10 +20498,22 @@ app.get('/products/status', authenticateRequest, requireClientOrInternal, (req, 
     const q = req.query || {};
     for (const k of ['from', 'to']) if (q[k] && !/^\d{4}-\d{2}-\d{2}$/.test(String(q[k]))) return res.status(400).json({ error: `${k} must be YYYY-MM-DD` });
     if (q.from && q.to && String(q.to) < String(q.from)) return res.status(400).json({ error: 'to must not be before from' });
-    const data = products.collect(curClient(), { from: q.from, to: q.to, status: q.status, supplier: q.supplier, brand: q.brand, department: q.department, q: q.q });
+    const data = products.collect(curClient(), { from: q.from, to: q.to, status: q.status, supplier: q.supplier, brand: q.brand, department: q.department, category: q.category, q: q.q });
     if (data.weeks.length > 26) return res.status(400).json({ error: 'range too long', message: 'Up to 26 weeks at a time.' });
     res.json(data);
   } catch (e) { console.error('[products] status failed:', e); res.status(500).json({ error: String(e.message || e) }); }
+});
+app.get('/products/status.xlsx', authenticateRequest, requireClientOrInternal, auditLog('download_products'), async (req, res) => {
+  try {
+    const q = req.query || {};
+    for (const k of ['from', 'to']) if (q[k] && !/^\d{4}-\d{2}-\d{2}$/.test(String(q[k]))) return res.status(400).json({ error: `${k} must be YYYY-MM-DD` });
+    const data = products.collect(curClient(), { from: q.from, to: q.to, status: q.status, supplier: q.supplier, brand: q.brand, department: q.department, category: q.category, q: q.q });
+    if (data.weeks.length > 26) return res.status(400).json({ error: 'range too long', message: 'Up to 26 weeks at a time.' });
+    const buf = await products.workbook(data, ExcelJS);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Products_${data.from}_to_${data.to}.xlsx"`);
+    res.send(buf);
+  } catch (e) { console.error('[products] xlsx failed:', e); res.status(500).json({ error: String(e.message || e) }); }
 });
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
