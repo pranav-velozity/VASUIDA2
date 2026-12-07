@@ -127,23 +127,25 @@
     /* Conversational: Pulse is the page. Empty → a centred welcome (orb, briefing, composer, verb chips);
        with messages → a chat column that fills the page, composer docked at the bottom. */
     body.pr-full #pr-rail{justify-content:flex-start}
-    body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:min(1200px,70vw);width:100%!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box;align-self:center}
+    body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:min(1800px,90vw);width:100%!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box;align-self:center}
     body.pr-full #pr-rail .pr-scroll{flex:1 1 auto;padding-top:0;gap:14px}
     body.pr-full .pr-surface{border-radius:0 0 18px 18px;margin:0;padding:12px 20px}
     body.pr-full .pr-snap{display:none!important}
     body.pr-full #pulse-panel .pulse-chat{min-height:120px;gap:14px!important}
-    body.pr-full #pulse-panel .pulse-msg{font-size:13.5px!important;line-height:1.6!important;max-width:78%!important;padding:12px 16px!important}
+    body.pr-full #pulse-panel .pulse-msg{font-size:14px!important;line-height:1.65!important;max-width:72%!important;padding:14px 18px!important}
     body.pr-full #pulse-bar{padding:10px 12px 18px!important}
     body.pr-full #pulse-bar #pulse-input-display{height:48px;font-size:13.5px!important;border-radius:14px!important;padding:0 18px!important}
     body.pr-full #pulse-bar #pulse-open-btn{width:48px!important;height:48px!important;border-radius:14px!important}
     body.pr-full .pr-close{display:inline-flex}
     body.pr-full #pr-rail.pr-empty{justify-content:center}
-    body.pr-full #pr-rail.pr-empty .pr-scroll{flex:0 0 auto;max-width:min(880px,70vw);gap:18px}
-    body.pr-full #pr-rail.pr-empty #pulse-bar{max-width:min(880px,70vw);order:1}
-    body.pr-full #pr-rail.pr-empty .pr-surface{flex-direction:column;align-items:center;text-align:center;border-radius:24px;padding:34px 28px 28px;gap:10px;background:radial-gradient(90% 120% at 50% 0%,#5B0020 0%,#2A0612 55%,#17060B 100%)}
-    body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb{width:58px;height:58px;order:0} body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb .c{inset:14px}
-    body.pr-full #pr-rail.pr-empty .pr-eyebrow{max-width:none;order:1} body.pr-full #pr-rail.pr-empty .pr-head{font-size:32px;white-space:normal;order:2;line-height:1.1;margin:2px 0 0}
-    body.pr-full #pr-rail.pr-empty .pr-sub{display:block;font-size:14px;max-width:560px;margin:4px auto 0;order:3}
+    body.pr-full #pr-rail.pr-empty .pr-scroll{flex:0 0 auto;max-width:min(1800px,90vw);gap:20px}
+    body.pr-full #pr-rail.pr-empty #pulse-bar{max-width:min(1800px,90vw);order:1}
+    body.pr-full #pr-rail.pr-empty .pr-surface{flex-direction:column;align-items:center;text-align:center;border-radius:28px;padding:clamp(34px,6vh,72px) 32px clamp(28px,5vh,56px);gap:12px;background:radial-gradient(90% 120% at 50% 0%,#5B0020 0%,#2A0612 55%,#17060B 100%)}
+    body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb{width:clamp(58px,7vh,84px);height:clamp(58px,7vh,84px);order:0} body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb .c{inset:22%}
+    body.pr-full #pr-rail.pr-empty .pr-eyebrow{max-width:none;order:1} body.pr-full #pr-rail.pr-empty .pr-head{font-size:clamp(32px,4vw,56px);white-space:normal;order:2;line-height:1.08;margin:2px 0 0}
+    body.pr-full #pr-rail.pr-empty .pr-sub{display:block;font-size:clamp(14px,1.1vw,18px);max-width:720px;margin:6px auto 0;order:3}
+    body.pr-full #pr-rail.pr-empty .pr-verb{padding:10px 18px 10px 10px} body.pr-full #pr-rail.pr-empty .pr-verb b{font-size:13.5px} body.pr-full #pr-rail.pr-empty .pr-verb .pr-g{width:30px;height:30px}
+    body.pr-full #pr-rail.pr-empty #pulse-bar #pulse-input-display{height:56px;font-size:15px!important} body.pr-full #pr-rail.pr-empty #pulse-bar #pulse-open-btn{width:56px!important;height:56px!important}
     body.pr-full #pr-rail.pr-empty .pr-spk{order:4} body.pr-full #pr-rail.pr-empty .pr-close{order:5;position:absolute;top:14px;right:14px}
     body.pr-full #pr-rail.pr-empty .pr-verbs{justify-content:center} body.pr-full #pr-rail.pr-empty .pr-minis{justify-content:center}
     body.pr-full #pr-rail.pr-empty #pulse-panel .pulse-chat{min-height:0;padding:0!important}

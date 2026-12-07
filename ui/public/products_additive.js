@@ -3,7 +3,7 @@
        the product types landing that day as clickable icon chips sized by units and coloured by
        status, the promised units as a tick; chips arrive with a stagger, today sweeps, late chips
        breathe. Category strip spread across the page; KPI tiles as a sticky footer with count-ups;
-       the Week Hub insight palette (green #639922 · amber #F5BD25 · red #E24B4A); brands card gone
+       the Week Hub palette (green #C8F902 · amber #F5BD25 · red #E24B4A); brands card gone
        (the product list below already says it).
    v2: three views on one dataset — Dashboard (landing calendar, brands, delay spread, suppliers),
        Journey (every movement on the board by stage, with what it carries) and List (brand →
@@ -45,11 +45,11 @@
   const dmy = (iso) => { if (!iso) return '—'; const d = new Date(String(iso).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(iso).slice(0, 10) : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
   const dow = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-AU', { weekday: 'short', timeZone: 'UTC' });
 
-  // Pinpoint's palette — ink and wine, and the green / amber / red the Week Hub insight tiles use.
-  const C = { ink: '#1C1C1E', mute: '#6E6E73', dim: '#8E8E93', faint: '#AEAEB2', line: 'rgba(0,0,0,.08)', tint: '#F5F5F7', wine: '#990033', lime: '#639922', amber: '#F5BD25', red: '#E24B4A', sky: '#2F6FED' };
+  // Pinpoint's palette — ink and wine, the Week Hub's lime, and the amber / red of its insight tiles.
+  const C = { ink: '#1C1C1E', mute: '#6E6E73', dim: '#8E8E93', faint: '#AEAEB2', line: 'rgba(0,0,0,.08)', tint: '#F5F5F7', wine: '#990033', lime: '#C8F902', amber: '#F5BD25', red: '#E24B4A', sky: '#2F6FED' };
   const STATUS = {
     delayed: { label: 'Delayed', fg: '#B3122F', bg: '#FCEBEB', bar: C.red },
-    on_time: { label: 'On time', fg: '#3E6B12', bg: '#EDF5E3', bar: C.lime },
+    on_time: { label: 'On time', fg: '#4A6A00', bg: '#F3FBD6', bar: C.lime },
     delivered: { label: 'Delivered', fg: C.ink, bg: '#E8E8E6', bar: '#3A3A3C' },
     delivered_late: { label: 'Delivered late', fg: '#8A5A00', bg: '#FFF4D6', bar: C.amber },
     not_booked: { label: 'Not booked', fg: C.mute, bg: C.tint, bar: '#D9D9D6' },
@@ -143,16 +143,23 @@
       .prd-day .dh{font-size:10px;color:${C.mute};display:flex;justify-content:space-between;align-items:baseline;} .prd-day .dh b{color:${C.ink};font-size:11.5px;} .prd-day.today .dh b{color:${C.wine};}
       .prd-day .dh .u{font-variant-numeric:tabular-nums;font-weight:600;color:${C.ink};}
       .prd-day .pcs{display:flex;flex-wrap:wrap;gap:5px;align-content:flex-start;flex:1;}
-      .prd-pc{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:3px 8px 3px 4px;font-size:10px;font-weight:600;color:#fff;background:var(--c);cursor:pointer;white-space:nowrap;opacity:0;transform:translateY(6px);animation:prd-in .45s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:var(--d,0ms);transition:transform .15s,box-shadow .15s;position:relative;}
+      .prd-pc{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:3px 9px 3px 6px;font-size:10px;font-weight:600;color:${C.ink};background:#fff;border:1px solid ${C.ink};cursor:pointer;white-space:nowrap;opacity:0;transform:translateY(6px);animation:prd-in .45s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:var(--d,0ms);transition:transform .15s,box-shadow .15s;position:relative;}
       .prd-pc:hover{transform:translateY(-1px) scale(1.04);box-shadow:0 4px 12px rgba(0,0,0,.14);} .prd-pc.on{outline:2px solid ${C.ink};outline-offset:1px;}
-      .prd-pc svg{width:13px;height:13px;flex:none;} .prd-pc.big{font-size:11px;padding:5px 10px 5px 6px;} .prd-pc.big svg{width:16px;height:16px;} .prd-pc.huge{font-size:12px;padding:7px 12px 7px 8px;} .prd-pc.huge svg{width:19px;height:19px;}
+      .prd-pc svg{width:13px;height:13px;flex:none;color:${C.ink};} .prd-pc .st{width:6px;height:6px;border-radius:50%;background:var(--c);flex:none;} .prd-pc.big{font-size:11px;padding:5px 10px 5px 6px;} .prd-pc.big svg{width:16px;height:16px;} .prd-pc.huge{font-size:12px;padding:7px 12px 7px 8px;} .prd-pc.huge svg{width:19px;height:19px;}
       .prd-pc.late::after{content:'';position:absolute;inset:-3px;border-radius:999px;border:1.5px solid ${C.red};animation:prd-breathe 2.2s ease-in-out infinite;pointer-events:none;}
       @keyframes prd-in{to{opacity:1;transform:translateY(0)}} @keyframes prd-breathe{0%,100%{opacity:0;transform:scale(1)}50%{opacity:.7;transform:scale(1.06)}}
       .prd-day .tot{height:4px;border-radius:2px;background:${C.tint};position:relative;overflow:visible;} .prd-day .tot i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--c,${C.ink});} .prd-day .tot em{position:absolute;top:-3px;width:2px;height:10px;background:${C.ink};opacity:.55;}
       .prd-day .pf{font-size:9.5px;color:${C.dim};display:flex;justify-content:space-between;} .prd-day .pf b{color:${C.wine};font-weight:600;}
       .prd-today-dot{width:8px;height:8px;border-radius:50%;background:${C.wine};position:absolute;top:-4px;left:50%;margin-left:-4px;} .prd-today-dot::after{content:'';position:absolute;inset:-5px;border-radius:50%;border:2px solid ${C.wine};animation:prd-ring 1.8s ease-out infinite;}
       .prd-hbar{display:grid;grid-template-columns:minmax(90px,140px) 1fr 60px;gap:10px;align-items:center;font-size:11.5px;padding:6px 0;border-bottom:0.5px solid rgba(0,0,0,.04);cursor:pointer;} .prd-hbar:hover .n{color:${C.wine};} .prd-hbar .n{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .prd-hbar .u{text-align:right;font-variant-numeric:tabular-nums;color:${C.mute};} .prd-hbar.on .n{color:${C.wine};font-weight:600;}
-      .prd-buck{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px;} .prd-buck div{border:0.5px solid ${C.line};border-radius:10px;padding:10px;cursor:pointer;text-align:center;} .prd-buck div:hover{border-color:${C.wine};} .prd-buck div.on{background:${C.ink};color:#fff;border-color:${C.ink};}
+      .prd-buck{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px;} .prd-buck div{border:0.5px solid ${C.line};border-radius:10px;padding:10px 10px 12px;cursor:pointer;text-align:center;position:relative;overflow:hidden;} .prd-buck div:hover{border-color:${C.wine};} .prd-buck div.on{background:${C.ink};color:#fff;border-color:${C.ink};}
+      .prd-buck div .fill{position:absolute;left:0;right:0;bottom:0;height:var(--h,0%);background:linear-gradient(180deg,rgba(226,75,74,.10),rgba(226,75,74,.28));transform-origin:bottom;animation:prd-rise .9s cubic-bezier(.2,.8,.2,1) both;pointer-events:none;} .prd-buck div.on .fill{background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.18));}
+      .prd-buck div.worst::after{content:'';position:absolute;inset:0;border-radius:10px;border:1.5px solid ${C.red};animation:prd-breathe 2.4s ease-in-out infinite;pointer-events:none;} .prd-buck div > *{position:relative;}
+      @keyframes prd-rise{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+      .prd-axis{position:relative;height:64px;margin:14px 4px 0;border-bottom:1px solid ${C.line};} .prd-axis .tk{position:absolute;bottom:-16px;font-size:9.5px;color:${C.dim};transform:translateX(-50%);} .prd-axis .tk i{position:absolute;left:50%;bottom:16px;width:1px;height:6px;background:${C.line};}
+      .prd-axis .dot{position:absolute;bottom:8px;width:var(--s);height:var(--s);border-radius:50%;background:var(--c);border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.18);transform:translateX(-50%);left:var(--x);cursor:pointer;animation:prd-slide 1.1s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,0ms);display:flex;align-items:center;justify-content:center;color:${C.ink};} .prd-axis .dot svg{width:55%;height:55%;} .prd-axis .dot:hover{z-index:2;transform:translateX(-50%) scale(1.15);}
+      @keyframes prd-slide{from{left:0;opacity:0}to{left:var(--x);opacity:1}}
+      .prd-axis .zero{position:absolute;left:0;bottom:0;top:0;width:1px;background:${C.ink};opacity:.5;} .prd-axis .lab{position:absolute;top:0;left:4px;font-size:9.5px;color:${C.dim};}
       .prd-buck b{display:block;font-size:18px;font-weight:700;letter-spacing:-.02em;} .prd-buck small{font-size:10px;color:${C.dim};} .prd-buck div.on small{color:rgba(255,255,255,.7);} .prd-buck em{font-style:normal;font-size:10px;display:block;color:${C.mute};margin-top:2px;} .prd-buck div.on em{color:#fff;}
       /* journey board */
       .prd-board{display:grid;grid-template-columns:repeat(8,minmax(150px,1fr));gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px;}
@@ -165,6 +172,13 @@
       .prd-mv .risk{position:absolute;top:8px;right:8px;width:7px;height:7px;border-radius:50%;background:${C.red};} .prd-mv .risk::after{content:'';position:absolute;inset:-4px;border-radius:50%;border:2px solid ${C.red};animation:prd-ring 1.8s ease-out infinite;}
       .prd-mv .risk.amber{background:${C.amber};} .prd-mv .risk.amber::after{border-color:${C.amber};}
       .prd-stub{background:#fff;border:0.5px dashed rgba(0,0,0,.14);border-radius:10px;padding:9px 10px;font-size:11px;color:${C.mute};cursor:pointer;} .prd-stub b{display:block;color:${C.ink};font-size:12px;}
+      /* product grid (a chosen category) */
+      .prd-pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:10px;margin-bottom:12px;}
+      .prd-pcard{background:#fff;border:0.5px solid ${C.line};border-left:3px solid var(--acc,${C.faint});border-radius:12px;padding:12px 14px;display:grid;grid-template-columns:44px 1fr auto;gap:12px;align-items:start;cursor:pointer;opacity:0;transform:translateY(8px);animation:prd-in .5s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:var(--d,0ms);transition:box-shadow .15s;}
+      .prd-pcard:hover{box-shadow:0 8px 20px rgba(0,0,0,.08);} .prd-pcard.open{grid-column:1 / -1;}
+      .prd-pcard .ic{width:44px;height:44px;border-radius:11px;background:${C.tint};display:flex;align-items:center;justify-content:center;overflow:hidden;} .prd-pcard .ic svg{width:22px;height:22px;color:${C.ink};} .prd-pcard .ic img{width:100%;height:100%;object-fit:cover;}
+      .prd-pcard .nm{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .prd-pcard .d{font-size:10.5px;color:${C.mute};margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+      .prd-pcard .rt{text-align:right;white-space:nowrap;flex:none;} .prd-pcard .bd{min-width:0;} .prd-pcard .rt .mv{display:block;font-size:10.5px;color:${C.sky};margin-top:2px;} .prd-pcard .sz{grid-column:1 / -1;margin:4px -14px -12px;border-top:0.5px solid ${C.line};} .prd-pcard .sz .prd-tbl-wrap{padding-left:0;}
       /* list */
       .prd-group{background:#fff;border:0.5px solid ${C.line};border-radius:12px;margin-bottom:10px;overflow:hidden;}
       .prd-brand{display:grid;grid-template-columns:18px minmax(140px,1.2fr) 1fr 80px 80px 70px;gap:12px;align-items:center;padding:11px 16px;cursor:pointer;border-bottom:0.5px solid rgba(0,0,0,.04);} .prd-brand:hover{background:#FAFAF8;}
@@ -385,7 +399,7 @@
       if (!r.length && !p && !isToday) { let j = k; while (j + 1 < n) { const nd = addDays(d0, j + 1); if (days.has(nd) || prom.has(nd) || nd === today) break; j++; } const span = j - k + 1; out += `<div class="prd-day empty"><div class="dh">${span === 1 ? dmy(day) : dmy(day) + ' – ' + dmy(addDays(d0, j)) + ' · ' + span + ' quiet days'}</div></div>`; k = j; continue; }
       const u = sum(r, i => i.planned_units); const cats = by(r, i => i.category).sort((a, b) => sum(b[1], i => i.planned_units) - sum(a[1], i => i.planned_units));
       const chips = cats.map(([c, cr]) => { const cu = sum(cr, i => i.planned_units), w = worst(cr), late = w === 'delayed' || w === 'delivered_late', size = cu >= maxU * 0.5 ? 'huge' : cu >= maxU * 0.2 ? 'big' : ''; const lateD = Math.max(0, ...cr.map(i => i.days_late || 0));
-        return `<span class="prd-pc ${size}${late ? ' late' : ''}${st.category === c && st.day === day ? ' on' : ''}" style="--c:${STATUS[w].bar};--d:${(idx++ % 14) * 40}ms" data-day="${day}" data-cat="${c}" title="${esc(CAT[c])} · ${nf(cu)} units · ${new Set(cr.map(i => i.product_key)).size} products · ${STATUS[w].label}${lateD ? ' +' + lateD + 'd' : ''}">${ICON[c] || ICON.other}${nf(cu)}</span>`; }).join('');
+        return `<span class="prd-pc ${size}${late ? ' late' : ''}${st.category === c && st.day === day ? ' on' : ''}" style="--c:${STATUS[w].bar};--d:${(idx++ % 14) * 40}ms" data-day="${day}" data-cat="${c}" title="${esc(CAT[c])} · ${nf(cu)} units · ${new Set(cr.map(i => i.product_key)).size} products · ${STATUS[w].label}${lateD ? ' +' + lateD + 'd' : ''}">${ICON[c] || ICON.other}${nf(cu)}<span class="st"></span></span>`; }).join('');
       const tw = worst(r); out += `<div class="prd-day${isToday ? ' today' : ''}${wkend ? ' wkend' : ''}${st.day === day ? ' on' : ''}" data-day="${day}" title="${dmy(day)} · ${nf(u)} units land · ${r.length} lines">${isToday ? '<span class="prd-today-dot"></span>' : ''}
         <div class="dh"><span><b>${dmy(day)}</b> ${dow(day)}</span><span class="u">${u ? nf(u) : ''}</span></div>
         <div class="pcs">${chips || (isToday ? `<span style="font-size:10px;color:${C.wine};font-weight:600">today — nothing lands</span>` : `<span style="font-size:10px;color:${C.dim}">promised ${nf(p)} u · slipped</span>`)}</div>
@@ -395,6 +409,18 @@
     }
     return `<div class="prd-run">${out}</div>
       <div class="prd-leg"><span><i style="background:${C.lime}"></i>on time</span><span><i style="background:${C.red}"></i>delayed</span><span><i style="background:#3A3A3C"></i>delivered</span><span><i style="background:${C.amber}"></i>delivered late</span><span><i style="background:#1C1C1E;opacity:.55;width:2px;height:10px;vertical-align:-1px"></i>promised</span><span style="margin-left:auto">chip = a product type landing that day, sized by units · click it, or the day</span></div>`;
+  }
+
+  // Every late product as a dot on a days-late axis, sized by units; dots slide out from zero to where they sit.
+  function lateAxisHtml(late) {
+    if (!late.length) return `<div style="margin-top:12px;font-size:11.5px;color:${C.dim}">Nothing is behind the promise in this view.</div>`;
+    const prods = by(late, i => i.product_key).map(([k, r]) => ({ key: k, p: r[0], units: sum(r, i => i.planned_units), days: Math.max(...r.map(i => i.days_late || 0)) })).sort((a, b) => b.units - a.units);
+    const maxD = Math.max(15, ...prods.map(x => x.days)), maxU = Math.max(1, ...prods.map(x => x.units));
+    const ticks = [1, 3, 7, 14, maxD].filter((v, i, a) => a.indexOf(v) === i && v <= maxD);
+    return `<div class="prd-axis"><span class="zero"></span><span class="lab">${nf(prods.length)} late product${prods.length === 1 ? '' : 's'} · days behind the promise →</span>
+      ${ticks.map(v => `<span class="tk" style="left:${(v / maxD * 100).toFixed(1)}%"><i></i>${v}${v === maxD ? 'd' : ''}</span>`).join('')}
+      ${prods.slice(0, 60).map((x, i) => `<span class="dot" style="--x:${(x.days / maxD * 100).toFixed(1)}%;--s:${(14 + 26 * Math.sqrt(x.units / maxU)).toFixed(0)}px;--c:${x.p.status === 'delivered' ? STATUS.delivered_late.bar : STATUS.delayed.bar};--d:${(i % 12) * 60}ms" data-q="${esc(x.p.style || x.p.description)}" title="${esc(x.p.description)} · ${esc(x.p.brand)} · ${nf(x.units)} units · ${x.days} day${x.days === 1 ? '' : 's'} late">${ICON[x.p.category] || ICON.other}</span>`).join('')}
+    </div>`;
   }
 
   // ── dashboard ──
@@ -407,11 +433,27 @@
     return `<div class="prd-card" style="margin-bottom:12px"><div class="t">Landing runway <small>what lands, by product type, on the day it now lands</small></div>${runwayHtml(rows)}</div>
     <div class="prd-grid2">
       <div class="prd-card"><div class="t">How late <small>${nf(sum(late, i => i.planned_units))} units behind the promise</small></div>
-        <div class="prd-buck">${buckets.map(x => `<div data-bucket="${x.b}" class="${st.bucket === x.b ? 'on' : ''}"><small>${x.b} days</small><b>${nf(x.units)}</b><em>${nf(x.lines)} line${x.lines === 1 ? '' : 's'}</em></div>`).join('')}</div>
+        <div class="prd-buck">${(() => { const mx = Math.max(1, ...buckets.map(x => x.units)); return buckets.map(x => `<div data-bucket="${x.b}" class="${st.bucket === x.b ? 'on' : ''}${x.units && x.units === mx ? ' worst' : ''}"><span class="fill" style="--h:${(x.units / mx * 100).toFixed(0)}%"></span><small>${x.b} days</small><b class="cu" data-n="${x.units}">${nf(x.units)}</b><em>${nf(x.lines)} line${x.lines === 1 ? '' : 's'}</em></div>`).join(''); })()}</div>
+        ${lateAxisHtml(late)}
         <div style="margin-top:14px;font-size:11.5px;color:${C.mute}">Next 7 days: <b style="color:${C.ink}">${nf(soonT.units)}</b> units land${soonT.delayed ? `, <b style="color:${C.wine}">${nf(soonT.delayed)}</b> of them late` : ''}.</div></div>
       <div class="prd-card"><div class="t">Suppliers with late product <small>units · late</small></div><div style="margin-top:6px">${sups.map(([s, t]) => hb(s, t, st.supplier === s, `data-supplier="${esc(s)}"`)).join('') || `<div class="prd-empty">Nothing late in this view.</div>`}</div></div>
     </div>
-    ${listHtml(rows, true)}`;
+    ${st.category ? productGridHtml(rows) : listHtml(rows, true)}`;
+  }
+
+  // A chosen product type is shown as its products — cards, worst first — rather than as brands.
+  function productGridHtml(rows) {
+    const prods = by(rows, i => i.product_key).map(([k, r]) => ({ k, r, p: r[0], t: tally(r), s: productStatus(r), late: Math.max(0, ...r.map(i => i.days_late || 0)) })).sort((a, b) => b.t.delayed - a.t.delayed || b.late - a.late || b.t.units - a.t.units);
+    const brands = new Set(prods.map(x => x.p.brand));
+    return `<div class="prd-card" style="padding:14px 16px 4px;margin-bottom:12px"><div class="t">${esc(CAT[st.category] || st.category)} <small>${nf(prods.length)} product${prods.length === 1 ? '' : 's'} across ${brands.size} brand${brands.size === 1 ? '' : 's'} · worst first · click a card for its sizes</small></div></div>
+      <div class="prd-pgrid">${prods.map((x, i) => { const sc = STATUS[x.s], mv = x.r.find(j => j.movement); const colours = [...new Set(x.r.map(j => j.colour).filter(Boolean))];
+        return `<div class="prd-pcard${st.open['p:' + x.k] ? ' open' : ''}" data-pg="${esc(x.k)}" style="--d:${(i % 16) * 35}ms;--acc:${sc.bar}">
+          <div class="ic">${x.p.image_url ? `<img src="${esc(x.p.image_url)}" alt="" loading="lazy">` : (ICON[x.p.category] || ICON.other)}</div>
+          <div class="bd"><div class="nm" title="${esc(x.p.description)}">${esc(x.p.description || x.k)}</div><div class="d">${esc([x.p.brand, colours.join(' / '), x.p.style].filter(Boolean).join(' · '))}</div>
+            <div class="d">${esc(x.p.supplier)} · ${x.r.length} size${x.r.length === 1 ? '' : 's'} · ${nf(x.t.units)} u${x.t.applied ? ' · ' + nf(x.t.applied) + ' applied' : ''}</div></div>
+          <div class="rt"><span class="prd-pill" style="color:${sc.fg};background:${sc.bg}">${sc.label}</span>${x.late ? `<span class="prd-late">+${x.late}d</span>` : ''}<div class="d">${x.p.actual_fc ? 'received ' + dmy(x.p.actual_fc) : x.p.current_fc ? 'lands ' + dmy(x.p.current_fc) : '—'}</div>${mv ? `<span class="mv" data-mv="${esc(mv.movement.consignment_uid)}">${esc(mv.movement.reference || mv.movement.mode)}</span>` : ''}</div>
+          ${st.open['p:' + x.k] ? `<div class="sz">${sizesHtml(x.r)}</div>` : ''}
+        </div>`; }).join('')}</div>`;
   }
 
   // ── journey board ──
@@ -481,6 +523,10 @@
     s.querySelectorAll('.prd-pc[data-day]').forEach(c => c.onclick = (e) => { e.stopPropagation(); const day = c.getAttribute('data-day'), cat = c.getAttribute('data-cat'); const same = st.day === day && st.category === cat; st.day = same ? '' : day; st.category = same ? '' : cat; render(); });
     s.querySelectorAll('.prd-day[data-day]').forEach(r => r.onclick = () => { const k = r.getAttribute('data-day'); st.day = st.day === k ? '' : k; render(); });
     s.querySelectorAll('#prd-body [data-view]').forEach(a => a.onclick = () => S.setView(a.getAttribute('data-view')));
+    s.querySelectorAll('.prd-pcard[data-pg]').forEach(c => c.onclick = (e) => { if (e.target.closest('[data-mv],td.sku')) return; const k = 'p:' + c.getAttribute('data-pg'); st.open[k] = !st.open[k]; rerender(); if (st.open[k]) pin(c.querySelector('.nm').textContent); });
+    s.querySelectorAll('.prd-axis .dot[data-q]').forEach(d => d.onclick = () => { st.q = d.getAttribute('data-q'); S.setView('list'); });
+    // bucket figures count up as their fills rise
+    if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) s.querySelectorAll('.prd-buck .cu[data-n]').forEach(b => { const n = Number(b.getAttribute('data-n')); if (!n) return; const t0 = performance.now(); const step = (t) => { const k = Math.min(1, (t - t0) / 800), e = 1 - Math.pow(1 - k, 3); b.textContent = Math.round(n * e).toLocaleString(); if (k < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); });
   }
   S.render = render;
 
