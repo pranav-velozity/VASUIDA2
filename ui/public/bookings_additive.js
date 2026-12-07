@@ -1,4 +1,7 @@
-/* ── VelOzity Pinpoint — Bookings v1 ──
+/* ── VelOzity Pinpoint — Bookings v2 ──
+   v2: the booking canvas — the route drawn on the dark basemap with animated legs and beats, a dated
+       strip, the containers filled to what the goods make them — live while the form is typed, and on
+       the booking page. Pins drag to correct a weak geocode and save to the address book.
    A plain booking form a client can fill in without help, and the list of what they have asked for.
    One booking → several pickups → (later) several containers. The address book saves the places
    they ship from and to, so the second booking is three clicks.
@@ -118,6 +121,43 @@
   S.startNew = () => window.show('#bookings/new');
   function formFromBooking(b) { return { ...blankForm(), id: b.id, mode: b.mode, load_type: b.load_type || 'FCL', equipment: b.equipment && b.equipment.length ? b.equipment : [{ size_ft: '40HQ', qty: 1 }], pickups: b.pickups.map(p => ({ id: p.id, address: p.address, address_id: p.address_id, ready_date: p.ready_date || '', ready_note: p.ready_note || '', cartons: p.cartons ?? '', weight_kg: p.weight_kg ?? '', cbm: p.cbm ?? '' })), delivery: b.delivery, delivery_address_id: b.delivery_address_id, delivery_date: b.delivery_date || '', need_by_date: b.need_by_date || '', origin_port: b.origin_port || '', dest_port: b.dest_port || '', notes: b.notes || '', lines: b.lines.map(l => ({ id: l.id, pickup_id: l.pickup_id || (b.pickups[0] || {}).id, po_number: l.po_number || '', sku_code: l.sku_code || '', description: l.description || '', product_type: l.product_type || 'other', brand: l.brand || '', units: l.units ?? '', cartons: l.cartons ?? '', weight_kg: l.weight_kg ?? '', cbm: l.cbm ?? '' })) }; }
 
+  // ── the canvas: the same picture on the form (live) and the booking page ──
+  const portLL = (code) => (st.ref && st.ref.port_ll && st.ref.port_ll[String(code || '').toUpperCase()]) || null;
+  const addrLL = (a, fresh) => { const f = fresh && a && a.id && fresh[a.id]; const src = f && f.lat != null ? f : a; return src && src.lat != null && src.lng != null ? [Number(src.lng), Number(src.lat)] : null; };
+  const addrPrec = (a, fresh) => { const f = fresh && a && a.id && fresh[a.id]; return (f && f.precision) || (a && a.precision) || null; };
+  function canvasModel(b, plan, fresh, today) {
+    const book = Object.fromEntries((st.addresses || []).map(a => [a.id, a])); const look = (a) => a && a.id && book[a.id] ? { ...a, ...book[a.id] } : a;
+    const pr = plan || {};
+    return { mode: b.mode, load_type: b.load_type, today, plan: pr,
+      pickups: (b.pickups || []).map((p, i) => { const a = look(p.address); return { id: p.address_id || (a && a.id) || null, name: a ? a.name : 'Pickup ' + (i + 1), ll: addrLL(a, fresh), precision: addrPrec(a, fresh), ready: p.ready_date, done: !!p.picked_up_at }; }),
+      delivery: b.delivery ? (() => { const a = look(b.delivery); return { id: b.delivery_address_id || a.id || null, name: a.name, ll: addrLL(a, fresh), precision: addrPrec(a, fresh) }; })() : null,
+      origin: pr.origin && pr.origin.ll ? pr.origin : (b.origin_port ? { code: b.origin_port, name: b.origin_port_name || b.origin_port, ll: portLL(b.origin_port) } : null),
+      dest: pr.dest && pr.dest.ll ? pr.dest : (b.dest_port ? { code: b.dest_port, name: b.dest_port_name || b.dest_port, ll: portLL(b.dest_port) } : null) };
+  }
+  async function moveAddress(id, ll) {
+    try { const r = await req('/bookings/addresses/' + id, { method: 'PUT', body: JSON.stringify({ lat: ll.lat, lng: ll.lng }) }); const i = st.addresses.findIndex(a => a.id === id); if (i >= 0) st.addresses[i] = r.address; else st.addresses.push(r.address); if (st.open) await paintDetailCanvas(st.open); else if (st.form) paintPreview(true); }
+    catch (e) { alert('Could not save the new spot: ' + e.message); }
+  }
+  let _prevT = null, _prevKey = '';
+  function paintPreview(force) {
+    const host = el('bk-canvas'), stripEl = el('bk-strip'), boxEl = el('bk-boxes'); if (!host || !st.form || !window.BookingCanvas) return;
+    clearTimeout(_prevT); _prevT = setTimeout(async () => {
+      const f = readForm(); const body = payload(f, false); const key = JSON.stringify(body); if (!force && key === _prevKey) return; _prevKey = key;
+      let plan = null, util = null; try { const r = await req('/bookings/preview', { method: 'POST', body: key }); plan = r.plan; util = r.utilisation; } catch (_) {}
+      const b = { mode: f.mode, load_type: f.load_type, pickups: f.pickups.map(p => ({ address: p.address, address_id: p.address_id, ready_date: p.ready_date })), delivery: f.delivery, delivery_address_id: f.delivery_address_id, origin_port: f.origin_port, dest_port: f.dest_port };
+      if (host.isConnected) BookingCanvas.draw(host, canvasModel(b, plan, null, null), { onMove: moveAddress, height: 320 });
+      if (stripEl) stripEl.innerHTML = BookingCanvas.strip(plan); if (boxEl) boxEl.innerHTML = BookingCanvas.boxes(util);
+    }, force ? 0 : 350);
+  }
+  async function paintDetailCanvas(b) {
+    const host = el('bk-canvas'), stripEl = el('bk-strip'), boxEl = el('bk-boxes'); if (!host || !window.BookingCanvas) return;
+    let r = null; try { r = await req('/bookings/' + b.id + '/plan'); } catch (_) {}
+    if (!st.addresses.length) await loadAddresses();
+    if (host.isConnected) BookingCanvas.draw(host, canvasModel(b, r && r.plan, r && r.addresses, null), { onMove: moveAddress, height: 360 });
+    if (stripEl) stripEl.innerHTML = BookingCanvas.strip(r && r.plan); if (boxEl) boxEl.innerHTML = BookingCanvas.boxes(r && r.utilisation);
+  }
+  S.paintPreview = paintPreview; S.paintDetailCanvas = paintDetailCanvas;
+
   // ── paint ──
   function render() {
     const s = section();
@@ -131,6 +171,7 @@
     else if (st.open) body = detailHtml(st.open);
     else body = listHtml(st.list || []);
     s.innerHTML = `<div class="bk">${head}${body}</div>`; bind();
+    if (st.form) paintPreview(true); else if (st.open) paintDetailCanvas(st.open);
   }
   S.render = render;
 
@@ -185,6 +226,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;flex-wrap:wrap;gap:8px"><div style="display:flex;gap:6px"><button class="bk-btn ghost sm" data-act="ladd">${ICON.plus}Line</button><button class="bk-btn ghost sm" data-act="lpaste" title="Paste rows from a spreadsheet: PO, SKU, description, units, cartons, kg, cbm">Paste from spreadsheet</button></div>
           <div class="bk-tot"><span><b>${nf(sum('units'))}</b> units</span><span><b>${nf(sum('cartons'))}</b> cartons</span><span><b>${nf(Math.round(sum('weight_kg')))}</b> kg</span><span><b>${sum('cbm').toFixed(2)}</b> cbm</span></div></div>
       </div>
+      <div class="bk-card"><div class="t">How it shapes up <small>live — the route, the dates we expect, and how full the containers are</small></div><div id="bk-canvas"></div><div id="bk-strip"></div><div id="bk-boxes"></div></div>
       <div class="bk-card"><label class="bk-f"><span>Anything else</span><textarea data-f="notes" placeholder="fragile, stackable, palletised, documents to collect…">${esc(f.notes)}</textarea></label></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="bk-btn wine" data-act="submit" ${f.saving ? 'disabled' : ''}>${f.saving ? 'Sending…' : 'Submit booking'}</button><button class="bk-btn ghost" data-act="draft" ${f.saving ? 'disabled' : ''}>Save as draft</button><button class="bk-btn ghost" data-act="list">Cancel</button><span style="font-size:11px;color:${C.dim}">Submitting tells VelOzity and the forwarder. You will see a price here before anything is confirmed.</span></div>`;
   }
@@ -224,6 +266,7 @@
         ${b.status === 'confirmed' ? `<div class="bk-note ok">In the plan for ${esc(wk(b.week_start))} (${dmy(b.week_start)}). Pickups show on Receiving Ops as the forwarder records them; the lines are on the Products page; containers appear on Transit Movements once booked.</div>` : ''}
         <div class="bk-fact">${facts.map(([k, v]) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`).join('')}</div>
         <div style="margin-top:12px">${price}</div></div>
+      <div class="bk-card"><div class="t">The journey <small>pins drag to correct a weak address; dates are estimates until a container is booked</small></div><div id="bk-canvas"></div><div id="bk-strip"></div><div id="bk-boxes"></div></div>
       ${internal ? `<div style="margin-bottom:12px">${internal}</div>` : ''}
       <div class="bk-g g2"><div class="bk-card"><div class="t">Pickups</div>${b.pickups.map((p, i) => `<div class="bk-pick"><span class="n">${i + 1}</span><div style="padding-left:28px" class="bk-addr"><b>${esc(p.address && p.address.name)}</b>${esc(addrLine({ ...(p.address || {}), name: '' }).replace(/^, /, ''))}<div style="color:${C.mute};margin-top:3px">ready <b style="color:${C.ink}">${dmy(p.ready_date)}</b>${p.ready_note ? ' · ' + esc(p.ready_note) : ''}${p.address && p.address.contact_name ? ' · ' + esc([p.address.contact_name, p.address.contact_phone].filter(Boolean).join(' ')) : ''}</div>
           ${(() => { const r = b.lines.filter(l => (l.pickup_id || (b.pickups[0] || {}).id) === p.id).map(l => recBy[l.po_number || b.ref]).filter(Boolean); return r.length ? `<div style="margin-top:4px;font-size:11px;color:#3E6B12">collected: ${r.map(x => nf(x.cartons_received) + ' ctn ' + (x.received_at_local || x.received_at_utc || '').slice(0, 16)).join(' · ')}</div>` : b.status === 'confirmed' ? `<div style="margin-top:4px;font-size:11px;color:${C.dim}">not collected yet</div>` : ''; })()}</div></div>`).join('')}</div>
@@ -286,6 +329,7 @@
       on('[data-act="ladd"]', () => { readForm(); f.lines.push(blankLine(f.pickups[0].id)); render(); }); on('[data-lrm]', (e) => { readForm(); f.lines.splice(Number(e.currentTarget.getAttribute('data-lrm')), 1); if (!f.lines.length) f.lines.push(blankLine(f.pickups[0].id)); render(); });
       on('[data-act="lpaste"]', () => { readForm(); const txt = prompt('Paste rows (tab or comma separated): PO, SKU, description, units, cartons, kg, cbm'); if (!txt) return; const rows = txt.split(/\r?\n/).map(r => r.split(/\t|,/).map(x => x.trim())).filter(r => r.some(Boolean)); if (f.lines.length === 1 && !f.lines[0].po_number && !f.lines[0].sku_code && !f.lines[0].description) f.lines = []; for (const r of rows) f.lines.push({ ...blankLine(f.pickups[0].id), po_number: r[0] || '', sku_code: r[1] || '', description: r[2] || '', units: r[3] || '', cartons: r[4] || '', weight_kg: r[5] || '', cbm: r[6] || '' }); render(); });
       on('[data-act="submit"]', () => save(true)); on('[data-act="draft"]', () => save(false));
+      s.querySelectorAll('[data-f],[data-pf],[data-lf],[data-eq]').forEach(n => { n.addEventListener('input', () => paintPreview(false)); n.addEventListener('change', () => paintPreview(false)); });
     }
     if (st.open) {
       const b = st.open;

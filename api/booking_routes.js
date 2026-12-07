@@ -27,7 +27,7 @@
 const crypto = require('crypto');
 
 module.exports = function mountBookings(deps) {
-  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log } = deps;
+  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log, rulesFor } = deps;
   const router = express.Router();
   const esc = escHtml || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
@@ -92,6 +92,8 @@ module.exports = function mountBookings(deps) {
     CREATE INDEX IF NOT EXISTS ix_booking_event ON booking_event(client_id, booking_id, at);
   `);
 
+  try { db.exec(`ALTER TABLE client_address ADD COLUMN precision TEXT`); } catch (_) {}   // rooftop | street | city | area | given (dragged on the canvas)
+
   // ── ports: the ones these lanes actually use. UN/LOCODE for sea, IATA for air. ──
   const PORTS = {
     Sea: [['CNYTN', 'Yantian, Shenzhen'], ['CNSZX', 'Shekou, Shenzhen'], ['CNSHA', 'Shanghai'], ['CNNGB', 'Ningbo'], ['CNXMN', 'Xiamen'], ['CNTAO', 'Qingdao'], ['HKHKG', 'Hong Kong'], ['VNSGN', 'Ho Chi Minh City'], ['VNHPH', 'Haiphong'], ['INNSA', 'Nhava Sheva'], ['BDCGP', 'Chittagong'],
@@ -99,6 +101,29 @@ module.exports = function mountBookings(deps) {
     Air: [['SZX', 'Shenzhen Bao\'an'], ['CAN', 'Guangzhou Baiyun'], ['HKG', 'Hong Kong'], ['PVG', 'Shanghai Pudong'], ['PEK', 'Beijing Capital'], ['SGN', 'Ho Chi Minh City'], ['HAN', 'Hanoi'], ['DEL', 'Delhi'], ['DAC', 'Dhaka'],
       ['SYD', 'Sydney'], ['MEL', 'Melbourne'], ['BNE', 'Brisbane'], ['PER', 'Perth'], ['ADL', 'Adelaide'], ['AKL', 'Auckland'], ['LAX', 'Los Angeles'], ['DFW', 'Dallas Fort Worth']],
   };
+  // Where the ports are, for the canvas. Lon/lat.
+  const PORT_LL = { CNYTN: [114.27, 22.57], CNSZX: [113.88, 22.48], CNSHA: [121.8, 31.2], CNNGB: [121.84, 29.93], CNXMN: [118.07, 24.48], CNTAO: [120.3, 36.07], HKHKG: [114.17, 22.3], VNSGN: [106.7, 10.77], VNHPH: [106.7, 20.85], INNSA: [72.95, 18.95], BDCGP: [91.8, 22.3],
+    AUSYD: [151.21, -33.97], AUMEL: [144.92, -37.84], AUBNE: [153.17, -27.38], AUFRE: [115.75, -32.05], AUADL: [138.5, -34.8], NZAKL: [174.78, -36.84], USLAX: [-118.27, 33.74], USLGB: [-118.21, 33.75],
+    SZX: [113.81, 22.64], CAN: [113.3, 23.39], HKG: [113.92, 22.31], PVG: [121.8, 31.14], PEK: [116.6, 40.08], SGN: [106.65, 10.82], HAN: [105.8, 21.22], DEL: [77.1, 28.56], DAC: [90.4, 23.84],
+    SYD: [151.18, -33.94], MEL: [144.84, -37.67], BNE: [153.12, -27.38], PER: [115.97, -31.94], ADL: [138.53, -34.95], AKL: [174.79, -37.0], LAX: [-118.41, 33.94], DFW: [-97.04, 32.9] };
+  // City centroids, so an address with no key and no geocode still lands on the map at city level.
+  const CITY_LL = { dongguan: [113.75, 23.02], shenzhen: [114.06, 22.54], guangzhou: [113.26, 23.13], foshan: [113.12, 23.02], huizhou: [114.42, 23.11], zhongshan: [113.39, 22.52], zhuhai: [113.58, 22.27], 'hong kong': [114.17, 22.3], xiamen: [118.09, 24.48], quanzhou: [118.59, 24.87], fuzhou: [119.3, 26.07], ningbo: [121.55, 29.87], shanghai: [121.47, 31.23], hangzhou: [120.15, 30.27], suzhou: [120.58, 31.3], qingdao: [120.38, 36.07], yiwu: [120.08, 29.31], wenzhou: [120.7, 28.0], nanjing: [118.8, 32.06], tianjin: [117.2, 39.13], beijing: [116.4, 39.9], 'ho chi minh': [106.7, 10.78], hanoi: [105.85, 21.03], haiphong: [106.68, 20.86], dhaka: [90.41, 23.81], chittagong: [91.8, 22.35], delhi: [77.21, 28.61], mumbai: [72.88, 19.08], tiruppur: [77.34, 11.11], bangalore: [77.59, 12.97],
+    sydney: [151.21, -33.87], 'eastern creek': [150.86, -33.8], erskine: [150.8, -33.81], parramatta: [151.0, -33.82], 'port botany': [151.22, -33.97], melbourne: [144.96, -37.81], truganina: [144.75, -37.82], laverton: [144.77, -37.86], dandenong: [145.21, -37.99], brisbane: [153.03, -27.47], perth: [115.86, -31.95], adelaide: [138.6, -34.93], auckland: [174.76, -36.85], 'los angeles': [-118.24, 34.05], dallas: [-96.8, 32.78], houston: [-95.37, 29.76] };
+  function cityGuess(a) { const hay = [a.city, a.state, a.line1, a.line2, a.name].map(str).join(' ').toLowerCase(); for (const [k, ll] of Object.entries(CITY_LL)) if (hay.includes(k)) return { lat: ll[1], lng: ll[0], precision: 'city' }; return null; }
+  // Google Geocoding, server-side only (GOOGLE_MAPS_SERVER_KEY). Nothing in the browser ever sees the key.
+  async function geocode(a) {
+    const key = process.env.GOOGLE_MAPS_SERVER_KEY; const text = [a.name, a.company, a.line1, a.line2, a.city, a.state, a.postcode, a.country].map(str).filter(Boolean).join(', ');
+    if (!key || !text) return null;
+    try {
+      const cc = { china: 'cn', australia: 'au', vietnam: 'vn', bangladesh: 'bd', india: 'in', 'hong kong': 'hk', 'new zealand': 'nz', 'united states': 'us', usa: 'us' }[str(a.country).toLowerCase()];
+      const u = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(text)}${cc ? '&region=' + cc : ''}&key=${encodeURIComponent(key)}`;
+      const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 6000);
+      const r = await fetch(u, { signal: ac.signal }); clearTimeout(tm); const j = await r.json();
+      const hit = j && j.results && j.results[0]; if (!hit || !hit.geometry) return null;
+      const lt = hit.geometry.location_type; return { lat: hit.geometry.location.lat, lng: hit.geometry.location.lng, precision: lt === 'ROOFTOP' ? 'rooftop' : lt === 'RANGE_INTERPOLATED' ? 'street' : /locality|postal/.test((hit.types || []).join(',')) ? 'city' : 'area', formatted: hit.formatted_address || null };
+    } catch (e) { (log || console).warn('[bookings] geocode failed:', e.message); return null; }
+  }
+  async function locate(a) { if (num(a.lat) != null && num(a.lng) != null) return { lat: num(a.lat), lng: num(a.lng), precision: str(a.precision) || 'given' }; return (await geocode(a)) || cityGuess(a); }
   const portName = (mode, code) => { const p = (PORTS[mode] || []).find(x => x[0] === code); return p ? p[1] : null; };
   const PRODUCT_TYPES = ['dress', 'top', 'knit', 'outerwear', 'bottoms', 'shoes', 'bag', 'accessory', 'swim', 'active', 'other'];
   const TYPE_LABEL = { dress: 'Dresses', top: 'Tops', knit: 'Knitwear', outerwear: 'Outerwear', bottoms: 'Bottoms', shoes: 'Shoes', bag: 'Bags', accessory: 'Accessories', swim: 'Swim', active: 'Active', other: 'Other' };
@@ -257,7 +282,39 @@ module.exports = function mountBookings(deps) {
   }
 
   // ── reference data ──
-  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: ['20GP', '40GP', '40HQ', '45HQ'] }));
+  const EQUIP = { '20GP': { cbm: 33, kg: 21700, teu: 1 }, '40GP': { cbm: 67, kg: 26500, teu: 2 }, '40HQ': { cbm: 76, kg: 26500, teu: 2 }, '45HQ': { cbm: 86, kg: 26500, teu: 2.25 } };
+  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
+
+  // ── the dated plan behind a booking: what the canvas draws and the client reads as "when" ──
+  // Pickup → gate-in at the port → sail → arrive → cleared → delivered, from the consignment rules
+  // the Week Hub already runs on, the forwarder's transit when it is in, else the lane default.
+  // Estimates, and say so; once a container is booked, Transit Movements' dates take over.
+  const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  function datedPlan(b) {
+    const legs = []; const ready = b.goods_ready_date; if (!ready) return { estimated: true, legs, note: 'No goods-ready date yet.' };
+    let r = null; try { r = rulesFor ? rulesFor(b.client_id, 'VOZ_KY', b.mode) : null; } catch (_) {}
+    const air = b.mode === 'Air'; const transit = b.partner_transit_days != null ? b.partner_transit_days : (r && r.default_transit_days) || (air ? 2 : 20);
+    const gate = addDays(ready, air ? 1 : 2); const depart = addDays(gate, air ? 1 : 3); const arrive = addDays(depart, transit); const cleared = addDays(arrive, (r && r.arrived_to_dest_cleared_days) || (air ? 1 : 2)); const delivered = addDays(cleared, (r && r.dest_cleared_to_fc_days) || (air ? 1 : 3));
+    const origin = b.origin_port ? { code: b.origin_port, name: b.origin_port_name || b.origin_port, ll: PORT_LL[b.origin_port] || null } : { code: null, name: air ? 'Origin airport' : 'Port of loading', ll: null };
+    const dest = b.dest_port ? { code: b.dest_port, name: b.dest_port_name || b.dest_port, ll: PORT_LL[b.dest_port] || null } : { code: null, name: air ? 'Destination airport' : 'Port of discharge', ll: null };
+    return { estimated: true, transit_days: transit, transit_source: b.partner_transit_days != null ? 'forwarder' : 'lane default', origin, dest,
+      stages: [{ key: 'pickup', label: 'Picked up', date: ready, note: b.pickups.length > 1 ? b.pickups.length + ' pickups' : null }, { key: 'gate', label: air ? 'At the airport' : 'At the port', date: gate }, { key: 'depart', label: air ? 'Flies' : 'Sails', date: depart }, { key: 'arrive', label: 'Arrives', date: arrive }, { key: 'cleared', label: 'Cleared', date: cleared }, { key: 'delivered', label: 'Delivered', date: delivered, need_by: b.need_by_date || b.delivery_date || null, late: !!((b.need_by_date || b.delivery_date) && delivered > (b.need_by_date || b.delivery_date)) }] };
+  }
+  function utilisation(b) {
+    const cbm = Number(b.cbm) || 0, kg = Number(b.weight_kg) || 0;
+    if (b.mode === 'Air') { const vol = cbm * 167; return { mode: 'Air', actual_kg: kg, volumetric_kg: Math.round(vol), chargeable_kg: Math.round(Math.max(kg, vol)), basis: vol > kg ? 'volume' : 'weight' }; }
+    if (b.load_type === 'LCL') return { mode: 'LCL', cbm, kg, chargeable_cbm: Math.max(cbm, kg / 1000), basis: kg / 1000 > cbm ? 'weight' : 'volume' };
+    const boxes = []; for (const e of (b.equipment || [])) for (let i = 0; i < (e.qty || 1); i++) boxes.push({ size_ft: e.size_ft, cap: EQUIP[e.size_ft] || EQUIP['40HQ'] });
+    const capCbm = boxes.reduce((a, x) => a + x.cap.cbm, 0), capKg = boxes.reduce((a, x) => a + x.cap.kg, 0);
+    // fill boxes in order, biggest first, so the drawing shows which box is the loose one
+    let left = cbm, leftKg = kg; const filled = boxes.sort((a, b2) => b2.cap.cbm - a.cap.cbm).map(x => { const take = Math.min(left, x.cap.cbm), takeKg = Math.min(leftKg, x.cap.kg); left -= take; leftKg -= takeKg; return { ...x, cbm: Math.round(take * 10) / 10, kg: Math.round(takeKg), fill_pct: Math.round(take / x.cap.cbm * 100), kg_pct: Math.round(takeKg / x.cap.kg * 100) }; });
+    return { mode: 'FCL', boxes: filled, cbm, kg, capacity_cbm: capCbm, capacity_kg: capKg, fill_pct: capCbm ? Math.round(cbm / capCbm * 100) : null, over_cbm: Math.max(0, Math.round((cbm - capCbm) * 10) / 10), over_kg: Math.max(0, Math.round(kg - capKg)), suggestion: cbm > capCbm ? `Over by ${Math.round((cbm - capCbm) * 10) / 10} cbm — add a ${cbm - capCbm > 33 ? '40HQ' : '20GP'}` : (boxes.length > 1 && cbm <= capCbm - (boxes[boxes.length - 1].cap.cbm) ? `Fits without the ${boxes[boxes.length - 1].size_ft}` : null) };
+  }
+  router.get('/:id/plan', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); res.json({ plan: datedPlan(b), utilisation: utilisation(b), addresses: freshAddresses(b) }); });
+  // The canvas draws the pin where the address book says it is NOW (a pin dragged after the booking was made moves the booking too).
+  function freshAddresses(b) { const ids = [...new Set([b.delivery_address_id, ...b.pickups.map(p => p.address_id)].filter(Boolean))]; const out = {}; if (ids.length) for (const a of db.prepare(`SELECT id, lat, lng, precision FROM client_address WHERE client_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(b.client_id, ...ids)) out[a.id] = a; return out; }
+  // What a form that is still being typed would look like — same plan and utilisation, nothing saved.
+  router.post('/preview', authenticateRequest, requireBookings, (req, res) => { try { const client = curClient(); const { out } = readBody(req.body || {}, client); const b = { ...out, client_id: client, pickups: out.pickups, partner_transit_days: null }; res.json({ plan: datedPlan(b), utilisation: utilisation(b), totals: { units: out.units, cartons: out.cartons, weight_kg: out.weight_kg, cbm: out.cbm }, week_start: out.week_start }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
 
   // ── address book ──
   router.get('/addresses', authenticateRequest, requireBookings, (req, res) => {
@@ -265,18 +322,27 @@ module.exports = function mountBookings(deps) {
     res.json({ addresses: rows });
   });
   function readAddress(b) { const a = addrSnapshot(b); if (!a.name) return { error: 'name is required' }; const kind = ['pickup', 'delivery', 'both'].includes(str(b.kind)) ? str(b.kind) : 'pickup'; return { a, kind }; }
-  router.post('/addresses', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_save'), (req, res) => {
+  router.post('/addresses', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_save'), async (req, res) => {
     const r = readAddress(req.body || {}); if (r.error) return res.status(400).json({ error: 'invalid', message: r.error });
-    const aid = id('adr'); db.prepare(`INSERT INTO client_address (id, client_id, kind, name, company, line1, line2, city, state, postcode, country, contact_name, contact_phone, contact_email, hours_note, lat, lng, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(aid, curClient(), r.kind, r.a.name, r.a.company, r.a.line1, r.a.line2, r.a.city, r.a.state, r.a.postcode, r.a.country, r.a.contact_name, r.a.contact_phone, r.a.contact_email, r.a.hours_note, r.a.lat, r.a.lng, who(req).user);
+    const loc = await locate({ ...r.a, precision: req.body && req.body.precision });
+    const aid = id('adr'); db.prepare(`INSERT INTO client_address (id, client_id, kind, name, company, line1, line2, city, state, postcode, country, contact_name, contact_phone, contact_email, hours_note, lat, lng, precision, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(aid, curClient(), r.kind, r.a.name, r.a.company, r.a.line1, r.a.line2, r.a.city, r.a.state, r.a.postcode, r.a.country, r.a.contact_name, r.a.contact_phone, r.a.contact_email, r.a.hours_note, loc ? loc.lat : null, loc ? loc.lng : null, loc ? loc.precision : null, who(req).user);
     res.status(201).json({ address: db.prepare('SELECT * FROM client_address WHERE id = ?').get(aid) });
   });
-  router.put('/addresses/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_save'), (req, res) => {
+  router.put('/addresses/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_save'), async (req, res) => {
     const ex = db.prepare('SELECT * FROM client_address WHERE client_id = ? AND id = ?').get(curClient(), req.params.id); if (!ex) return res.status(404).json({ error: 'not_found' });
-    const r = readAddress({ ...ex, ...(req.body || {}) }); if (r.error) return res.status(400).json({ error: 'invalid', message: r.error });
-    db.prepare(`UPDATE client_address SET kind=?, name=?, company=?, line1=?, line2=?, city=?, state=?, postcode=?, country=?, contact_name=?, contact_phone=?, contact_email=?, hours_note=?, lat=?, lng=?, updated_at=? WHERE client_id = ? AND id = ?`)
-      .run(r.kind, r.a.name, r.a.company, r.a.line1, r.a.line2, r.a.city, r.a.state, r.a.postcode, r.a.country, r.a.contact_name, r.a.contact_phone, r.a.contact_email, r.a.hours_note, r.a.lat, r.a.lng, now(), curClient(), req.params.id);
+    const b = req.body || {}; const r = readAddress({ ...ex, ...b }); if (r.error) return res.status(400).json({ error: 'invalid', message: r.error });
+    // A pin dragged on the canvas is the person's word and is kept ('given'); an edited address line re-geocodes.
+    const dragged = num(b.lat) != null && num(b.lng) != null; const textChanged = ['name', 'company', 'line1', 'line2', 'city', 'state', 'postcode', 'country'].some(k => k in b && str(b[k]) !== str(ex[k]));
+    const loc = dragged ? { lat: num(b.lat), lng: num(b.lng), precision: 'given' } : (textChanged || ex.lat == null) ? await locate({ ...r.a, lat: null, lng: null }) : { lat: ex.lat, lng: ex.lng, precision: ex.precision };
+    db.prepare(`UPDATE client_address SET kind=?, name=?, company=?, line1=?, line2=?, city=?, state=?, postcode=?, country=?, contact_name=?, contact_phone=?, contact_email=?, hours_note=?, lat=?, lng=?, precision=?, updated_at=? WHERE client_id = ? AND id = ?`)
+      .run(r.kind, r.a.name, r.a.company, r.a.line1, r.a.line2, r.a.city, r.a.state, r.a.postcode, r.a.country, r.a.contact_name, r.a.contact_phone, r.a.contact_email, r.a.hours_note, loc ? loc.lat : null, loc ? loc.lng : null, loc ? loc.precision : null, now(), curClient(), req.params.id);
     res.json({ address: db.prepare('SELECT * FROM client_address WHERE id = ?').get(req.params.id) });
+  });
+  // Look an address up before saving it (the form's "find on map"). Server key only; candidates, never the key.
+  router.get('/geocode', authenticateRequest, requireBookings, async (req, res) => {
+    const a = { line1: str(req.query.q), country: str(req.query.country) }; if (!a.line1) return res.status(400).json({ error: 'q required' });
+    const g = await geocode(a); const c = g || cityGuess({ line1: a.line1 }); res.json({ result: c, source: g ? 'google' : c ? 'city' : null, configured: !!process.env.GOOGLE_MAPS_SERVER_KEY });
   });
   router.delete('/addresses/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_delete'), (req, res) => {
     const r = db.prepare('UPDATE client_address SET active = 0, updated_at = ? WHERE client_id = ? AND id = ?').run(now(), curClient(), req.params.id);   // soft: bookings keep their snapshot anyway
@@ -401,7 +467,7 @@ module.exports = function mountBookings(deps) {
     res.json({ rows });
   });
 
-  router._internals = { readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PRODUCT_TYPES, TYPE_LABEL, addrLine };
+  router._internals = { readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
   (log || console).log('[bookings] v1 mounted');
   return router;
 };
