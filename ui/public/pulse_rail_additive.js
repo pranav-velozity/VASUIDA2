@@ -1,4 +1,6 @@
-/* ── VelOzity Pinpoint — Pulse rail v10 ──
+/* ── VelOzity Pinpoint — Pulse rail v11 ──
+   v11: Conversational is a chat canvas: a centred welcome (orb, briefing, composer, verb chips) until
+        the first message, then a chat column that fills the page with the composer docked below.
    v10: Layout toggle right of the logo — Dashboard (rail folded), Half (rail takes half the screen),
         Conversational (rail is the whole page). Saved per person on the server (PUT /me/prefs,
         keyed on the Clerk user id); clients start on Dashboard, VelOzity staff on Half, until they
@@ -122,15 +124,30 @@
     body.pr-full.pr-on main.vo-wrap{visibility:hidden;padding-right:0!important}
     body.pr-full #pr-rail{border-left:0}
     body.pr-full #pr-rail .pr-handle{display:none}
-    /* Conversational: one reading column; the chrome compacts like Focus; the composer sits under the last message and only pins to the bottom once the conversation fills the page */
+    /* Conversational: Pulse is the page. Empty → a centred welcome (orb, briefing, composer, verb chips);
+       with messages → a chat column that fills the page, composer docked at the bottom. */
     body.pr-full #pr-rail{justify-content:flex-start}
-    body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:960px;width:100%!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box;align-self:center}
-    body.pr-full #pr-rail .pr-scroll{flex:0 1 auto;padding-top:0}
-    body.pr-full .pr-surface{border-radius:0 0 18px 18px;margin:0 0 0;padding:12px 20px}
+    body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:min(1200px,70vw);width:100%!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box;align-self:center}
+    body.pr-full #pr-rail .pr-scroll{flex:1 1 auto;padding-top:0;gap:14px}
+    body.pr-full .pr-surface{border-radius:0 0 18px 18px;margin:0;padding:12px 20px}
     body.pr-full .pr-snap{display:none!important}
-    body.pr-full #pulse-panel .pulse-chat{min-height:120px}
-    body.pr-full #pulse-bar{padding:4px 12px 16px!important}
+    body.pr-full #pulse-panel .pulse-chat{min-height:120px;gap:14px!important}
+    body.pr-full #pulse-panel .pulse-msg{font-size:13.5px!important;line-height:1.6!important;max-width:78%!important;padding:12px 16px!important}
+    body.pr-full #pulse-bar{padding:10px 12px 18px!important}
+    body.pr-full #pulse-bar #pulse-input-display{height:48px;font-size:13.5px!important;border-radius:14px!important;padding:0 18px!important}
+    body.pr-full #pulse-bar #pulse-open-btn{width:48px!important;height:48px!important;border-radius:14px!important}
     body.pr-full .pr-close{display:inline-flex}
+    body.pr-full #pr-rail.pr-empty{justify-content:center}
+    body.pr-full #pr-rail.pr-empty .pr-scroll{flex:0 0 auto;max-width:min(880px,70vw);gap:18px}
+    body.pr-full #pr-rail.pr-empty #pulse-bar{max-width:min(880px,70vw);order:1}
+    body.pr-full #pr-rail.pr-empty .pr-surface{flex-direction:column;align-items:center;text-align:center;border-radius:24px;padding:34px 28px 28px;gap:10px;background:radial-gradient(90% 120% at 50% 0%,#5B0020 0%,#2A0612 55%,#17060B 100%)}
+    body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb{width:58px;height:58px;order:0} body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb .c{inset:14px}
+    body.pr-full #pr-rail.pr-empty .pr-eyebrow{max-width:none;order:1} body.pr-full #pr-rail.pr-empty .pr-head{font-size:32px;white-space:normal;order:2;line-height:1.1;margin:2px 0 0}
+    body.pr-full #pr-rail.pr-empty .pr-sub{display:block;font-size:14px;max-width:560px;margin:4px auto 0;order:3}
+    body.pr-full #pr-rail.pr-empty .pr-spk{order:4} body.pr-full #pr-rail.pr-empty .pr-close{order:5;position:absolute;top:14px;right:14px}
+    body.pr-full #pr-rail.pr-empty .pr-verbs{justify-content:center} body.pr-full #pr-rail.pr-empty .pr-minis{justify-content:center}
+    body.pr-full #pr-rail.pr-empty #pulse-panel .pulse-chat{min-height:0;padding:0!important}
+    body.pr-full #pr-rail.pr-empty .pr-spend{text-align:center}
     .pr-layout{display:none;align-items:center;gap:2px;margin-left:14px;padding:3px;background:#F5F5F7;border:.5px solid rgba(0,0,0,.06);border-radius:9px;flex:none}
     body.pr-on .pr-layout{display:inline-flex}
     .pr-layout button{width:30px;height:24px;border:0;border-radius:6px;background:transparent;color:${MID};cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;font-family:inherit}
@@ -452,7 +469,7 @@
     let chosen = null; try { chosen = localStorage.getItem('pulse_rail_collapsed'); } catch (_) {}
     if (overlay && chosen == null && !R.state.collapsed) { R.state.collapsed = true; R.el && R.el.classList.add('collapsed'); }
     const focus = !R.state.collapsed && R.state.size === 'focus'; document.body.classList.toggle('pr-focus', focus);
-    document.body.classList.toggle('pr-full', !R.state.collapsed && R.state.size === 'full');
+    document.body.classList.toggle('pr-full', !R.state.collapsed && R.state.size === 'full'); emptyState();
     const w = R.state.collapsed ? WC : sizeW(R.state.size);
     document.documentElement.style.setProperty('--pr-w', w + 'px');
     paintLayoutToggle();
@@ -552,7 +569,9 @@
       el.classList.add('show');
     } catch (_) {}
   }
-  function scheduleSpend() { clearTimeout(spendTimer); spendTimer = setTimeout(spend, 4000); }
+  function scheduleSpend() { clearTimeout(spendTimer); spendTimer = setTimeout(spend, 4000); emptyState(); }
+  // Conversational opens as a welcome when nothing has been said yet, and becomes a chat once it has.
+  function emptyState() { if (!R.el) return; const chat = document.getElementById('pulse-chat'); const empty = !chat || !chat.querySelector('.pulse-msg'); R.el.classList.toggle('pr-empty', empty); }
   function compactHeader() {
     if (!R.state.ui || R.state.ui.header === false) return;
     document.body.classList.add('pr-hdr');
