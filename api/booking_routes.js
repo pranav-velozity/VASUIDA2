@@ -543,6 +543,7 @@ module.exports = function mountBookings(deps) {
   const act = (m) => m && m.actual_at && m.state !== 'assumed' ? String(m.actual_at).slice(0, 10) : null;
   const today = () => new Date().toISOString().slice(0, 10);
   function pickedUp(client, b) {
+    const marked = (b.pickups || []).map(p => p.picked_up_at && String(p.picked_up_at).slice(0, 10)).filter(Boolean).sort()[0] || null; if (marked) return marked;
     if (!b.week_start) return null;
     try { const pos = [...new Set(b.lines.map(l => l.po_number || b.ref))]; if (!pos.length) return null; const r = db.prepare(`SELECT MIN(COALESCE(received_at_local, received_at_utc)) d FROM receiving WHERE client_id = ? AND week_start = ? AND po_number IN (${pos.map(() => '?').join(',')})`).get(client, b.week_start, ...pos); return r && r.d ? String(r.d).slice(0, 10) : null; } catch (_) { return null; }
   }
@@ -631,6 +632,35 @@ module.exports = function mountBookings(deps) {
     catch (e) { (log || console).error('[bookings] dashboard', e); res.status(500).json({ error: String(e.message || e) }); }
   });
 
+  // ── pickups: every collection across live bookings, with where it stands ──
+  // state: collected on the goods-ready day → on_time; collected after it → late; not collected and the
+  // day has passed → at_risk; still to come → booked. VelOzity marks a collection; the client sees it.
+  function pickupRows(client) {
+    const t = today(); const rows = db.prepare(`SELECT id FROM booking WHERE client_id = ? AND status IN ('released','confirmed') ORDER BY COALESCE(goods_ready_date, created_at)`).all(client).map(r => load(client, r.id));
+    const out = [];
+    for (const b of rows) { const docs = b.documents && b.documents.by_pickup ? Object.fromEntries(b.documents.by_pickup.map(x => [x.pickup_id, x])) : {}; const scan = b.status === 'confirmed' ? pickedUp(client, { ...b, pickups: [] }) : null;
+      for (const p of b.pickups) { const lines = b.lines.filter(l => (l.pickup_id || b.pickups[0].id) === p.id); const collected = p.picked_up_at ? String(p.picked_up_at).slice(0, 10) : (b.pickups.length === 1 ? scan : null);
+        const state = b.status !== 'confirmed' ? 'not_accepted' : collected ? (p.ready_date && collected > p.ready_date ? 'late' : 'on_time') : (p.ready_date && p.ready_date < t ? 'at_risk' : 'booked');
+        out.push({ id: p.id, booking_id: b.id, ref: b.ref, booking_status: b.status, mode: b.mode, seq: p.seq, supplier: p.address && (p.address.name || p.address.company) || 'Pickup', city: p.address && p.address.city, country: p.address && p.address.country, contact: p.address && [p.address.contact_name, p.address.contact_phone].filter(Boolean).join(' · ') || null, contact_email: p.address && p.address.contact_email || null,
+          ready_date: p.ready_date, ready_note: p.ready_note, collected_at: collected, collected_note: p.picked_up_note || null, collected_source: p.picked_up_at ? 'marked' : collected ? 'receiving' : null, days_vs_ready: collected && p.ready_date ? dayDiff(p.ready_date, collected) : null,
+          units: lines.reduce((a, l) => a + (l.units || 0), 0), cartons: lines.reduce((a, l) => a + (l.cartons || 0), 0), cbm: Math.round(lines.reduce((a, l) => a + (l.cbm || 0), 0) * 100) / 100, lines: lines.map(l => ({ po_number: l.po_number, sku_code: l.sku_code, description: l.description, units: l.units, cartons: l.cartons })),
+          documents: docs[p.id] ? { required: docs[p.id].required, done: docs[p.id].done, complete: docs[p.id].required > 0 && docs[p.id].done >= docs[p.id].required } : null, state, need_by_date: b.need_by_date, week_start: b.week_start }); } }
+    return out.sort((a, b2) => String(a.ready_date || '9').localeCompare(String(b2.ready_date || '9')) || a.ref.localeCompare(b2.ref));
+  }
+  router.get('/pickups', authenticateRequest, requireBookings, auditLog('view_pickups'), (req, res) => {
+    try { const client = curClient(); const t = today(); const rows = pickupRows(client); const wk = (d) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); }; const thisWeek = wk(t);
+      const conf = rows.filter(r => r.booking_status === 'confirmed'); const done = conf.filter(r => r.collected_at); const last30 = done.filter(r => dayDiff(r.collected_at, t) <= 30);
+      res.json({ today: t, pickups: rows, tiles: { due_this_week: conf.filter(r => !r.collected_at && r.ready_date && wk(r.ready_date) === thisWeek).length, overdue: conf.filter(r => r.state === 'at_risk').length, collected_30d: last30.length, on_the_day_pct: last30.length ? Math.round(last30.filter(r => r.days_vs_ready != null && r.days_vs_ready <= 0).length / last30.length * 100) : null, avg_slip_days: last30.length ? Math.round(last30.reduce((a, r) => a + Math.max(0, r.days_vs_ready || 0), 0) / last30.length * 10) / 10 : null, awaiting_acceptance: rows.filter(r => r.booking_status !== 'confirmed').length },
+        suppliers: [...new Set(rows.map(r => r.supplier))].sort(), internal: !!req.bookingsInternal }); }
+    catch (e) { (log || console).error('[bookings] pickups', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
+  router.post('/:id/pickups/:pid/collected', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_pickup_collected'), (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const p = b.pickups.find(x => x.id === req.params.pid); if (!p) return res.status(404).json({ error: 'pickup_not_found' }); if (b.status !== 'confirmed') return res.status(409).json({ error: 'wrong_state', message: 'Only a confirmed booking can be collected.' });
+    const x = req.body || {}; const clear = x.collected === false || x.clear === true; const d = clear ? null : (isYmd(str(x.date)) ? str(x.date) : today()); if (!clear && d > today()) return res.status(400).json({ error: 'future', message: 'A collection cannot be in the future.' });
+    db.prepare('UPDATE booking_pickup SET picked_up_at = ?, picked_up_note = ? WHERE id = ? AND client_id = ?').run(d, clear ? null : (str(x.note).slice(0, 300) || null), p.id, client);
+    event(client, b.id, who(req), b.status, b.status, clear ? `collection at ${p.address && p.address.name} cleared` : `collected at ${p.address && p.address.name} on ${d}${p.ready_date && d > p.ready_date ? ` (${dayDiff(p.ready_date, d)} d after goods-ready)` : ''}${str(x.note) ? ' · ' + str(x.note).slice(0, 120) : ''}`);
+    res.json({ ok: true, pickup: pickupRows(client).find(r => r.id === p.id) || { id: p.id, collected_at: d }, booking: forClient(load(client, b.id), true) });
+  });
   router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) }); });
 
   router.post('/', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_create'), async (req, res) => {
