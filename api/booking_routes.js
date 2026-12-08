@@ -496,6 +496,8 @@ module.exports = function mountBookings(deps) {
     res.send(pageShell(b.ref, `<div class="card"><h1>Thank you</h1><p class="muted">Your cost for ${esc(b.ref)} is with VelOzity.</p></div>`));
   });
 
+  // the Command & Control layer over the dashboard data (booking_command.js)
+  const COMMAND = require('./booking_command')({ db, log, getAnthropic, TYPE_LABEL, utilisation: (b) => utilisation(b), dayDiff: (a, b) => dayDiff(a, b), today: () => today() });
   // the daily digest per client (booking_digest.js): /digest/run (cron or staff), /digest/preview, /digest/status
   const DIGEST = require('./booking_digest')({ express, db, authenticateRequest, requireInternalOrg: (req, res, next) => orgType(req) === 'internal' ? next() : res.status(403).json({ error: 'internal_only' }), auditLog, writeOpLimiter, log, mail, mailCfg, rules: RULE, dashboardData, appBase, esc, getAnthropic, clients: () => { const q = (sql) => { try { return db.prepare(sql).all().map(x => x.client_id); } catch (_) { return []; } }; return [...new Set([...q('SELECT DISTINCT client_id FROM booking'), ...q('SELECT DISTINCT client_id FROM client_rule')])].filter(Boolean); } });
   router.use('/digest', DIGEST);
@@ -552,8 +554,10 @@ module.exports = function mountBookings(deps) {
     const vs = needBy && (deliveredAt || expected) ? dayDiff(needBy, deliveredAt || expected) : null;   // + = late
     return { stages, current: cur, expected_delivery: deliveredAt || expected, need_by: needBy, days_vs_need_by: vs, outlook: deliveredAt ? (vs != null && vs > 0 ? `delivered ${vs}d late` : 'delivered') : vs == null ? 'no need-by date' : vs > 0 ? `${vs}d behind` : vs < 0 ? `${-vs}d early` : 'on the day' };
   }
+  // current coordinates for an address on a booking (the address book may have been corrected since)
+  function coordsOf(client, a) { if (!a) return { lat: null, lng: null }; let r = null; try { if (a.id) r = db.prepare('SELECT lat, lng FROM client_address WHERE client_id = ? AND id = ?').get(client, a.id); } catch (_) {} const la = r && Number.isFinite(r.lat) ? r.lat : Number.isFinite(a.lat) ? a.lat : null, ln = r && Number.isFinite(r.lng) ? r.lng : Number.isFinite(a.lng) ? a.lng : null; return { lat: la, lng: ln }; }
   // The dashboard's data, for the page and for the daily digest (booking_digest.js) alike.
-  function dashboardData(client, internal) {
+  async function dashboardData(client, internal) {
     const req = { bookingsInternal: !!internal };
     {
       const t = today();
@@ -565,7 +569,7 @@ module.exports = function mountBookings(deps) {
         const tr = b.status === 'confirmed' ? track(b, plan, cons) : null; const vis = forClient(b, req.bookingsInternal);
         const delivered = tr && tr.stages[5].actual;
         if (!(delivered && dayDiff(delivered, t) > 14)) items.push({ id: b.id, ref: b.ref, status: vis.status, mode: b.mode, load_type: b.load_type, equipment: b.equipment, units: b.units, cartons: b.cartons, cbm: b.cbm, goods_ready_date: b.goods_ready_date, need_by_date: b.need_by_date, week_start: b.week_start,
-          origin: plan.origin, dest: plan.dest, pickups: b.pickups.map(p => ({ name: p.address && p.address.name, city: p.address && p.address.city, ready_date: p.ready_date })), delivery: b.delivery && { name: b.delivery.name, city: b.delivery.city }, price_amount: vis.price_amount, revised_at: b.revised_at, released_at: b.released_at,
+          origin: plan.origin, dest: plan.dest, pickups: b.pickups.map(p => ({ id: p.address && p.address.id, name: p.address && p.address.name, city: p.address && p.address.city, ready_date: p.ready_date, picked_up_at: p.picked_up_at || null, ...coordsOf(client, p.address) })), delivery: b.delivery && { id: b.delivery.id, name: b.delivery.name, city: b.delivery.city, ...coordsOf(client, b.delivery) }, lines: (b.lines || []).map(l => ({ po_number: l.po_number, sku_code: l.sku_code, description: l.description, product_type: l.product_type, units: l.units, cartons: l.cartons })), price_amount: vis.price_amount, revised_at: b.revised_at, released_at: b.released_at,
           plan: { late: plan.late, alternative: plan.alternative, ready_by: plan.ready_by, transit_days: plan.transit_days, transit_source: plan.transit_source }, track: tr, documents: b.status === 'confirmed' ? b.documents : null, containers: cons.map(c => ({ reference: c.reference, carrier: c.carrier, size_ft: c.size_ft, health: c.health, eta_fc: c.eta_fc, holds: c.holds })) });
         // updates: the booking's own client-visible events, newest first, plus container actuals
         for (const e of (vis.events || []).filter(e => e.detail !== 'created').slice(-4)) updates.push({ at: e.at, ref: b.ref, booking_id: b.id, text: e.detail || e.to_status, kind: 'booking' });
@@ -604,12 +608,14 @@ module.exports = function mountBookings(deps) {
         top: Object.values(byProduct).sort((a, b2) => b2.units - a.units).slice(0, 10).map(p => ({ ...p, bookings: [...p.bookings] })), products: Object.keys(byProduct).length, late: lateByProduct, reasons };
       updates.sort((a, b2) => String(b2.at).localeCompare(String(a.at)));
       const confirmed = items.filter(i => i.track); const inTransit = confirmed.filter(i => i.track.stages[2].actual && !i.track.stages[5].actual); const behind = confirmed.filter(i => i.track.days_vs_need_by > 0 && !i.track.stages[5].actual);
-      return ({ today: t, client, items, updates: updates.slice(0, 20), exceptions, products: productLayer,
+      const payload = ({ today: t, client, items, updates: updates.slice(0, 20), exceptions, products: productLayer,
         tiles: { awaiting_price: items.filter(i => i.status === 'requested').length, to_accept: items.filter(i => i.status === 'released').length, in_transit: inTransit.length, behind: behind.length, worst_days: Math.max(0, ...behind.map(i => i.track.days_vs_need_by)), units_in_transit: inTransit.reduce((a, i) => a + (i.units || 0), 0), containers_in_transit: inTransit.reduce((a, i) => a + (i.containers.length || (i.equipment || []).reduce((x, e) => x + (e.qty || 1), 0)), 0), delivered_30d: confirmed.filter(i => i.track.stages[5].actual && dayDiff(i.track.stages[5].actual, t) <= 30).length } });
+      try { await COMMAND.enrich(client, payload, { rows }); } catch (e) { (log || console).warn('[bookings] command layer', e.message); }
+      return payload;
     }
   }
-  router.get('/dashboard', authenticateRequest, requireBookings, auditLog('view_bookings_dashboard'), (req, res) => {
-    try { res.json(dashboardData(curClient(), req.bookingsInternal)); }
+  router.get('/dashboard', authenticateRequest, requireBookings, auditLog('view_bookings_dashboard'), async (req, res) => {
+    try { res.json(await dashboardData(curClient(), req.bookingsInternal)); }
     catch (e) { (log || console).error('[bookings] dashboard', e); res.status(500).json({ error: String(e.message || e) }); }
   });
 

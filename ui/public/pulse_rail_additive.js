@@ -647,6 +647,8 @@
     enable();
     if (prefs && prefs.prefs && LAYOUTS.includes(prefs.prefs.layout)) applyLayout(prefs.prefs.layout, false);
   }
-  Object.assign(R, { setCollapsed, setSize, setPin, refresh: paint, page: pageKey, enable, disable, fire, applyLayout, layoutOf, loadPrefs });
+  // ask(q): open the rail on this page with a question ready to send — the dashboard's "Ask" on a tile
+  function ask(q) { try { if (!R.state.on) enable(); if (R.state.collapsed) setCollapsed(false); if (R.el) R.el.classList.remove('hidden'); if (layoutOf() === 'dashboard') applyLayout('half', false); } catch (_) {} setTimeout(() => prefill(q), 60); }
+  Object.assign(R, { setCollapsed, setSize, setPin, refresh: paint, page: pageKey, enable, disable, fire, applyLayout, layoutOf, loadPrefs, ask, prefill });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
