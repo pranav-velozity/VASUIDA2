@@ -38,7 +38,7 @@
       .bkc .flow{animation:bkc-flow 1.6s linear infinite;} .bkc .ring{animation:bkc-ring 2.2s ease-out infinite;} .bkc .ring.b{animation-delay:1.1s;}
       @media(prefers-reduced-motion:reduce){.bkc *{animation:none!important}}
       /* dated strip */
-      .bkc-strip{display:grid;grid-template-columns:repeat(6,1fr);position:relative;margin:14px 0 4px;} .bkc-strip::before{content:'';position:absolute;left:8%;right:8%;top:9px;height:2px;background:#EBEBED;}
+      .bkc-strip{display:grid;grid-template-columns:repeat(6,1fr);position:relative;margin:14px 0 4px;} .bkc-strip.docs{grid-template-columns:repeat(7,1fr);} .bkc-st.doc .d{border-radius:4px;width:16px;height:16px;border-color:${C.amber};background:#fff;} .bkc-st.doc.done .d{background:${C.lime};border-color:${C.lime};} .bkc-st.doc .d::before{content:'';position:absolute;left:4px;right:4px;top:4px;height:1.5px;background:#8E8E93;box-shadow:0 3px 0 #8E8E93;} .bkc-st.doc .t{color:#8E8E93;} .bkc-strip::before{content:'';position:absolute;left:8%;right:8%;top:9px;height:2px;background:#EBEBED;}
       .bkc-st{text-align:center;position:relative;font-size:10.5px;} .bkc-st .d{width:18px;height:18px;border-radius:50%;margin:0 auto 6px;border:2px solid #D1D1D6;background:#fff;position:relative;} .bkc-st.done .d{background:${C.lime};border-color:${C.lime};} .bkc-st.now .d{border-color:${C.wine};background:#fff;} .bkc-st.now .d::after{content:'';position:absolute;inset:-5px;border-radius:50%;border:2px solid ${C.wine};animation:bkc-ring2 1.8s ease-out infinite;} @keyframes bkc-ring2{0%{transform:scale(.6);opacity:.9}100%{transform:scale(1.5);opacity:0}}
       .bkc-st.late .d{border-color:${C.red};background:${C.red};} .bkc-st .l{font-weight:600;color:${C.ink};} .bkc-st .t{color:${C.mute};} .bkc-st.late .t{color:${C.red};font-weight:600;} .bkc-st .n{color:${C.dim};font-size:10px;}
       .bkc-est{font-size:10.5px;color:${C.dim};margin-top:6px;}
@@ -170,7 +170,11 @@
   function strip(plan, today, opts) {
     styles(); if (!plan || !plan.stages || !plan.stages.length) return `<div class="bkc-est">${esc((plan && plan.note) || 'No dates yet — add a goods-ready date.')}</div>`;
     today = today || new Date().toISOString().slice(0, 10); const st = plan.stages; let nowIdx = st.findIndex(s => s.date > today); if (nowIdx === -1) nowIdx = st.length;
-    return `<div class="bkc-strip">${st.map((s, i) => `<div class="bkc-st ${i < nowIdx - 1 ? 'done' : i === nowIdx - 1 || (i === 0 && nowIdx === 0) ? 'now' : ''}${s.late ? ' late' : ''}"><div class="d"></div><div class="l">${esc(s.label)}</div><div class="t">${dmy(s.date)}</div>${s.need_by ? `<div class="n">${s.late ? 'needed by ' + dmy(s.need_by) : 'in time for ' + dmy(s.need_by)}</div>` : s.note ? `<div class="n">${esc(s.note)}</div>` : ''}</div>`).join('')}</div>
+    const docs = opts && opts.documents && opts.documents.required ? opts.documents : null;
+    const beats = st.map((s, i) => `<div class="bkc-st ${i < nowIdx - 1 ? 'done' : i === nowIdx - 1 || (i === 0 && nowIdx === 0) ? 'now' : ''}${s.late ? ' late' : ''}"><div class="d"></div><div class="l">${esc(s.label)}</div><div class="t">${dmy(s.date)}</div>${s.need_by ? `<div class="n">${s.late ? 'needed by ' + dmy(s.need_by) : 'in time for ' + dmy(s.need_by)}</div>` : s.note ? `<div class="n">${esc(s.note)}</div>` : ''}</div>`);
+    // the documents beat sits between picked up and the port: the paperwork must be in before the goods sail
+    if (docs) beats.splice(1, 0, `<div class="bkc-st doc${docs.complete ? ' done' : ''}" data-beat="documents"><div class="d"></div><div class="l">Documents</div><div class="t">${docs.done} of ${docs.required}</div><div class="n">${docs.complete ? 'all in' : 'before it sails'}</div></div>`);
+    return `<div class="bkc-strip${docs ? ' docs' : ''}">${beats.join('')}</div>
       <div class="bkc-est">${plan.estimated ? `Estimated · ${plan.transit_days} days ${esc(plan.origin && plan.origin.code ? (plan.origin.code + ' → ' + (plan.dest.code || '?')) : 'port to port')} (${esc(plan.transit_source)})` : ''}</div>${verdict(plan, opts)}`;
   }
 
