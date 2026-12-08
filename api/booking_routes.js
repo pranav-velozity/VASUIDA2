@@ -627,6 +627,38 @@ module.exports = function mountBookings(deps) {
       return payload;
     }
   }
+  // ── Products overview: the shelf for a bookings client — one card per product across live bookings ──
+  // Joins the catalogue (client_product: photo, HS code, carton data) to the lines on requested/accepted
+  // bookings and to what landed in the last 30 days. States are the dashboard's five, per booking.
+  const STATE_RANK = { late: 4, at_risk: 3, not_accepted: 2, booked: 1, on_time: 0 };
+  async function productsOverview(client, internal) {
+    const t = today(); const d = await dashboardData(client, internal); const wkEnd = addDays(mondayOf(t), 6);
+    const cat = db.prepare('SELECT * FROM client_product WHERE client_id = ?').all(client); const byKey = {}; for (const c of cat) (byKey[c.product_key] = byKey[c.product_key] || []).push(c);
+    const prods = {}; const sup = (it, l) => { const p = (it.pickups || []).find(x => x.id === l.pickup_id) || (it.pickups || [])[0]; return p ? p.name : null; };
+    const get = (l) => { const k = PRODUCTS.productKey(l); if (!prods[k]) { const cs = byKey[k] || []; const c0 = cs.find(c => c.photo_key) || cs[0] || {};
+      prods[k] = { key: k, sku_code: l.sku_code || c0.sku_code || null, description: l.description || c0.description || null, product_type: l.product_type || c0.product_type || 'other', brand: c0.brand || null, hs_code: c0.hs_code || null, unit_value: c0.unit_value ?? null, value_currency: c0.value_currency || null, units_per_carton: c0.units_per_carton ?? null, cbm_per_carton: c0.cbm_per_carton ?? null, kg_per_carton: c0.kg_per_carton ?? null, photo_key: c0.photo_key || null, in_catalogue: cs.length > 0, suppliers: new Set(cs.map(c => c.supplier_name).filter(Boolean)),
+        requested: 0, booked: 0, in_transit: 0, landing_week: 0, landed_30d: 0, late: 0, worst: null, bookings: [] }; } return prods[k]; };
+    const stageOf = (it) => { const tr = it.track; if (!tr) return it.status === 'released' ? 'price ready to accept' : it.status === 'quoted' || it.status === 'requested' ? 'being priced' : it.status; if (tr.stages[5].actual) return 'delivered ' + tr.stages[5].actual; const c = tr.current; return c > 0 ? tr.stages[c - 1].label.toLowerCase() : 'to pick up ' + (tr.stages[0].planned || ''); };
+    for (const it of d.items) { const tr = it.track; const delivered = tr && tr.stages[5].actual; const transit = tr && tr.stages[2].actual && !delivered; const landing = tr && !delivered && tr.expected_delivery && tr.expected_delivery >= t && tr.expected_delivery <= wkEnd;
+      for (const l of it.lines || []) { const p = get(l); const u = l.units || 0; const sn = sup(it, l); if (sn) p.suppliers.add(sn);
+        if (it.state === 'not_accepted') p.requested += u; else if (!delivered) p.booked += u; if (transit) p.in_transit += u; if (landing) p.landing_week += u; if (delivered && dayDiff(delivered, t) <= 30) p.landed_30d += u; if (it.state === 'late') p.late += u;
+        if (!delivered && (p.worst == null || STATE_RANK[it.state] > STATE_RANK[p.worst])) p.worst = it.state;
+        p.bookings.push({ id: it.id, ref: it.ref, state: delivered ? 'delivered' : it.state, stage: stageOf(it), eta: tr ? tr.expected_delivery : null, need_by: it.need_by_date, units: u, cartons: l.cartons || null, po_number: l.po_number || null, supplier: sn, mode: it.mode, containers: (it.containers || []).map(c => c.reference).filter(Boolean) }); } }
+    // what landed 15–30 days ago is past the dashboard's window: pick it up from the confirmed bookings directly
+    const seen = new Set(d.items.map(i => i.id));
+    for (const r of db.prepare(`SELECT id FROM booking WHERE client_id = ? AND status = 'confirmed'`).all(client)) { if (seen.has(r.id)) continue; const b = load(client, r.id); const plan = datedPlan(b); const cons = linkedConsignments(client, b); b._picked = pickedUp(client, b); const tr = track(b, plan, cons); const dl = tr.stages[5].actual; if (!dl || dayDiff(dl, t) > 30) continue;
+      for (const l of b.lines || []) { const p = get(l); p.landed_30d += l.units || 0; const pk = b.pickups.find(x => x.id === l.pickup_id) || b.pickups[0]; p.bookings.push({ id: b.id, ref: b.ref, state: 'delivered', stage: 'delivered ' + dl, eta: dl, need_by: b.need_by_date, units: l.units || 0, cartons: l.cartons || null, po_number: l.po_number || null, supplier: pk && pk.address && pk.address.name || null, mode: b.mode, containers: cons.map(c => c.reference).filter(Boolean) }); } }
+    // catalogue-only products (uploaded, never booked) still sit on the shelf, quiet
+    for (const c of cat) { if (prods[c.product_key]) continue; const p = get({ sku_code: c.sku_code, description: c.description, product_type: c.product_type }); if (c.supplier_name) p.suppliers.add(c.supplier_name); }
+    const list = await Promise.all(Object.values(prods).map(async p => ({ ...p, photo_key: undefined, photo_url: await PRODUCTS.photoUrl(p.photo_key), suppliers: [...p.suppliers].sort(), type_label: TYPE_LABEL[p.product_type] || p.product_type, worst: p.worst || (p.requested ? 'not_accepted' : null), live: p.requested + p.booked })));
+    list.sort((a, b) => (STATE_RANK[b.worst] ?? -1) - (STATE_RANK[a.worst] ?? -1) || b.live - a.live || String(a.description || a.sku_code).localeCompare(String(b.description || b.sku_code)));
+    const sum = (k) => list.reduce((a, p) => a + p[k], 0);
+    return { today: t, products: list, categories: d.categories, tiles: { products: list.filter(p => p.live > 0).length, units_booked: sum('booked'), units_requested: sum('requested'), in_transit: sum('in_transit'), landing_week: sum('landing_week'), landed_30d: sum('landed_30d'), late: sum('late') }, suppliers: [...new Set(list.flatMap(p => p.suppliers))].sort(), internal: !!internal };
+  }
+  router.get('/products/overview', authenticateRequest, requireBookings, auditLog('view_products_overview'), async (req, res) => {
+    try { res.json(await productsOverview(curClient(), req.bookingsInternal)); }
+    catch (e) { (log || console).error('[bookings] products overview', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
   router.get('/dashboard', authenticateRequest, requireBookings, auditLog('view_bookings_dashboard'), async (req, res) => {
     try { res.json(await dashboardData(curClient(), req.bookingsInternal)); }
     catch (e) { (log || console).error('[bookings] dashboard', e); res.status(500).json({ error: String(e.message || e) }); }

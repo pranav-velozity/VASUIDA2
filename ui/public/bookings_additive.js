@@ -354,6 +354,7 @@
   }
   const GLYPH = { dress: '<path d="M8 3l4 3 4-3 2 6-3 2 2 10H7l2-10-3-2z"/>', top: '<path d="M8 4l4 2 4-2 4 4-3 2v11H7V10L4 8z"/>', knit: '<path d="M7 4l5 2 5-2 3 5-3 2v10H7V11L4 9z"/><path d="M9 14h6M9 17h6"/>', outerwear: '<path d="M7 4l5 1 5-1 4 5-3 2v11H6V11L3 9z"/><path d="M12 5v16"/>', bottoms: '<path d="M7 3h10l1 18h-5l-1-9-1 9H6z"/>', shoes: '<path d="M3 16l6-1 3-6 4 2 5 3v3H3z"/>', bag: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M8 8V6a4 4 0 0 1 8 0v2"/>', accessory: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/>', swim: '<path d="M4 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/><path d="M8 5l4 5 4-5"/>', active: '<path d="M6 18l4-9 4 4 4-9"/>', other: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12h8"/>' };
   const glyph = (t) => `<svg viewBox="0 0 24 24" aria-hidden="true">${GLYPH[t] || GLYPH.other}</svg>`;
+  S.glyph = glyph; S.catalogue = (tab) => cataloguePanel(tab || 'products');
   const lineKey = (l) => (l.sku_code || '').toUpperCase() || (l.description || '').toLowerCase();
   function tilesHtml(f) {
     const c = cat.all;

@@ -252,6 +252,6 @@ module.exports = function ({ db, authenticateRequest, requireBookings, requireIn
   }
   function release(client, bookingId) { try { db.prepare('UPDATE client_po SET booking_id = NULL, booking_ref = NULL WHERE client_id = ? AND booking_id = ?').run(client, bookingId); } catch (_) {} }
 
-  router._internals = { learn, claim, release, build, typeOf, productKey, supplierKey, PO_COLUMNS };
+  router._internals = { learn, claim, release, build, typeOf, productKey, supplierKey, PO_COLUMNS, photoUrl };
   return router;
 };
