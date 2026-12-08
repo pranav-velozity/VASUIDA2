@@ -46,6 +46,8 @@ const { AsyncLocalStorage } = require('async_hooks');
 // Per-request tenant context. Lets module-level prepared statements tag writes
 // with the right client without plumbing `req` through every call site.
 const tenancyALS = new AsyncLocalStorage();
+// Tenant clause for the legacy week-keyed reads (receiving, flow_week): the active client in a request, ICONIC in a job.
+const __sc = () => { try { return curClient(); } catch (_) { return null; } };
 function curClient() {
   const s = tenancyALS.getStore();
   if (!s) return 'ICONIC';
@@ -1489,7 +1491,7 @@ app.get('/pulse/context',
       for (const r of recRows) appliedByPO.set(String(r.po_number||'').trim(), r.n);
 
       // ── Receiving ──
-      const recvRows = db.prepare('SELECT * FROM receiving WHERE week_start = ?').all(ws);
+      const recvRows = db.prepare('SELECT * FROM receiving WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
 
       // ── Bins (mobile bins / cartons out) ──
       // bins table stores one row per mobile_bin with total_units and weight
@@ -1538,7 +1540,7 @@ app.get('/pulse/context',
       // ── Flow week (lanes + containers) ──
       // Fetch ALL rows for this week and merge them — data may be split across
       // multiple rows with different facility keys (prebook, intl_lanes etc. saved separately)
-      const allFlowRows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ?').all(ws);
+      const allFlowRows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
       const flowData = {};
       for (const row of allFlowRows) {
         const d = safeJsonParse(row.data, {}) || {};
@@ -1705,7 +1707,7 @@ function buildOpsContext(facility, weekStart) {
     const unique_bins   = db.prepare(`SELECT COUNT(DISTINCT mobile_bin) as n FROM records WHERE date_local >= ? AND date_local <= ? AND status='complete'`).get(weekStart, we)?.n || 0;
 
     // Receiving
-    const recvRows = db.prepare('SELECT po_number, received_at_local FROM receiving WHERE week_start = ?').all(weekStart);
+    const recvRows = db.prepare('SELECT po_number, received_at_local FROM receiving WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(weekStart, __sc(), __sc());
     const received_pos = recvRows.length;
     let late_pos = 0;
     const dueDateByPO = new Map(planRows.filter(p=>p.po_number&&p.due_date).map(p=>[String(p.po_number).trim(),String(p.due_date)]));
@@ -2334,8 +2336,8 @@ app.get('/exec/summary',
 
     // ── 3. Receiving rows ──
     const recvRows = db.prepare(
-      `SELECT po_number, supplier_name, received_at_local, cartons_received FROM receiving WHERE week_start = ?`
-    ).all(ws);
+      `SELECT po_number, supplier_name, received_at_local, cartons_received FROM receiving WHERE week_start = ? AND (client_id = ? OR ? IS NULL)`
+    ).all(ws, __sc(), __sc());
 
     const receivedPOSet = new Set();
     const recvDateByPO = new Map(); // po -> received_at_local
@@ -2379,8 +2381,8 @@ app.get('/exec/summary',
     // Must fetch ALL rows for this week and merge — data is split across multiple
     // facility keys (intl_lanes under one key, intl_weekcontainers under another)
     const allExecFlowRows = db.prepare(
-      `SELECT facility, data FROM flow_week WHERE week_start = ?`
-    ).all(ws);
+      `SELECT facility, data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)`
+    ).all(ws, __sc(), __sc());
     const flowData = {};
     for (const row of allExecFlowRows) {
       const d = safeJsonParse(row.data, {}) || {};
@@ -4002,7 +4004,7 @@ function buildReportForWeek(ws, currentWs, summary) {
 
   // Pull facility-scoped flow_week blob(s) for intl_lanes manual data, containers, receipts.
   // A single week can have multiple facilities; merge them for lookup.
-  const flowRows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ?').all(ws);
+  const flowRows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
   let mergedFlowBlob = { intl_lanes: {}, intl_weekcontainers: [], lastmile_receipts: {} };
   for (const fr of flowRows) {
     const d = safeJsonParse(fr.data, {}) || {};
@@ -4404,8 +4406,8 @@ function emailShortSupplier(s) {
 function buildReceivingRows(ws, planRows, summary) {
   // Receiving is PO-based, not lane-based
   const receivingRows = db.prepare(
-    `SELECT po_number, supplier_name, cartons_received FROM receiving WHERE week_start = ?`
-  ).all(ws);
+    `SELECT po_number, supplier_name, cartons_received FROM receiving WHERE week_start = ? AND (client_id = ? OR ? IS NULL)`
+  ).all(ws, __sc(), __sc());
   const recvByPo = Object.fromEntries(
     receivingRows.map(r => [String(r.po_number || '').trim().toUpperCase(), r])
   );
@@ -6342,8 +6344,8 @@ app.get('/report/stock-status',
     // ── 4. Flow week lane + container data for all weeks in range ──
     // Build zendesk → lane status map
     const allFlowRows = db.prepare(
-      `SELECT week_start, facility, data FROM flow_week WHERE week_start >= ? AND week_start <= ?`
-    ).all(fromWS, toWS);
+      `SELECT week_start, facility, data FROM flow_week WHERE week_start >= ? AND week_start <= ? AND (client_id = ? OR ? IS NULL)`
+    ).all(fromWS, toWS, __sc(), __sc());
 
     // Merge all flow data across weeks (later weeks overwrite earlier for same zendesk)
     const mergedLanes = {};      // zendesk → { departed_at, dest_customs_cleared, eta_fc, freight }
@@ -7607,7 +7609,7 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
       // not in the week blob, so the invoice reads consignments: one line per sea container,
       // one per air lane, exactly as before — the source moved, the lines did not. Earlier
       // weeks still read the blob they were invoiced from.
-      const flowRows = db.prepare('SELECT data FROM flow_week WHERE week_start = ?').all(week_start);
+      const flowRows = db.prepare('SELECT data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(week_start, __sc(), __sc());
       const containers = [];
       let _cgLanes = null;
       try {
@@ -9247,7 +9249,7 @@ async function pulseReplyToThread(threadId, contextSnippet, question) {
           const appliedTotal = appliedRow?.n || 0;
 
           // Received POs
-          const recvRows = db.prepare(`SELECT po_number, received_at_local FROM receiving WHERE week_start=?`).all(ws);
+          const recvRows = db.prepare(`SELECT po_number, received_at_local FROM receiving WHERE week_start=? AND (client_id = ? OR ? IS NULL)`).all(ws, __sc(), __sc());
 
           opsLines.push(`### Week ${ws}`);
           opsLines.push(`Planned: ${plannedTotal.toLocaleString()} units | Applied: ${appliedTotal.toLocaleString()} (${plannedTotal>0?Math.round(appliedTotal/plannedTotal*100):0}%) | Received POs: ${recvRows.length}`);
@@ -9274,7 +9276,7 @@ async function pulseReplyToThread(threadId, contextSnippet, question) {
           }
 
           // Lane/transit data
-          const allFlowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=?').all(ws);
+          const allFlowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
           const flowData = {};
           for (const row of allFlowRows) {
             const d = safeJsonParse(row.data, {}) || {};
@@ -9712,11 +9714,11 @@ app.get('/report/cost-utilisation/data',
              SUM(cartons_received) as total_received
       FROM receiving
       WHERE substr(week_start,1,7) IN (${months.map(()=>'?').join(',')})
-        AND cartons_replaced > 0
+        AND cartons_replaced > 0 AND (client_id = ? OR ? IS NULL)
       GROUP BY supplier_name
       ORDER BY total_replaced DESC
       LIMIT 10
-    `).all(...months);
+    `).all(...months, __sc(), __sc());
 
     // ── 3. Sea/Air freight data ──
     const seaData = {}, airData = {};
@@ -9768,7 +9770,7 @@ app.get('/report/cost-utilisation/data',
         let nonVasUnits = 0;
         const modeKey = type === 'SEA' ? 'sea' : 'air';
         for (const ws of weekStarts) {
-          const flowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=?').all(ws);
+          const flowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
           for (const row of flowRows) {
             const d = safeJsonParse(row.data, {});
             const lanes = (d.intl_lanes && typeof d.intl_lanes === 'object') ? d.intl_lanes : {};
@@ -9821,7 +9823,7 @@ app.get('/report/cost-utilisation/data',
     `).all(month).map(r => r.week_start);
 
     for (const ws of weekStarsCurr) {
-      const allFlowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=?').all(ws);
+      const allFlowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
       for (const row of allFlowRows) {
         const d = safeJsonParse(row.data, {});
         // Containers stored under intl_weekcontainers key
@@ -11258,7 +11260,7 @@ function _mcrBuildContainerRows(month, fxRate) {
     }
 
     // Load all flow_week rows (multiple facilities possible) and merge
-    const flowRows = db.prepare(`SELECT facility, data FROM flow_week WHERE week_start = ?`).all(ws);
+    const flowRows = db.prepare(`SELECT facility, data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)`).all(ws, __sc(), __sc());
     const mergedLanes = {}; // lane_key → lane manual
     const mergedContainers = [];
     const mergedLastmile = {};
@@ -11290,8 +11292,8 @@ function _mcrBuildContainerRows(month, fxRate) {
 
     // Receiving for this week: PO → row (for "Goods received at Export warehouse")
     const receivingRows = db.prepare(`
-      SELECT po_number, received_at_utc FROM receiving WHERE week_start = ?
-    `).all(ws);
+      SELECT po_number, received_at_utc FROM receiving WHERE week_start = ? AND (client_id = ? OR ? IS NULL)
+    `).all(ws, __sc(), __sc());
     const recvByPO = new Map();
     for (const r of receivingRows) {
       const po = String(r.po_number || '').trim().toUpperCase();
@@ -12475,7 +12477,7 @@ app.get('/iconic/publish/log',
 //     legacy_replaced = Σ categorized_cartons + uncategorized_remainder
 // Logging decrements uncategorized (never adds on top), so the total never moves.
 function ncLegacyReplaced(weekStart, po){
-  const row = db.prepare(`SELECT COALESCE(cartons_replaced,0) AS n FROM receiving WHERE week_start=? AND po_number=?`).get(weekStart, po);
+  const row = db.prepare(`SELECT COALESCE(cartons_replaced,0) AS n FROM receiving WHERE week_start=? AND po_number=? AND (client_id = ? OR ? IS NULL)`).get(weekStart, po, __sc(), __sc());
   return row ? row.n : 0;
 }
 function ncCategorizedCartons(weekStart, po, excludeIncidentId){
@@ -12488,8 +12490,8 @@ function ncCategorizedCartons(weekStart, po, excludeIncidentId){
 function ncCartonReconByPo(weekStart){
   const legacy = db.prepare(
     `SELECT po_number, supplier_name AS supplier, COALESCE(cartons_replaced,0) AS legacy
-     FROM receiving WHERE week_start=?`
-  ).all(weekStart);
+     FROM receiving WHERE week_start=? AND (client_id = ? OR ? IS NULL)`
+  ).all(weekStart, __sc(), __sc());
   const cat = db.prepare(
     `SELECT po_number, COALESCE(SUM(qty),0) AS categorized
      FROM nc_incident WHERE week_start=? AND grain='carton' GROUP BY po_number`
@@ -17266,7 +17268,7 @@ app.get('/report/air-pos', authenticateRequest, requireInternalOrg, auditLog('do
 
     // ── Receiving actuals ──
     const recv = new Map();
-    for (const r of db.prepare('SELECT po_number, received_at_local, cartons_received FROM receiving WHERE week_start=?').all(ws))
+    for (const r of db.prepare('SELECT po_number, received_at_local, cartons_received FROM receiving WHERE week_start=? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc()))
       recv.set(String(r.po_number || '').trim().toUpperCase(), r);
 
     // ── VAS completion: last unit applied against this PO ──
@@ -17290,7 +17292,7 @@ app.get('/report/air-pos', authenticateRequest, requireInternalOrg, auditLog('do
 
     // ── Last mile: containers carry a scheduled date and a delivered date ──
     // scheduled_local is the booking; delivery_local is the confirmed drop.
-    const flowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=?').all(ws);
+    const flowRows = db.prepare('SELECT data FROM flow_week WHERE week_start=? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
     const containers = [];
     let receipts = {};
     for (const fr of flowRows) {
@@ -20586,7 +20588,7 @@ app.post('/products/status/email', authenticateRequest, requireClientOrInternal,
 // Per-client mail settings: who booking / exception / summary mail is from and goes to, per client. VelOzity-only routes.
 const clientMail = require('./client_mail')({ express, db, authenticateRequest, requireInternalOrg, auditLog, writeOpLimiter, parseEmailList });
 app.use('/mail-settings', clientMail);
-app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, consignments: consignmentRoutes._internals || {} }));
+app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, consignments: consignmentRoutes._internals || {}, products }));
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,

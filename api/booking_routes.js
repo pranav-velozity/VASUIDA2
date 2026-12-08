@@ -27,7 +27,7 @@
 const crypto = require('crypto');
 
 module.exports = function mountBookings(deps) {
-  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log, rulesFor, mailFor, consignments } = deps;
+  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log, rulesFor, mailFor, consignments, products: PRODUCTS_STATUS } = deps;
   const router = express.Router();
   const esc = escHtml || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
@@ -256,6 +256,7 @@ module.exports = function mountBookings(deps) {
     const ip = db.prepare('INSERT INTO booking_pickup (id, booking_id, client_id, seq, address_id, address_json, ready_date, ready_note, cartons, weight_kg, cbm) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     for (const p of o.pickups) ip.run(p.id, bid, client, p.seq, p.address_id, JSON.stringify(p.address), p.ready_date, p.ready_note, p.cartons, p.weight_kg, p.cbm);
     const il = db.prepare('INSERT INTO booking_line (id, booking_id, client_id, pickup_id, seq, po_number, sku_code, description, product_type, brand, style, units, cartons, weight_kg, cbm, length_cm, width_cm, height_cm) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    try { const byPid = Object.fromEntries(o.pickups.map(p => [p.id, p.address])); for (const l of o.lines) PRODUCTS.learn(client, l, byPid[l.pickup_id] || o.pickups[0] && o.pickups[0].address, { source: 'booking' }); } catch (_) {}
     for (const l of o.lines) il.run(l.id, bid, client, l.pickup_id, l.seq, l.po_number, l.sku_code, l.description, l.product_type, l.brand, l.style, l.units, l.cartons, l.weight_kg, l.cbm, l.length_cm, l.width_cm, l.height_cm);
   }
 
@@ -323,6 +324,9 @@ module.exports = function mountBookings(deps) {
   // ── reference data ──
   const EQUIP = { '20GP': { cbm: 33, kg: 21700, teu: 1 }, '40GP': { cbm: 67, kg: 26500, teu: 2 }, '40HQ': { cbm: 76, kg: 26500, teu: 2 }, '45HQ': { cbm: 86, kg: 26500, teu: 2.25 } };
   const MARGIN_FLOOR = Number(process.env.BOOKING_MARGIN_FLOOR_PCT) > 0 ? Number(process.env.BOOKING_MARGIN_FLOOR_PCT) : 15;   // below this, Quote Review warns before release
+  // the client's products and purchase orders (booking_products.js): /products, /pos — before /:id
+  const PRODUCTS_ROUTER = require('./booking_products')({ db, authenticateRequest, requireBookings, writeOpLimiter, auditLog, curClient, log, PRODUCT_TYPES, TYPE_LABEL });
+  const PRODUCTS = PRODUCTS_ROUTER._internals; router.use(PRODUCTS_ROUTER);
   router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY, margin_floor_pct: MARGIN_FLOOR }));
 
   // ── lanes: readable by anyone who can book (the dates come from them), editable by VelOzity ──
@@ -524,9 +528,28 @@ module.exports = function mountBookings(deps) {
           if (tr.days_vs_need_by != null && tr.days_vs_need_by > 0 && !delivered) push('late', `${tr.days_vs_need_by} day${tr.days_vs_need_by === 1 ? '' : 's'} behind the need-by date`, `expected ${tr.expected_delivery}, needed ${tr.need_by}`, 'VelOzity will confirm the revised delivery day', 'velozity', b);
         }
       }
+      // ── the product layer: what is moving, by product ──
+      // Lines on live bookings, bucketed by where their booking is: asked (not yet confirmed) → to pick up →
+      // on the way → landing (arrives within 7 days) → delivered. Late-by-product and the reason come from the
+      // Products engine (plan rows the confirmed bookings wrote), so the two pages never disagree.
+      const stageOf = (it) => { const tr = it.track; if (!tr) return it.status === 'released' ? 'asked' : 'asked'; if (tr.stages[5].actual) return 'delivered'; if (tr.stages[2].actual) { const exp = tr.expected_delivery; return exp && dayDiff(t, exp) <= 7 ? 'landing' : 'on_the_way'; } return 'to_pick_up'; };
+      const byStage = { asked: { units: 0, products: new Set(), bookings: 0 }, to_pick_up: { units: 0, products: new Set(), bookings: 0 }, on_the_way: { units: 0, products: new Set(), bookings: 0 }, landing: { units: 0, products: new Set(), bookings: 0 }, delivered: { units: 0, products: new Set(), bookings: 0 } };
+      const byProduct = {};
+      for (const b of rows) { const it = items.find(i => i.id === b.id); if (!it) continue; const stg = stageOf(it); byStage[stg].bookings++;
+        for (const l of b.lines) { const pk = (l.sku_code || '').toUpperCase() || (l.description || '').toLowerCase() || 'line'; byStage[stg].units += l.units || 0; byStage[stg].products.add(pk);
+          const p = byProduct[pk] || (byProduct[pk] = { key: pk, sku_code: l.sku_code || null, description: l.description || null, product_type: l.product_type || 'other', brand: l.brand || null, units: 0, by_stage: {}, bookings: new Set(), landing_date: null, late_units: 0, reason: null });
+          p.units += l.units || 0; p.by_stage[stg] = (p.by_stage[stg] || 0) + (l.units || 0); p.bookings.add(b.ref);
+          if ((stg === 'landing' || stg === 'on_the_way') && it.track && it.track.expected_delivery && (!p.landing_date || it.track.expected_delivery < p.landing_date)) p.landing_date = it.track.expected_delivery; } }
+      let lateByProduct = [], reasons = [];
+      try { if (PRODUCTS_STATUS && PRODUCTS_STATUS.collect) { const from = addDays(t, -56), to = addDays(t, 56); const ps = PRODUCTS_STATUS.collect(client, { from, to, status: 'delayed' });
+        const g = {}; for (const i of ps.items || []) { if (!(i.days_late > 0)) continue; const k = i.product_key || i.sku || i.description; const x = g[k] || (g[k] = { key: k, sku_code: i.sku, description: i.description, category: i.category, units: 0, lines: 0, days_late: 0, reason: i.reason || null, booking_ref: i.booking_ref || null }); x.units += i.planned_units || 0; x.lines++; x.days_late = Math.max(x.days_late, i.days_late || 0); if (!x.reason && i.reason) x.reason = i.reason; }
+        lateByProduct = Object.values(g).sort((a, b2) => b2.units - a.units).slice(0, 8); reasons = (ps.reasons || []).slice(0, 5); } } catch (e) { (log || console).warn('[bookings] dashboard products', e.message); }
+      const productLayer = { by_stage: Object.fromEntries(Object.entries(byStage).map(([k, v]) => [k, { units: v.units, products: v.products.size, bookings: v.bookings }])),
+        landing: Object.values(byProduct).filter(p => (p.by_stage.landing || 0) > 0).sort((a, b2) => (a.landing_date || '').localeCompare(b2.landing_date || '') || b2.units - a.units).slice(0, 10).map(p => ({ ...p, bookings: [...p.bookings] })),
+        top: Object.values(byProduct).sort((a, b2) => b2.units - a.units).slice(0, 10).map(p => ({ ...p, bookings: [...p.bookings] })), products: Object.keys(byProduct).length, late: lateByProduct, reasons };
       updates.sort((a, b2) => String(b2.at).localeCompare(String(a.at)));
       const confirmed = items.filter(i => i.track); const inTransit = confirmed.filter(i => i.track.stages[2].actual && !i.track.stages[5].actual); const behind = confirmed.filter(i => i.track.days_vs_need_by > 0 && !i.track.stages[5].actual);
-      res.json({ today: t, client, items, updates: updates.slice(0, 20), exceptions,
+      res.json({ today: t, client, items, updates: updates.slice(0, 20), exceptions, products: productLayer,
         tiles: { awaiting_price: items.filter(i => i.status === 'requested').length, to_accept: items.filter(i => i.status === 'released').length, in_transit: inTransit.length, behind: behind.length, worst_days: Math.max(0, ...behind.map(i => i.track.days_vs_need_by)), units_in_transit: inTransit.reduce((a, i) => a + (i.units || 0), 0), containers_in_transit: inTransit.reduce((a, i) => a + (i.containers.length || (i.equipment || []).reduce((x, e) => x + (e.qty || 1), 0)), 0), delivered_30d: confirmed.filter(i => i.track.stages[5].actual && dayDiff(i.track.stages[5].actual, t) <= 30).length } });
     } catch (e) { (log || console).error('[bookings] dashboard', e); res.status(500).json({ error: String(e.message || e) }); }
   });
@@ -627,7 +650,7 @@ module.exports = function mountBookings(deps) {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
     if (b.status === 'cancelled') return res.json({ booking: forClient(b, req.bookingsInternal) });
     if (b.status === 'confirmed' && !req.bookingsInternal) return res.status(409).json({ error: 'locked', message: 'A confirmed booking is being worked. Ask VelOzity to cancel it.' });
-    const removed = b.status === 'confirmed' ? removePlan(client, b) : 0;
+    const removed = b.status === 'confirmed' ? removePlan(client, b) : 0; PRODUCTS.release(client, b.id);
     db.prepare('UPDATE booking SET status = ?, cancelled_at = ?, cancelled_reason = ?, updated_at = ? WHERE id = ?').run('cancelled', now(), str(req.body && req.body.reason) || null, now(), b.id);
     event(client, b.id, who(req), b.status, 'cancelled', (str(req.body && req.body.reason) || 'cancelled') + (removed ? ` · ${removed} plan rows removed` : ''));
     res.json({ booking: forClient(load(client, b.id), req.bookingsInternal) });
@@ -667,6 +690,7 @@ module.exports = function mountBookings(deps) {
   // ── accept: the client says go. Confirms the booking, writes the plan, tells the partner to proceed. ──
   async function doConfirm(client, b, req, how) {
     const rows = writePlan(client, b); const w = who(req);
+    try { PRODUCTS.claim(client, b, b.lines); const byPid = Object.fromEntries(b.pickups.map(p => [p.id, p.address])); for (const l of b.lines) PRODUCTS.learn(client, l, byPid[l.pickup_id] || (b.pickups[0] && b.pickups[0].address), { source: 'booking', moved: true, ref: b.ref }); } catch (_) {}
     db.prepare('UPDATE booking SET status = ?, confirmed_at = ?, confirmed_by = ?, accepted_at = ?, accepted_by = ?, accepted_role = ?, updated_at = ? WHERE id = ?').run('confirmed', now(), w.user, now(), w.user, how, now(), b.id);
     event(client, b.id, w, b.status, 'confirmed', `${how === 'client' ? 'accepted by the client' : 'confirmed by VelOzity on the client\'s behalf'} · ${rows} plan rows written to week ${b.week_start}`);
     const cfg = mailCfg(client);

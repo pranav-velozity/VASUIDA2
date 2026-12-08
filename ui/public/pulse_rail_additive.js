@@ -222,10 +222,10 @@
   // ── where are we ──
   function pageKey() {
     const a = document.querySelector('.pn-nav-item.active'); const id = a ? a.id : '';
-    if (id === 'nav-receiving') return 'receiving'; if (id === 'nav-map') return 'transit'; if (location.hash === '#performance') return 'performance'; if (/^#simulator/.test(location.hash)) return 'simulator'; if (location.hash === '#products') return 'products';
+    if (id === 'nav-receiving') return 'receiving'; if (id === 'nav-map') return 'transit'; if (location.hash === '#performance') return 'performance'; if (/^#simulator/.test(location.hash)) return 'simulator'; if (location.hash === '#products') return 'products'; if (location.hash === '#home' || id === 'nav-home') return 'home'; if (/^#bookings/.test(location.hash) || id === 'nav-bookings') return 'bookings';
     if (id === 'nav-weekhub' || !id) return 'weekhub'; return 'other';
   }
-  const PAGE_LABEL = { weekhub: 'Week Hub', receiving: 'Receiving', transit: 'Transit', performance: 'Supplier performance', simulator: 'Simulator', products: 'Products', other: 'Pinpoint' };
+  const PAGE_LABEL = { weekhub: 'Week Hub', receiving: 'Receiving', transit: 'Transit', performance: 'Supplier performance', simulator: 'Simulator', products: 'Products', home: 'Dashboard', bookings: 'Bookings', other: 'Pinpoint' };
   const weekLabel = () => { const ws = window.state && window.state.weekStart; if (!ws) return ''; const d = new Date(ws + 'T00:00:00Z'); if (isNaN(d)) return ''; const x = new Date(d); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7) + 3); const f = new Date(Date.UTC(x.getUTCFullYear(), 0, 4)); return 'W' + (1 + Math.round(((x - f) / 86400000 - 3 + ((f.getUTCDay() + 6) % 7)) / 7)); };
 
   // ── ask Pulse (same path as typing) ──
@@ -252,6 +252,10 @@
       head = pin.label + '.'; sub = 'Ask where it stands, compare the options, or pick one.'; eyebrow = 'Pulse · Simulator';
     } else if (pin && pin.page === 'products') {
       head = pin.label + '.'; sub = 'Ask when it lands, why it is late, or what to tell the client.'; eyebrow = 'Pulse · Products';
+    } else if (page === 'home') {
+      head = 'What is moving, and what needs you.'; sub = 'Every booking from the ask to the door. Ask what needs a decision, what lands this week, or why something is late.';
+    } else if (page === 'bookings') {
+      head = 'Ask once, we move it.'; sub = 'Ask where a booking stands, what the price covers, or tell me what to book and I will set it up.';
     } else if (page === 'products') {
       head = 'Planned against promised.'; sub = 'Every SKU judged on the FC date first promised for its movement. Click a brand or a line to pin it.';
     } else if (page === 'simulator') {
@@ -318,6 +322,17 @@
         V('warning', 'Why late?', 'which movement', () => fire(`Is ${what} delayed, and if so which movement is carrying it and where is that movement now?`)),
         V('list', 'What else is on it', 'same movement', () => fire(`What other products are on the same movement as ${what}?`)),
         V('mail', 'Tell the client', 'two lines', () => fire(`Write two lines for the client on ${what}: planned FC date, current FC date, and what we are doing about it.`))];
+    }
+    if (page === 'home') {
+      return [V('warning', 'What needs me?', 'decisions & exceptions', () => fire('What on my dashboard needs a decision from me or is off plan, and what is the next step on each?')),
+        V('clock', 'Landing this week', 'by product', () => fire('Which bookings and products land this week, and are any behind the need-by date?')),
+        V('list', 'Where is everything', 'one line each', () => fire('Give me one line per live booking: where it is now, when it lands, and whether it is on time.')),
+        V('truck', 'Book something', 'tell me what', () => fire('I want to make a booking — ask me for the pickup, the goods, when they are ready and when I need them, then set it up for me to review.'))];
+    }
+    if (page === 'bookings') {
+      return [V('list', 'Where do they stand', 'live bookings', () => fire('Where does each live booking stand — requested, priced, released, confirmed — and what is waiting on whom?')),
+        V('clock', 'Will it make the date?', 'lane vs need-by', () => fire('For each booking with a need-by date, does the lane make it, and if not what would?')),
+        V('mail', 'Note for the team', 'two lines', () => fire('Write two lines for VelOzity on the bookings that need action today.'))];
     }
     if (page === 'products') {
       return [V('warning', "What's delayed", 'worst first', () => fire('Which products are delayed against their planned FC receipt date, worst first, with units?')),
@@ -484,6 +499,7 @@
   // ── layout: Dashboard / Half / Conversational ──
   function applyLayout(mode, persist) {
     if (!LAYOUTS.includes(mode)) return;
+    if (!R.state.on) { try { enable(); } catch (_) {} }
     if (mode === 'dashboard') setCollapsed(true);
     else if (mode === 'half') setSize('half');
     else setSize('full');
