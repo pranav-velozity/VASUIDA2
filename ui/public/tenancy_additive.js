@@ -141,6 +141,7 @@
     // re-fetching whoami, and re-apply when one of them appears.
     window.pinpointCaps = caps;
     document.documentElement.classList.remove('pp-booting');
+    landOnOwnPage(caps, active);
     // If Labelling is hidden, only show the VAS Ops parent when Fulfilment is available.
     const lab = document.getElementById('nav-vas-labelling');
     const ful = document.getElementById('nav-vas-fulfilment');
@@ -152,6 +153,25 @@
       const uidOn = uid && uid.style.display !== 'none';
       if (!labOn && !fulOn && !uidOn) dd.style.display = 'none';
     }
+  }
+
+  // A client with no Week Hub must never sit on the Week Hub page (it is the router's default, and
+  // for them it is an empty frame). Their home is the door-to-door hub when they have it, otherwise
+  // the first page their nav actually shows. Only the default landing is redirected — a page the
+  // person chose is left alone.
+  let _landed = null;
+  function landOnOwnPage(caps, active) {
+    try {
+      active = active || window.pinpointClient || 'default';
+      if (_landed === active) return;
+      const h = String(location.hash || '');
+      if (h && h !== '#' && h !== '#week-hub' && h !== '#dashboard') { _landed = active; return; }
+      if (caps.includes('week_hub')) { _landed = active; return; }
+      _landed = active;
+      let target = caps.includes('freight_d2d') ? '#d2d' : null;
+      if (!target) { const first = [...document.querySelectorAll('#pn-nav-items a.pn-nav-item[href^="#"]')].find(a => a.id !== 'nav-weekhub' && a.getBoundingClientRect().width > 0 && getComputedStyle(a).display !== 'none'); target = first ? first.getAttribute('href') : null; }
+      if (target && typeof window.show === 'function') setTimeout(() => { try { window.show(target); } catch (e) {} }, 120);
+    } catch (e) {}
   }
 
   // ── UI ──
