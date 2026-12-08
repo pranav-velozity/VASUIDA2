@@ -232,9 +232,9 @@
         const kind = leg.kind === 'road' ? (li === legs.length - 1 && legs.length > 1 ? 'out' : 'in') : 'main'; const active = moving && kind === activeKind;
         const done = moving && ((activeKind === 'main' && kind === 'in') || (activeKind === 'out' && kind !== 'out'));
         const base = el('path', { d: dd, fill: 'none', stroke: col, opacity: dim, 'stroke-width': leg.kind === 'road' ? 1.3 : (on ? 2.4 : 1.6), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-dasharray': j.state === 'not_accepted' ? '3 6' : done ? null : j.state === 'booked' ? '6 6' : (leg.kind === 'road' ? '3 5' : air ? '5 7' : '8 8'), class: done || !moving ? '' : 'flow' }, g); if (leg.kind !== 'road') seaPath = base;
-        // the beat: dots travelling the leg, as on the booking page — brighter and faster on the leg the goods are on; the focused journey only, so the map stays readable
-        if (on && moving && !done && j.state !== 'late') { /* late never moves: red is the one colour that stays still */ const len = base.getTotalLength ? base.getTotalLength() : 300; const dur = Math.max(2.2, Math.min(9, len / (active ? 70 : 40)));
-          for (const k of [0, 1]) { const dot = el('circle', { r: active ? 4 : 3, fill: active ? col : '#fff', opacity: k ? .55 : .95 }, g); el('animateMotion', { dur: dur + 's', repeatCount: 'indefinite', begin: (k * dur / 2) + 's', path: dd }, dot); } }
+        // the beat: dots travelling the leg, as on the booking page — every moving journey beats; the focused one is brighter and larger, the rest softer so the map stays readable
+        if (moving && !done && j.state !== 'late') { /* late never moves: red is the one colour that stays still */ const len = base.getTotalLength ? base.getTotalLength() : 300; const dur = Math.max(2.2, Math.min(9, len / (active ? 70 : 40)));
+          for (const k of [0, 1]) { const dot = el('circle', { r: (active ? 4 : 3) * (on ? 1 : .7), fill: active ? col : '#fff', opacity: (k ? .55 : .95) * (on ? 1 : .55) }, g); el('animateMotion', { dur: dur + 's', repeatCount: 'indefinite', begin: (k * dur / 2) + 's', path: dd }, dot); } }
       });
       // where the goods are: on the sea leg at progress.frac, else at the port or the pickup
       const pr = j.progress || { leg: 'before', frac: 0 }; let at = null;
