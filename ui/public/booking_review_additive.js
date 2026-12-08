@@ -1,0 +1,102 @@
+/* ── VelOzity Pinpoint — Booking review (internal) v1 ──
+   The Bookings tab inside Quote Review: the one place a booking's partner cost, margin and
+   price sit side by side across the whole pipeline — awaiting cost → costed → priced → released
+   → confirmed — for the active client. Mounted by air_quotes_internal_additive.js as a tab;
+   reads /bookings (internal view) and /mail-settings. Nothing here loads for a client org:
+   Quote Review itself is internal-only and the server strips cost from clients regardless.
+
+   Also carries the client's mail settings (sender, internal inbox, client recipients, partner),
+   because that is what decides where every booking mail goes. */
+(function () {
+  if (window._bkReview) return;
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nf = n => n == null ? '—' : Number(n).toLocaleString();
+  const dmy = s => { if (!s) return '—'; const d = new Date(String(s).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(s) : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }); };
+  const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
+  async function tok() { if (window.Clerk?.session) { try { return await window.Clerk.session.getToken(); } catch (e) {} } return null; }
+  async function req(path, opts) {
+    const t = await tok(), o = opts || {}; const headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+    if (t) headers.Authorization = 'Bearer ' + t; if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
+    const r = await fetch(apiBase() + path, { ...o, headers }); let j = null; try { j = await r.json(); } catch (_) {}
+    if (!r.ok) { const e = new Error((j && (j.message || j.error)) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+    return j;
+  }
+  const C = { ink: '#1C1C1E', mute: '#6E6E73', dim: '#8E8E93', wine: '#990033', lime: '#C8F902', red: '#E24B4A', line: 'rgba(0,0,0,.08)' };
+  function styles() {
+    if (el('bkr-css')) return; const s = document.createElement('style'); s.id = 'bkr-css';
+    s.textContent = `
+      .bkr{font-size:12px;color:${C.ink};} .bkr h4{margin:18px 0 8px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:${C.mute};font-weight:700;display:flex;gap:8px;align-items:center;} .bkr h4 b{background:${C.ink};color:#fff;border-radius:999px;padding:1px 7px;font-size:10px;}
+      .bkr-row{display:grid;grid-template-columns:150px 1.4fr 110px 110px 90px 120px 1fr;gap:12px;align-items:center;padding:10px 12px;background:#fff;border:.5px solid ${C.line};border-radius:10px;margin-bottom:6px;}
+      .bkr-row .ref{font-weight:700;} .bkr-row .ref small{display:block;font-weight:400;color:${C.dim};font-size:10.5px;} .bkr-row .d{color:${C.mute};font-size:11px;line-height:1.35;} .bkr-row .d b{color:${C.ink};font-weight:500;}
+      .bkr-row .k{font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600;display:block;} .bkr-row .v{font-weight:600;font-variant-numeric:tabular-nums;}
+      .bkr-row input{font:inherit;font-size:12px;border:.5px solid rgba(0,0,0,.18);border-radius:7px;padding:5px 8px;width:100%;height:30px;background:#fff;} .bkr-row input:focus{outline:none;border-color:${C.wine};}
+      .bkr-act{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;} .bkr-btn{font:inherit;font-size:11px;font-weight:600;border:.5px solid rgba(0,0,0,.18);background:#fff;color:${C.ink};border-radius:7px;padding:0 10px;height:28px;cursor:pointer;} .bkr-btn.wine{background:${C.wine};color:#fff;border-color:${C.wine};} .bkr-btn.ink{background:${C.ink};color:#fff;border-color:${C.ink};} .bkr-btn:disabled{opacity:.45;cursor:default;}
+      .bkr-m{font-size:11px;font-weight:600;} .bkr-m.low{color:${C.red};} .bkr-m.ok{color:#4A6A00;}
+      .bkr-pill{display:inline-block;font-size:10px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgba(153,0,51,.07);color:${C.wine};}
+      .bkr-mail{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;align-items:end;} .bkr-mail label{display:block;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600;} .bkr-mail input{font:inherit;font-size:12px;border:.5px solid rgba(0,0,0,.18);border-radius:7px;padding:6px 8px;width:100%;margin-top:4px;} .bkr-mail small{display:block;color:${C.dim};font-size:10px;margin-top:3px;font-weight:400;letter-spacing:0;text-transform:none;}
+      .bkr-note{font-size:11px;color:${C.mute};margin:4px 0 0;} .bkr-err{font-size:11px;color:${C.red};}
+      @media(max-width:1100px){.bkr-row{grid-template-columns:1fr 1fr;} .bkr-mail{grid-template-columns:1fr 1fr;}}
+    `; document.head.appendChild(s);
+  }
+
+  let _host = null, _floor = 15, _mail = null;
+  async function load(host) {
+    styles(); _host = host; if (!host) return; host.innerHTML = '<div class="aqi-none">Loading bookings…</div>';
+    try {
+      const [l, ref, ms] = await Promise.all([req('/bookings'), req('/bookings/ports').catch(() => ({})), req('/mail-settings').catch(() => null)]);
+      _floor = (ref && ref.margin_floor_pct) || 15; _mail = ms;
+      if (!l.internal) { host.innerHTML = '<div class="aqi-none">Booking review is for VelOzity staff.</div>'; return; }
+      render(l.bookings || []);
+    } catch (e) { host.innerHTML = `<div class="aqi-none">${esc(e.message || 'Could not load')}</div>`; }
+  }
+  const marginOf = (b, price) => (b.cost_amount != null && price > 0) ? Math.round((price - b.cost_amount) / price * 1000) / 10 : null;
+  function row(b, stage) {
+    const price = b.price_amount, m = marginOf(b, price);
+    const sug = b.cost_amount != null ? Math.ceil(b.cost_amount / (1 - _floor / 100) / 10) * 10 : null;   // the smallest round price that clears the floor
+    const facts = `<b>${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment && b.equipment.length ? ' · ' + b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ') : ''}</b><br>${esc([b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ') || 'ports tbc')} · ready ${dmy(b.goods_ready_date)}${b.need_by_date ? ' · need by ' + dmy(b.need_by_date) : ''}<br>${nf(b.units)} u · ${b.cbm ? Number(b.cbm).toFixed(1) + ' cbm' : '—'}${b.revised_at ? ' · <span style="color:' + C.wine + '">revised after submission</span>' : ''}`;
+    const costCell = `<span class="k">Partner cost</span>${b.cost_amount != null ? `<span class="v">USD ${nf(b.cost_amount)}</span><div class="bkr-note">${esc([b.partner_name, b.partner_transit_days != null ? b.partner_transit_days + ' d' : null].filter(Boolean).join(' · ') || 'entered by VelOzity')}</div>` : `<input type="number" step="0.01" placeholder="enter cost" data-cost="${esc(b.id)}">`}`;
+    const priceCell = stage === 'confirmed' ? `<span class="k">Price</span><span class="v">USD ${nf(price)}</span>` : `<span class="k">Price to client</span><input type="number" step="1" value="${price != null ? esc(price) : (sug != null ? sug : '')}" data-price="${esc(b.id)}" ${b.cost_amount == null ? 'placeholder="cost first"' : ''}>`;
+    const mCell = `<span class="k">Margin</span><span class="bkr-m ${m == null ? '' : m < _floor ? 'low' : 'ok'}" data-margin="${esc(b.id)}">${m == null ? '—' : m + '%'}</span>${sug != null && stage !== 'confirmed' ? `<div class="bkr-note">floor ${_floor}% → ≥ ${nf(sug)}</div>` : ''}`;
+    const statusCell = `<span class="k">Status</span><span class="bkr-pill">${esc({ requested: b.cost_amount != null ? 'Costed' : 'Awaiting cost', quoted: 'Priced', released: 'With the client', confirmed: 'Confirmed' }[b.status] || b.status)}</span>${b.released_at ? `<div class="bkr-note">released ${dmy(b.released_at)}</div>` : ''}`;
+    const acts = stage === 'confirmed' ? `<button class="bkr-btn" data-open="${esc(b.id)}">Open</button>` :
+      `${b.cost_amount == null ? `<button class="bkr-btn" data-savecost="${esc(b.id)}">Save cost</button>` : ''}<button class="bkr-btn ink" data-setprice="${esc(b.id)}" ${b.cost_amount == null && price == null ? '' : ''}>Set price</button><button class="bkr-btn wine" data-release="${esc(b.id)}" ${b.status === 'quoted' ? '' : 'disabled'} title="Send the price to the client">Release</button><button class="bkr-btn" data-open="${esc(b.id)}">Open</button>`;
+    return `<div class="bkr-row" data-row="${esc(b.id)}"><div class="ref">${esc(b.ref)}<small>${esc(b.client_id || '')} · ${b.pickups_n || 0} pickup${(b.pickups_n || 0) === 1 ? '' : 's'}</small></div><div class="d">${facts}</div><div>${costCell}</div><div>${priceCell}</div><div>${mCell}</div><div>${statusCell}</div><div class="bkr-act">${acts}</div></div>`;
+  }
+  function mailCard() {
+    const client = window.pinpointClient || (_mail && _mail.clients[0] && _mail.clients[0].client_id) || '';
+    const c = (_mail && _mail.clients.find(x => x.client_id === client)) || { client_id: client, from: '', internal_to: '', client_to: '', partner_to: '', partner_name: '', source: {} };
+    const src = (k) => c.source && c.source[k] ? (c.source[k] === 'client' ? 'set for this client' : c.source[k] === 'unset' ? 'not set — mail will be skipped' : 'from ' + c.source[k].replace('env:', '')) : '';
+    return `<div class="aqi-card" style="margin-top:18px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap"><div><b style="font-size:12.5px">Mail for ${esc(client || 'this client')}</b><div class="bkr-note">Who booking mail is from and goes to. The sender must be verified in Resend. Blank falls back to the server's environment.</div></div><span id="bkr-mail-msg" class="bkr-note"></span></div>
+      <div class="bkr-mail" style="margin-top:10px">
+        <div><label>Sender</label><input id="bkr-from" value="${esc(c.set && c.set.from_addr || '')}" placeholder="${esc(c.from || 'bookings@velozity.au')}"><small>${esc(src('from'))}</small></div>
+        <div><label>VelOzity inbox</label><input id="bkr-int" value="${esc(c.set && c.set.internal_to || '')}" placeholder="${esc(c.internal_to || 'ops@…')}"><small>${esc(src('internal_to'))}</small></div>
+        <div><label>Client recipients</label><input id="bkr-cli" value="${esc(c.set && c.set.client_to || '')}" placeholder="${esc(c.client_to || 'buyer@client, planner@client')}"><small>${esc(src('client_to'))}</small></div>
+        <div><label>Partner (collects &amp; moves)</label><input id="bkr-par" value="${esc(c.set && c.set.partner_to || '')}" placeholder="${esc(c.partner_to || 'kerry@…')}"><small>${esc(src('partner_to'))}</small></div>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:10px"><input id="bkr-parname" value="${esc(c.partner_name || '')}" placeholder="partner name, as greeted in mail (Kerry Logistics)" style="font:inherit;font-size:12px;border:.5px solid rgba(0,0,0,.18);border-radius:7px;padding:6px 8px;width:320px"><button class="bkr-btn ink" id="bkr-mail-save">Save mail settings</button></div></div>`;
+  }
+  function render(list) {
+    const host = _host; if (!host) return;
+    const by = (f) => list.filter(f);
+    const awaiting = by(b => b.status === 'requested' && b.cost_amount == null), costed = by(b => b.status === 'requested' && b.cost_amount != null), priced = by(b => b.status === 'quoted'), released = by(b => b.status === 'released'), confirmed = by(b => b.status === 'confirmed').slice(0, 10);
+    const sec = (title, rows, stage, empty) => `<h4>${title}${rows.length ? `<b>${rows.length}</b>` : ''}</h4>${rows.length ? rows.map(b => row(b, stage)).join('') : `<div class="aqi-none">${empty}</div>`}`;
+    host.innerHTML = `<div class="bkr">
+      <div class="bkr-note" style="margin-bottom:4px">Partner cost → margin → price → release to the client → the client accepts → confirmed and in the plan. Floor ${_floor}% (BOOKING_MARGIN_FLOOR_PCT); a lower margin is allowed, flagged.</div>
+      ${sec('Awaiting partner cost', awaiting, 'open', 'Nothing waiting on the partner.')}
+      ${sec('Costed — set the price', costed, 'open', 'Nothing to price.')}
+      ${sec('Priced — not yet released', priced, 'open', 'Nothing to release.')}
+      ${sec('With the client to accept', released, 'open', 'Nothing with the client.')}
+      ${sec('Confirmed — recent', confirmed, 'confirmed', 'Nothing confirmed yet.')}
+      ${mailCard()}
+    </div>`;
+    const reload = () => load(host);
+    host.querySelectorAll('[data-price]').forEach(i => i.addEventListener('input', () => { const b = list.find(x => x.id === i.getAttribute('data-price')); const m = marginOf(b, Number(i.value)); const t = host.querySelector(`[data-margin="${b.id}"]`); if (t) { t.textContent = m == null ? '—' : m + '%'; t.className = 'bkr-m ' + (m == null ? '' : m < _floor ? 'low' : 'ok'); } }));
+    host.querySelectorAll('[data-savecost]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-savecost'); const v = host.querySelector(`[data-cost="${id}"]`).value; if (!v) return; try { await req('/bookings/' + id + '/cost', { method: 'POST', body: JSON.stringify({ cost_amount: v }) }); reload(); } catch (e) { alert(e.message); } });
+    host.querySelectorAll('[data-setprice]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-setprice'); const v = host.querySelector(`[data-price="${id}"]`).value; if (!v) return alert('Enter a price.'); const b = list.find(y => y.id === id); const m = marginOf(b, Number(v)); if (m != null && m < _floor && !confirm(`Margin ${m}% is below the ${_floor}% floor. Set it anyway?`)) return; try { await req('/bookings/' + id + '/quote', { method: 'POST', body: JSON.stringify({ price_amount: v, price_note: b.price_note || 'all-in, door to door' }) }); reload(); } catch (e) { alert(e.message); } });
+    host.querySelectorAll('[data-release]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-release'); const b = list.find(y => y.id === id); if (!confirm(`Release USD ${nf(b.price_amount)} to the client for ${b.ref}? They will be e-mailed to accept.`)) return; try { const r = await req('/bookings/' + id + '/release', { method: 'POST', body: '{}' }); if (r.notify && r.notify.skipped) alert('Released, but the client was not e-mailed: ' + r.notify.reason + '. Set client recipients below.'); reload(); } catch (e) { alert(e.message); } });
+    host.querySelectorAll('[data-open]').forEach(x => x.onclick = () => { const id = x.getAttribute('data-open'); const close = el('aqi-close'); if (close) close.click(); if (typeof window.show === 'function') window.show('#bookings/' + id); });
+    const save = el('bkr-mail-save'); if (save) save.onclick = async () => { const client = window.pinpointClient || (_mail && _mail.clients[0] && _mail.clients[0].client_id); if (!client) return alert('Choose a client first.'); const msg = el('bkr-mail-msg'); try { await req('/mail-settings/' + encodeURIComponent(client), { method: 'PUT', body: JSON.stringify({ from_addr: el('bkr-from').value, internal_to: el('bkr-int').value, client_to: el('bkr-cli').value, partner_to: el('bkr-par').value, partner_name: el('bkr-parname').value }) }); if (msg) msg.textContent = 'Saved.'; reload(); } catch (e) { if (msg) { msg.textContent = e.message; msg.className = 'bkr-err'; } } };
+  }
+  window._bkReview = { load };
+})();

@@ -27,7 +27,7 @@
 const crypto = require('crypto');
 
 module.exports = function mountBookings(deps) {
-  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log, rulesFor } = deps;
+  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log, rulesFor, mailFor, consignments } = deps;
   const router = express.Router();
   const esc = escHtml || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
@@ -94,7 +94,8 @@ module.exports = function mountBookings(deps) {
 
   try { db.exec(`ALTER TABLE client_address ADD COLUMN precision TEXT`); } catch (_) {}   // rooftop | street | city | area | given (dragged on the canvas)
   try { db.exec(`ALTER TABLE booking ADD COLUMN split_from TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE booking ADD COLUMN revised_at TEXT`); } catch (_) {}            // last freight-changing edit after submission; cleared when re-priced            // the ref this booking was split from (sea/air, or a second delivery)
+  try { db.exec(`ALTER TABLE booking ADD COLUMN revised_at TEXT`); } catch (_) {}
+  for (const c of ['released_at TEXT', 'released_by TEXT', 'accepted_at TEXT', 'accepted_by TEXT', 'accepted_role TEXT']) { try { db.exec(`ALTER TABLE booking ADD COLUMN ${c}`); } catch (_) {} }            // last freight-changing edit after submission; cleared when re-priced            // the ref this booking was split from (sea/air, or a second delivery)
 
   // ── ports: the ones these lanes actually use. UN/LOCODE for sea, IATA for air. ──
   const PORTS = {
@@ -182,7 +183,9 @@ module.exports = function mountBookings(deps) {
     b.events = db.prepare('SELECT at, by_role, from_status, to_status, detail FROM booking_event WHERE client_id = ? AND booking_id = ? ORDER BY at').all(client, bid);
     return b;
   }
-  function forClient(b, internal) { if (internal || !b) return b; const o = { ...b }; for (const k of INTERNAL_ONLY) delete o[k]; o.events = (o.events || []).filter(e => e.by_role !== 'partner' && e.by_role !== 'internal-cost' && e.by_role !== 'system'); return o; }
+  function forClient(b, internal) { if (internal || !b) return b; const o = { ...b }; for (const k of INTERNAL_ONLY) delete o[k];
+    // A price exists for VelOzity from the moment it is set; the client sees it only once it is released to them.
+    if (o.status === 'quoted') { o.status = 'requested'; o.price_amount = null; o.price_note = null; o.quoted_at = null; o.quoted_by = null; } o.events = (o.events || []).filter(e => !['partner', 'internal-cost', 'internal-price', 'system'].includes(e.by_role)); return o; }
   function event(client, bid, w, from, to, detail) { db.prepare('INSERT INTO booking_event (id, booking_id, client_id, at, by_user, by_role, from_status, to_status, detail) VALUES (?,?,?,?,?,?,?,?,?)').run(id('bke'), bid, client, now(), w.user, w.role, from, to, detail || null); }
   function nextRef(client) {
     const d = new Date(); const ym = String(d.getUTCFullYear()).slice(2) + String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -282,12 +285,14 @@ module.exports = function mountBookings(deps) {
   }
 
   // ── mail ──
-  const fromAddr = () => process.env.BOOKING_EMAIL_FROM || process.env.EXCEPTION_EMAIL_FROM;
+  // who mail is from and goes to, for this client (client_mail row, else the environment)
+  const mailCfg = (client) => { try { if (typeof mailFor === 'function') return mailFor(client); } catch (_) {} return { from: process.env.BOOKING_EMAIL_FROM || process.env.EXCEPTION_EMAIL_FROM, internal_to: process.env.BOOKING_INTERNAL_EMAIL_TO || process.env.D2D_INTERNAL_EMAIL_TO || process.env.AIR_QUOTE_INTERNAL_EMAIL_TO, client_to: process.env.BOOKING_CLIENT_EMAIL_TO, partner_to: process.env.BOOKING_PARTNER_EMAIL_TO || process.env.AIR_QUOTE_PARTNER_EMAIL_TO, partner_name: null }; };
+  const fromAddr = (client) => mailCfg(client).from;
   // Absolute, or the one-use link in the partner mail is relative and Outlook cannot open it.
   const apiBase = (req) => String(process.env.PUBLIC_API_URL || (req ? `${String(req.get('x-forwarded-proto') || req.protocol).split(',')[0]}://${req.get('host')}` : '')).replace(/\/+$/, '');
   const appBase = () => String(process.env.PUBLIC_APP_URL || '').replace(/\/+$/, '');
-  async function mail(to, subject, html, text) {
-    const list = parseEmailList(to); const from = fromAddr(); if (!list.length || !from) return { skipped: true, reason: !from ? 'no sender configured' : 'no recipients' };
+  async function mail(to, subject, html, text, client) {
+    const list = parseEmailList(to); const from = fromAddr(client); if (!list.length || !from) return { skipped: true, reason: !from ? 'no sender configured' : 'no recipients' };
     try { const r = await sendViaResend({ from, to: list, subject, html, text }); return { id: r.id, to: list }; }
     catch (e) { (log || console).error('[bookings:mail]', subject, e.message); return { error: String(e.message || e) }; }
   }
@@ -298,8 +303,7 @@ module.exports = function mountBookings(deps) {
   function summaryRows(b) { return [['Reference', b.ref], ['Mode', b.mode + (b.load_type ? ' · ' + b.load_type : '')], ['Equipment', b.equipment.length ? b.equipment.map(e => `${e.qty} × ${e.size_ft}'`).join(', ') : null], ['Goods ready', b.goods_ready_date], ['Need by', b.need_by_date], ['Pickups', b.pickups.map(p => `${addrLine(p.address)} (${p.ready_date || 'date tbc'})`).join(' · ')], ['Delivery', addrLine(b.delivery)], ['Ports', [b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ') || null], ['Goods', `${b.lines.length} line${b.lines.length === 1 ? '' : 's'} · ${(b.units || 0).toLocaleString()} units · ${b.cartons || '—'} cartons · ${b.weight_kg || '—'} kg · ${b.cbm ? b.cbm.toFixed(2) : '—'} cbm`], ['Notes', b.notes]]; }
   function makeToken(client, bid, purpose, days) { const t = crypto.randomBytes(24).toString('base64url'); db.prepare('INSERT INTO booking_token (token, booking_id, client_id, purpose, expires_at) VALUES (?,?,?,?,?)').run(t, bid, client, purpose, new Date(Date.now() + days * 86400000).toISOString()); return t; }
   async function notifyRequested(client, b, req, revised) {
-    const internalTo = process.env.BOOKING_INTERNAL_EMAIL_TO || process.env.D2D_INTERNAL_EMAIL_TO || process.env.AIR_QUOTE_INTERNAL_EMAIL_TO;
-    const partnerTo = process.env.BOOKING_PARTNER_EMAIL_TO || process.env.AIR_QUOTE_PARTNER_EMAIL_TO;
+    const cfg = mailCfg(client); const internalTo = cfg.internal_to, partnerTo = cfg.partner_to;
     // a revision kills the earlier one-use link: the partner must cost what the booking is now, not what it was
     if (revised) db.prepare(`DELETE FROM booking_token WHERE booking_id = ? AND purpose = 'partner_quote' AND used_at IS NULL`).run(b.id);
     const link = apiBase(req) + '/bookings/partner?token=' + makeToken(client, b.id, 'partner_quote', 14);
@@ -307,18 +311,19 @@ module.exports = function mountBookings(deps) {
     const tag = revised ? 'REVISED · ' : '';
     const r1 = await mail(internalTo, `${tag}${revised ? 'Booking' : 'New booking'} ${b.ref} from ${client} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ${b.pickups.length} pickup${b.pickups.length === 1 ? '' : 's'}`,
       shell(`${b.ref} — ${revised ? 'changed after submission, price needed again' : 'booking requested'}`, changed + facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Open in Pinpoint</a> to price and confirm it once the partner cost is in.</p>`),
-      `Booking ${b.ref} ${revised ? 'revised' : 'requested'} by ${client}.`);
+      `Booking ${b.ref} ${revised ? 'revised' : 'requested'} by ${client}.`, client);
     // The forwarder never sees the client's name as a price signal — only what has to move, from where, by when.
     const r2 = await mail(partnerTo, `${tag}Pickup & freight cost request ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ready ${b.goods_ready_date || 'tbc'}`,
       shell(`${b.ref} — ${revised ? 'the movement has changed, please cost it again' : 'please cost this movement'}`, changed + facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;">${revised ? 'The earlier link no longer works. ' : ''}Open the link to enter your cost and confirm the pickup days. It works once and expires in 14 days.</p><p><a href="${esc(link)}" style="display:inline-block;background:#1C1C1E;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Cost this booking</a></p>`),
-      `Cost request ${b.ref}: ${link}`);
+      `Cost request ${b.ref}: ${link}`, client);
     event(client, b.id, { user: null, role: 'system' }, 'requested', 'requested', `${revised ? 're-' : ''}notified: internal ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}, partner ${r2.id ? 'sent' : (r2.skipped ? 'skipped (' + r2.reason + ')' : 'failed')}`);
     return { internal: r1, partner: r2 };
   }
 
   // ── reference data ──
   const EQUIP = { '20GP': { cbm: 33, kg: 21700, teu: 1 }, '40GP': { cbm: 67, kg: 26500, teu: 2 }, '40HQ': { cbm: 76, kg: 26500, teu: 2 }, '45HQ': { cbm: 86, kg: 26500, teu: 2.25 } };
-  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
+  const MARGIN_FLOOR = Number(process.env.BOOKING_MARGIN_FLOOR_PCT) > 0 ? Number(process.env.BOOKING_MARGIN_FLOOR_PCT) : 15;   // below this, Quote Review warns before release
+  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY, margin_floor_pct: MARGIN_FLOOR }));
 
   // ── lanes: readable by anyone who can book (the dates come from them), editable by VelOzity ──
   router.get('/lanes', authenticateRequest, requireBookings, (req, res) => res.json({ lanes: db.prepare('SELECT origin_port, dest_port, mode, transit_days, source, updated_at FROM booking_lane ORDER BY mode, origin_port, dest_port').all() }));
@@ -370,7 +375,7 @@ module.exports = function mountBookings(deps) {
     let left = cbm, leftKg = kg; const filled = boxes.sort((a, b2) => b2.cap.cbm - a.cap.cbm).map(x => { const take = Math.min(left, x.cap.cbm), takeKg = Math.min(leftKg, x.cap.kg); left -= take; leftKg -= takeKg; return { ...x, cbm: Math.round(take * 10) / 10, kg: Math.round(takeKg), fill_pct: Math.round(take / x.cap.cbm * 100), kg_pct: Math.round(takeKg / x.cap.kg * 100) }; });
     return { mode: 'FCL', boxes: filled, cbm, kg, capacity_cbm: capCbm, capacity_kg: capKg, fill_pct: capCbm ? Math.round(cbm / capCbm * 100) : null, over_cbm: Math.max(0, Math.round((cbm - capCbm) * 10) / 10), over_kg: Math.max(0, Math.round(kg - capKg)), suggestion: cbm > capCbm ? `Over by ${Math.round((cbm - capCbm) * 10) / 10} cbm — add a ${cbm - capCbm > 33 ? '40HQ' : '20GP'}` : (boxes.length > 1 && cbm <= capCbm - (boxes[boxes.length - 1].cap.cbm) ? `Fits without the ${boxes[boxes.length - 1].size_ft}` : null) };
   }
-  router.get('/:id/plan', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); res.json({ plan: datedPlan(b), utilisation: utilisation(b), addresses: freshAddresses(b) }); });
+  router.get('/:id/plan', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const v = forClient(b, req.bookingsInternal); res.json({ plan: datedPlan(b), utilisation: utilisation(b), addresses: freshAddresses(b), booking: { id: v.id, ref: v.ref, mode: v.mode, load_type: v.load_type, pickups: v.pickups.map(p => ({ address_id: p.address_id, address: p.address, ready_date: p.ready_date, picked_up_at: p.picked_up_at || null })), delivery: v.delivery, delivery_address_id: v.delivery_address_id } }); });
   // The canvas draws the pin where the address book says it is NOW (a pin dragged after the booking was made moves the booking too).
   function freshAddresses(b) { const ids = [...new Set([b.delivery_address_id, ...b.pickups.map(p => p.address_id)].filter(Boolean))]; const out = {}; if (ids.length) for (const a of db.prepare(`SELECT id, lat, lng, precision FROM client_address WHERE client_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(b.client_id, ...ids)) out[a.id] = a; return out; }
   // What a form that is still being typed would look like — same plan and utilisation, nothing saved.
@@ -437,19 +442,95 @@ module.exports = function mountBookings(deps) {
     db.prepare('UPDATE booking SET cost_amount = ?, cost_currency = ?, cost_note = ?, partner_name = ?, partner_transit_days = ?, partner_pickup_note = ?, costed_at = ?, updated_at = ? WHERE id = ?').run(amt, 'USD', str(req.body.cost_note).slice(0, 2000) || null, str(req.body.partner_name).slice(0, 120) || null, num(req.body.transit_days), str(req.body.pickup_note).slice(0, 500) || null, now(), now(), b.id);
     db.prepare('UPDATE booking_token SET used_at = ? WHERE token = ?').run(now(), tok.token);
     event(tok.client_id, b.id, { user: null, role: 'partner' }, b.status, b.status, `forwarder cost ${amt} USD${num(req.body.transit_days) != null ? ' · transit ' + num(req.body.transit_days) + ' d' : ''}`);
-    const internalTo = process.env.BOOKING_INTERNAL_EMAIL_TO || process.env.D2D_INTERNAL_EMAIL_TO || process.env.AIR_QUOTE_INTERNAL_EMAIL_TO;
-    await mail(internalTo, `Cost in for ${b.ref} — ${amt} USD`, shell(`${b.ref} — forwarder cost received`, facts([['Cost', `${amt} USD`], ['Transit', num(req.body.transit_days) != null ? num(req.body.transit_days) + ' days' : null], ['Pickup days', str(req.body.pickup_note) || null], ['Notes', str(req.body.cost_note) || null]]) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Price and confirm it in Pinpoint</a></p>`), `Cost in for ${b.ref}: ${amt} USD`);
+    const internalTo = mailCfg(b.client_id).internal_to;
+    await mail(internalTo, `Cost in for ${b.ref} — ${amt} USD`, shell(`${b.ref} — forwarder cost received`, facts([['Cost', `${amt} USD`], ['Transit', num(req.body.transit_days) != null ? num(req.body.transit_days) + ' days' : null], ['Pickup days', str(req.body.pickup_note) || null], ['Notes', str(req.body.cost_note) || null]]) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Price and confirm it in Pinpoint</a></p>`), `Cost in for ${b.ref}: ${amt} USD`, b.client_id);
     res.send(pageShell(b.ref, `<div class="card"><h1>Thank you</h1><p class="muted">Your cost for ${esc(b.ref)} is with VelOzity.</p></div>`));
   });
 
   // ── bookings ──
   router.get('/', authenticateRequest, requireBookings, auditLog('view_bookings'), (req, res) => {
     const client = curClient(); const st = str(req.query.status);
-    const rows = db.prepare(`SELECT * FROM booking WHERE client_id = ? ${st ? 'AND status = ?' : ''} ORDER BY CASE status WHEN 'requested' THEN 0 WHEN 'quoted' THEN 1 WHEN 'draft' THEN 2 WHEN 'confirmed' THEN 3 ELSE 4 END, COALESCE(goods_ready_date, created_at) DESC`).all(...(st ? [client, st] : [client]));
+    const rows = db.prepare(`SELECT * FROM booking WHERE client_id = ? ${st ? 'AND status = ?' : ''} ORDER BY CASE status WHEN 'released' THEN 0 WHEN 'requested' THEN 1 WHEN 'quoted' THEN 1 WHEN 'draft' THEN 2 WHEN 'confirmed' THEN 3 ELSE 4 END, COALESCE(goods_ready_date, created_at) DESC`).all(...(st ? [client, st] : [client]));
     const pk = db.prepare('SELECT booking_id, COUNT(*) n, MIN(ready_date) first_ready, SUM(CASE WHEN picked_up_at IS NOT NULL THEN 1 ELSE 0 END) done FROM booking_pickup WHERE client_id = ? GROUP BY booking_id').all(client); const pm = Object.fromEntries(pk.map(x => [x.booking_id, x]));
     const ln = db.prepare('SELECT booking_id, COUNT(*) n FROM booking_line WHERE client_id = ? GROUP BY booking_id').all(client); const lm = Object.fromEntries(ln.map(x => [x.booking_id, x.n]));
     res.json({ bookings: rows.map(b => forClient({ ...b, equipment: J(b.equipment, []), delivery: J(b.delivery_json, null), delivery_json: undefined, pickups_n: (pm[b.id] || {}).n || 0, pickups_done: (pm[b.id] || {}).done || 0, lines_n: lm[b.id] || 0 }, req.bookingsInternal)), internal: !!req.bookingsInternal });
   });
+  // ── the dashboard: what is moving for this client, read from bookings and the containers carrying them ──
+  // A booking links to its containers through the lane key the plan rows carry (pickup name || booking ref || mode),
+  // which is how Transit Movements assigned them. Planned dates come from the booking's plan; actual dates from the
+  // consignment's milestones (carrier tracking / the partner), the pickup from Receiving. Nothing here is typed twice.
+  const CI = consignments || {};
+  function linkedConsignments(client, b) {
+    try {
+      const keys = [...new Set(b.pickups.map(p => `${(p.address && (p.address.name || p.address.company)) || 'Pickup'}||${b.ref}||${b.mode}`))]; if (!keys.length) return [];
+      const rows = db.prepare(`SELECT DISTINCT c.* FROM consignment c JOIN consignment_lane l ON l.consignment_uid = c.consignment_uid WHERE c.client_id = ? AND l.lane_key IN (${keys.map(() => '?').join(',')}) AND c.status <> 'cancelled'`).all(client, ...keys);
+      return rows.map(c => { let sh = null, health = null, term = null; try { sh = CI.shape ? CI.shape(c) : null; term = CI.terminalFor ? CI.terminalFor(c.consignment_uid) : null; health = CI.statusOf && sh ? CI.statusOf(c, sh, term, today()) : null; } catch (_) {}
+        const ms = Object.fromEntries(((sh && sh.milestones) || []).map(m => [m.stage, m]));
+        return { uid: c.consignment_uid, reference: c.reference || null, carrier: c.carrier || null, vessel: c.vessel || null, size_ft: c.size_ft || null, eta_fc: sh && sh.eta_fc || null, health: health ? { key: health.key, label: health.label, why: health.why, held: !!health.held, late: health.late } : null,
+          actual: { origin_cleared: act(ms.origin_cleared), departed: act(ms.departed), arrived: act(ms.arrived), dest_cleared: act(ms.dest_cleared), delivered: act(ms.fc_receipt) }, holds: term && term.holds || [], lfd: term && term.lfd || null }; });
+    } catch (e) { (log || console).warn('[bookings] linked consignments', e.message); return []; }
+  }
+  const act = (m) => m && m.actual_at && m.state !== 'assumed' ? String(m.actual_at).slice(0, 10) : null;
+  const today = () => new Date().toISOString().slice(0, 10);
+  function pickedUp(client, b) {
+    if (!b.week_start) return null;
+    try { const pos = [...new Set(b.lines.map(l => l.po_number || b.ref))]; if (!pos.length) return null; const r = db.prepare(`SELECT MIN(COALESCE(received_at_local, received_at_utc)) d FROM receiving WHERE client_id = ? AND week_start = ? AND po_number IN (${pos.map(() => '?').join(',')})`).get(client, b.week_start, ...pos); return r && r.d ? String(r.d).slice(0, 10) : null; } catch (_) { return null; }
+  }
+  function track(b, plan, cons) {
+    const P = Object.fromEntries((plan.stages || []).map(s => [s.key, s.date]));
+    const first = (k) => cons.map(c => c.actual[k]).filter(Boolean).sort()[0] || null, last = (k) => cons.map(c => c.actual[k]).filter(Boolean).sort().slice(-1)[0] || null;
+    const stages = [
+      { key: 'pickup', label: 'Picked up', planned: P.pickup, actual: b._picked || null },
+      { key: 'gate', label: b.mode === 'Air' ? 'At airport' : 'At port', planned: P.gate, actual: first('origin_cleared') },
+      { key: 'depart', label: b.mode === 'Air' ? 'Flown' : 'Sailed', planned: P.depart, actual: first('departed') },
+      { key: 'arrive', label: 'Arrived', planned: P.arrive, actual: last('arrived') },
+      { key: 'cleared', label: 'Cleared', planned: P.cleared, actual: last('dest_cleared') },
+      { key: 'delivered', label: 'Delivered', planned: P.delivered, actual: last('delivered') },
+    ];
+    // a later actual implies the earlier ones happened, whatever was recorded
+    for (let i = stages.length - 1; i > 0; i--) if (stages[i].actual && !stages[i - 1].actual) stages[i - 1].actual = stages[i - 1].actual || stages[i].actual;
+    const t = today(); let cur = stages.findIndex(s => !s.actual); if (cur === -1) cur = stages.length;
+    stages.forEach((s, i) => { s.state = s.actual ? 'done' : i === cur ? 'next' : 'future'; s.overdue = !s.actual && s.planned && s.planned < t; });
+    const expected = (cons.map(c => c.eta_fc).filter(Boolean).sort().slice(-1)[0]) || P.delivered || null;
+    const needBy = plan.need_by || null; const deliveredAt = stages[5].actual;
+    const vs = needBy && (deliveredAt || expected) ? dayDiff(needBy, deliveredAt || expected) : null;   // + = late
+    return { stages, current: cur, expected_delivery: deliveredAt || expected, need_by: needBy, days_vs_need_by: vs, outlook: deliveredAt ? (vs != null && vs > 0 ? `delivered ${vs}d late` : 'delivered') : vs == null ? 'no need-by date' : vs > 0 ? `${vs}d behind` : vs < 0 ? `${-vs}d early` : 'on the day' };
+  }
+  router.get('/dashboard', authenticateRequest, requireBookings, auditLog('view_bookings_dashboard'), (req, res) => {
+    try {
+      const client = curClient(); const t = today();
+      const rows = db.prepare(`SELECT id FROM booking WHERE client_id = ? AND status IN ('requested','quoted','released','confirmed') ORDER BY COALESCE(goods_ready_date, created_at)`).all(client).map(r => load(client, r.id));
+      const items = []; const updates = []; const exceptions = [];
+      const push = (kind, title, detail, next, owner, b) => exceptions.push({ kind, title, detail, next, owner, booking_id: b.id, ref: b.ref });
+      for (const b of rows) {
+        const plan = datedPlan(b); const cons = b.status === 'confirmed' ? linkedConsignments(client, b) : []; b._picked = b.status === 'confirmed' ? pickedUp(client, b) : null;
+        const tr = b.status === 'confirmed' ? track(b, plan, cons) : null; const vis = forClient(b, req.bookingsInternal);
+        const delivered = tr && tr.stages[5].actual;
+        if (!(delivered && dayDiff(delivered, t) > 14)) items.push({ id: b.id, ref: b.ref, status: vis.status, mode: b.mode, load_type: b.load_type, equipment: b.equipment, units: b.units, cartons: b.cartons, cbm: b.cbm, goods_ready_date: b.goods_ready_date, need_by_date: b.need_by_date, week_start: b.week_start,
+          origin: plan.origin, dest: plan.dest, pickups: b.pickups.map(p => ({ name: p.address && p.address.name, city: p.address && p.address.city, ready_date: p.ready_date })), delivery: b.delivery && { name: b.delivery.name, city: b.delivery.city }, price_amount: vis.price_amount, revised_at: b.revised_at, released_at: b.released_at,
+          plan: { late: plan.late, alternative: plan.alternative, ready_by: plan.ready_by, transit_days: plan.transit_days, transit_source: plan.transit_source }, track: tr, containers: cons.map(c => ({ reference: c.reference, carrier: c.carrier, size_ft: c.size_ft, health: c.health, eta_fc: c.eta_fc, holds: c.holds })) });
+        // updates: the booking's own client-visible events, newest first, plus container actuals
+        for (const e of (vis.events || []).filter(e => e.detail !== 'created').slice(-4)) updates.push({ at: e.at, ref: b.ref, booking_id: b.id, text: e.detail || e.to_status, kind: 'booking' });
+        for (const c of cons) for (const [k, v] of Object.entries(c.actual)) if (v) updates.push({ at: v, ref: b.ref, booking_id: b.id, text: `${{ origin_cleared: 'Origin cleared', departed: b.mode === 'Air' ? 'Flown' : 'Sailed', arrived: 'Arrived', dest_cleared: 'Cleared', delivered: 'Delivered' }[k]}${c.reference ? ' · ' + c.reference : ''}`, kind: 'milestone' });
+        // exceptions: what is off plan or waiting on somebody, each with who moves it
+        if (b.status === 'released') push('decision', 'Price ready to accept', `USD ${Number(b.price_amount || 0).toLocaleString()} · released ${String(b.released_at || '').slice(0, 10)}`, 'Accept the booking so pickups can be arranged', 'client', b);
+        if (['requested', 'quoted'].includes(b.status) && dayDiff(String(b.requested_at || b.created_at || t).slice(0, 10), t) >= 2) push('pricing', 'Pricing taking longer than a day', `requested ${String(b.requested_at || b.created_at || '').slice(0, 10)}`, 'VelOzity is on it — ask if you need it today', 'velozity', b);
+        if (plan.late && b.status !== 'confirmed') push('needby', `Lane misses the need-by date`, `lands ${(plan.stages || []).slice(-1)[0] && (plan.stages || []).slice(-1)[0].date}, needed ${plan.need_by}`, plan.alternative && plan.alternative.makes_it ? `${plan.alternative.mode} would land ${plan.alternative.delivered} — ask VelOzity to switch` : `Goods ready by ${plan.ready_by} would make it`, 'client', b);
+        if (tr) {
+          const s = tr.stages;
+          if (s[0].overdue && !s[0].actual) push('pickup', 'Pickup not recorded', `planned ${s[0].planned}, ${dayDiff(s[0].planned, t)} days ago`, 'VelOzity is chasing the partner for the pickup', 'partner', b);
+          if (s[0].actual && !cons.length && dayDiff(s[0].actual, t) >= 3) push('container', 'Container not advised', `picked up ${s[0].actual}, no container number yet`, 'VelOzity is chasing the partner for the number', 'partner', b);
+          for (const c of cons) if (c.health && c.health.held) push('hold', `Held at the terminal${c.reference ? ' · ' + c.reference : ''}`, c.health.why, 'VelOzity is working the release with the partner', 'velozity', b);
+          if (tr.days_vs_need_by != null && tr.days_vs_need_by > 0 && !delivered) push('late', `${tr.days_vs_need_by} day${tr.days_vs_need_by === 1 ? '' : 's'} behind the need-by date`, `expected ${tr.expected_delivery}, needed ${tr.need_by}`, 'VelOzity will confirm the revised delivery day', 'velozity', b);
+        }
+      }
+      updates.sort((a, b2) => String(b2.at).localeCompare(String(a.at)));
+      const confirmed = items.filter(i => i.track); const inTransit = confirmed.filter(i => i.track.stages[2].actual && !i.track.stages[5].actual); const behind = confirmed.filter(i => i.track.days_vs_need_by > 0 && !i.track.stages[5].actual);
+      res.json({ today: t, client, items, updates: updates.slice(0, 20), exceptions,
+        tiles: { awaiting_price: items.filter(i => i.status === 'requested').length, to_accept: items.filter(i => i.status === 'released').length, in_transit: inTransit.length, behind: behind.length, worst_days: Math.max(0, ...behind.map(i => i.track.days_vs_need_by)), units_in_transit: inTransit.reduce((a, i) => a + (i.units || 0), 0), containers_in_transit: inTransit.reduce((a, i) => a + (i.containers.length || (i.equipment || []).reduce((x, e) => x + (e.qty || 1), 0)), 0), delivered_30d: confirmed.filter(i => i.track.stages[5].actual && dayDiff(i.track.stages[5].actual, t) <= 30).length } });
+    } catch (e) { (log || console).error('[bookings] dashboard', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
+
   router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) }); });
 
   router.post('/', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_create'), async (req, res) => {
@@ -487,16 +568,16 @@ module.exports = function mountBookings(deps) {
   router.put('/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_update'), async (req, res) => {
     try {
       const client = curClient(); const ex = load(client, req.params.id); if (!ex) return res.status(404).json({ error: 'not_found' });
-      if (!['draft', 'requested', 'quoted'].includes(ex.status) && !req.bookingsInternal) return res.status(409).json({ error: 'locked', message: `A ${ex.status} booking cannot be edited. Ask VelOzity.` });
+      if (!['draft', 'requested', 'quoted', 'released'].includes(ex.status) && !req.bookingsInternal) return res.status(409).json({ error: 'locked', message: `A ${ex.status} booking cannot be edited. Ask VelOzity.` });
       if (ex.status === 'confirmed' && req.bookingsInternal) return res.status(409).json({ error: 'locked', message: 'Confirmed bookings are the plan. Cancel and rebook to change them.' });
       const { out, errs } = readBody(req.body || {}, client); if (errs.length) return res.status(400).json({ error: 'invalid', message: errs.join('; ') });
-      const diff = ['requested', 'quoted'].includes(ex.status) ? freightDiff(ex, out) : [];
+      const diff = ['requested', 'quoted', 'released'].includes(ex.status) ? freightDiff(ex, out) : [];
       writeBooking(client, ex.id, out);
       let notify = null;
       if (diff.length) {
         // The freight changed after submission: whatever price was on it no longer applies. Back to Requested,
         // the old price kept in the history, and the partner and VelOzity asked again with what changed.
-        db.prepare('UPDATE booking SET status = ?, price_amount = NULL, price_note = NULL, quoted_at = NULL, quoted_by = NULL, revised_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), ex.id);
+        db.prepare('UPDATE booking SET status = ?, price_amount = NULL, price_note = NULL, quoted_at = NULL, quoted_by = NULL, released_at = NULL, released_by = NULL, revised_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), ex.id);
         event(client, ex.id, who(req), ex.status, 'requested', `changed after submission: ${diff.join('; ')}${ex.price_amount != null ? ` · price USD ${ex.price_amount} withdrawn` : ''}`);
         notify = await notifyRequested(client, load(client, ex.id), req, diff);
       } else event(client, ex.id, who(req), ex.status, ex.status, 'edited');
@@ -561,21 +642,60 @@ module.exports = function mountBookings(deps) {
   });
   router.post('/:id/quote', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_quote'), (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
-    if (!['requested', 'quoted'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot price a ${b.status} booking.` });
+    if (!['requested', 'quoted', 'released'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot price a ${b.status} booking.` });
     const amt = num(x.price_amount); if (amt == null || amt < 0) return res.status(400).json({ error: 'invalid', message: 'price_amount is required.' });
-    db.prepare('UPDATE booking SET status = ?, price_amount = ?, price_currency = ?, price_note = ?, quoted_at = ?, quoted_by = ?, revised_at = NULL, updated_at = ? WHERE id = ?').run('quoted', amt, 'USD', str(x.price_note) || null, now(), who(req).user, now(), b.id);
-    event(client, b.id, who(req), b.status, 'quoted', `priced ${amt} USD`);
-    res.json({ booking: load(client, b.id) });
+    const margin = b.cost_amount != null && amt > 0 ? Math.round((amt - b.cost_amount) / amt * 1000) / 10 : null;
+    db.prepare('UPDATE booking SET status = ?, price_amount = ?, price_currency = ?, price_note = ?, quoted_at = ?, quoted_by = ?, revised_at = NULL, released_at = NULL, released_by = NULL, updated_at = ? WHERE id = ?').run('quoted', amt, 'USD', str(x.price_note) || null, now(), who(req).user, now(), b.id);
+    event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, 'quoted', `priced ${amt} USD${margin != null ? ` · margin ${margin}%${margin < MARGIN_FLOOR ? ' · below the ' + MARGIN_FLOOR + '% floor' : ''}` : ''}${b.status === 'released' ? ' · re-priced, needs releasing again' : ''}`);
+    res.json({ booking: load(client, b.id), margin_pct: margin, below_floor: margin != null && margin < MARGIN_FLOOR, margin_floor_pct: MARGIN_FLOOR });
   });
-  router.post('/:id/confirm', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_confirm'), (req, res) => {
+  // ── release: the price goes to the client. Until now only VelOzity could see it. ──
+  router.post('/:id/release', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_release'), async (req, res) => {
     try {
       const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
-      if (!['requested', 'quoted'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot confirm a ${b.status} booking.` });
+      if (b.status !== 'quoted' || b.price_amount == null) return res.status(409).json({ error: 'wrong_state', message: b.status === 'released' ? 'Already released.' : 'Set a price first.' });
+      db.prepare('UPDATE booking SET status = ?, released_at = ?, released_by = ?, updated_at = ? WHERE id = ?').run('released', now(), who(req).user, now(), b.id);
+      event(client, b.id, who(req), 'quoted', 'released', `price USD ${b.price_amount} released to the client`);
+      const cfg = mailCfg(client);
+      const r = await mail(cfg.client_to, `Your price for ${b.ref} is ready — USD ${Number(b.price_amount).toLocaleString()}`,
+        shell(`${b.ref} — your price is ready`, `<p style="font-size:14px;margin:0 0 10px;"><b style="font-size:20px;">USD ${esc(Number(b.price_amount).toLocaleString())}</b> <span style="color:#6E6E73;">${esc(b.price_note || 'all-in, door to door')}</span></p>` + facts(summaryRows(b).filter(x => x[0] !== 'Notes')) + `<p style="font-size:13px;margin-top:14px;">Open the booking and tap <b>Accept</b> to go ahead. Nothing moves until you do.</p><p><a href="${esc(appBase() + '/#bookings/' + b.id)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Review and accept</a></p>`),
+        `Price for ${b.ref}: USD ${b.price_amount}. Open Pinpoint to accept: ${appBase()}/#bookings/${b.id}`, client);
+      event(client, b.id, { user: null, role: 'system' }, 'released', 'released', `client told: ${r.id ? 'sent' : (r.skipped ? 'skipped (' + r.reason + ')' : 'failed')}`);
+      res.json({ booking: load(client, b.id), notify: r });
+    } catch (e) { (log || console).error('[bookings] release', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
+  // ── accept: the client says go. Confirms the booking, writes the plan, tells the partner to proceed. ──
+  async function doConfirm(client, b, req, how) {
+    const rows = writePlan(client, b); const w = who(req);
+    db.prepare('UPDATE booking SET status = ?, confirmed_at = ?, confirmed_by = ?, accepted_at = ?, accepted_by = ?, accepted_role = ?, updated_at = ? WHERE id = ?').run('confirmed', now(), w.user, now(), w.user, how, now(), b.id);
+    event(client, b.id, w, b.status, 'confirmed', `${how === 'client' ? 'accepted by the client' : 'confirmed by VelOzity on the client\'s behalf'} · ${rows} plan rows written to week ${b.week_start}`);
+    const cfg = mailCfg(client);
+    const pk = b.pickups.map((p, i) => `<li><b>${esc((p.address && p.address.name) || 'Pickup ' + (i + 1))}</b> — ${esc(addrLine(p.address))}<br><span style="color:#6E6E73;">ready ${esc(p.ready_date || 'tbc')}${p.ready_note ? ' · ' + esc(p.ready_note) : ''}${p.address && p.address.contact_name ? ' · ' + esc([p.address.contact_name, p.address.contact_phone].filter(Boolean).join(' ')) : ''}</span></li>`).join('');
+    const r1 = await mail(cfg.partner_to, `BOOKED · ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ${b.equipment.length ? b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ') + ', ' : ''}collect from ${b.goods_ready_date || 'tbc'}`,
+      shell(`${b.ref} — booked, please proceed`, `<p style="font-size:13px;margin:0 0 10px;">${cfg.partner_name ? esc(cfg.partner_name) + ', the' : 'The'} booking you costed is confirmed. Please arrange the pickups and advise the container number${b.equipment.reduce((a, e) => a + (e.qty || 1), 0) > 1 ? 's' : ''} as soon as booked.</p><div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#990033;font-weight:700;margin:12px 0 6px;">Pickups</div><ul style="margin:0 0 10px 18px;padding:0;font-size:13px;">${pk}</ul>` + facts(summaryRows(b).filter(x => !['Pickups', 'Notes'].includes(x[0])).concat([['Notes', b.notes]])) + `<p style="font-size:12px;color:#6E6E73;margin-top:14px;">Milestones are recorded on Pinpoint against this reference; reply to your VelOzity contact with anything that changes.</p>`),
+      `Booked: ${b.ref}. Please proceed with the pickups.`, client);
+    const r2 = await mail(cfg.internal_to, `Confirmed ${b.ref} — ${client}, ${how === 'client' ? 'accepted by the client' : 'confirmed by VelOzity'}`,
+      shell(`${b.ref} — confirmed`, facts(summaryRows(b).concat([['Price', `USD ${Number(b.price_amount || 0).toLocaleString()}`]])) + `<p style="font-size:13px;margin-top:14px;">${rows} plan rows written to week ${esc(b.week_start || '')}. The partner has been told to proceed (${r1.id ? 'sent' : r1.skipped ? 'skipped: ' + esc(r1.reason) : 'failed'}).</p>`),
+      `Confirmed ${b.ref}.`, client);
+    event(client, b.id, { user: null, role: 'system' }, 'confirmed', 'confirmed', `partner told to proceed: ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}; internal ${r2.id ? 'sent' : (r2.skipped ? 'skipped' : 'failed')}`);
+    return { rows, notify: { partner: r1, internal: r2 } };
+  }
+  router.post('/:id/accept', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_accept'), async (req, res) => {
+    try {
+      const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+      if (b.status !== 'released') return res.status(409).json({ error: 'wrong_state', message: b.status === 'confirmed' ? 'Already confirmed.' : 'There is no released price to accept yet.' });
       const se = submitErrors(b); if (se.length) return res.status(400).json({ error: 'incomplete', message: 'Still needed: ' + se.join(', ') });
-      const rows = writePlan(client, b);
-      db.prepare('UPDATE booking SET status = ?, confirmed_at = ?, confirmed_by = ?, updated_at = ? WHERE id = ?').run('confirmed', now(), who(req).user, now(), b.id);
-      event(client, b.id, who(req), b.status, 'confirmed', `confirmed · ${rows} plan rows written to week ${b.week_start}`);
-      res.json({ booking: load(client, b.id), plan_rows: rows, week_start: b.week_start });
+      const { rows, notify } = await doConfirm(client, b, req, req.bookingsInternal ? 'velozity' : 'client');
+      res.json({ booking: forClient(load(client, b.id), req.bookingsInternal), plan_rows: rows, week_start: b.week_start, notify: req.bookingsInternal ? notify : undefined });
+    } catch (e) { (log || console).error('[bookings] accept', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
+  router.post('/:id/confirm', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_confirm'), async (req, res) => {
+    try {
+      const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+      if (!['requested', 'quoted', 'released'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot confirm a ${b.status} booking.` });
+      const se = submitErrors(b); if (se.length) return res.status(400).json({ error: 'incomplete', message: 'Still needed: ' + se.join(', ') });
+      const { rows, notify } = await doConfirm(client, b, req, 'velozity');
+      res.json({ booking: load(client, b.id), plan_rows: rows, week_start: b.week_start, notify });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
   // what the forwarder recorded at pickup, read off the receiving rows the plan pre-populated

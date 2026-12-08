@@ -260,7 +260,7 @@ module.exports = function makePulseTools(deps) {
     },
     {
       name: 'get_bookings',
-      description: 'Bookings the client has asked for (GRBA-style door-to-door): reference, status (draft / requested / quoted / confirmed / cancelled), mode and load type, pickups with goods-ready dates, delivery address, lines and units, the plan week once confirmed, and the price once set. Use for "where is my booking", "what has GRBA asked for", "what is waiting on us". Cost and the forwarder are never included for a client; for VelOzity staff the server includes cost so margin questions can be answered. Only the current client\'s bookings are ever returned.',
+      description: 'Bookings the client has asked for (GRBA-style door-to-door): reference, status (draft / requested — being priced / released — price with the client to accept / confirmed — in the plan / cancelled), mode and load type, pickups with goods-ready dates, delivery address, lines and units, the plan week once confirmed, and the price once set. Use for "where is my booking", "what has GRBA asked for", "what is waiting on us". Cost and the forwarder are never included for a client; for VelOzity staff the server includes cost so margin questions can be answered. Only the current client\'s bookings are ever returned.',
       input_schema: { type: 'object', properties: { status: { type: 'string', enum: ['draft', 'requested', 'quoted', 'confirmed', 'cancelled'], description: 'optional: only this status' }, ref: { type: 'string', description: 'optional: one booking by reference (BK-2612-001) for its full detail' } } },
       tier: 'read', roles: ['admin', 'ops', 'client'],
       async run(a, ctx) {
