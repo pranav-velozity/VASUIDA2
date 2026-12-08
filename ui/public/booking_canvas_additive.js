@@ -42,6 +42,7 @@
       .bkc-st{text-align:center;position:relative;font-size:10.5px;} .bkc-st .d{width:18px;height:18px;border-radius:50%;margin:0 auto 6px;border:2px solid #D1D1D6;background:#fff;position:relative;} .bkc-st.done .d{background:${C.lime};border-color:${C.lime};} .bkc-st.now .d{border-color:${C.wine};background:#fff;} .bkc-st.now .d::after{content:'';position:absolute;inset:-5px;border-radius:50%;border:2px solid ${C.wine};animation:bkc-ring2 1.8s ease-out infinite;} @keyframes bkc-ring2{0%{transform:scale(.6);opacity:.9}100%{transform:scale(1.5);opacity:0}}
       .bkc-st.late .d{border-color:${C.red};background:${C.red};} .bkc-st .l{font-weight:600;color:${C.ink};} .bkc-st .t{color:${C.mute};} .bkc-st.late .t{color:${C.red};font-weight:600;} .bkc-st .n{color:${C.dim};font-size:10px;}
       .bkc-est{font-size:10.5px;color:${C.dim};margin-top:6px;}
+      .bkc-verdict{margin-top:8px;font-size:12px;color:${C.ink};border-left:3px solid ${C.wine};background:rgba(153,0,51,.04);border-radius:0 8px 8px 0;padding:7px 11px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;} .bkc-verdict b{color:${C.wine};font-weight:600;} .bkc-verdict.ok{border-color:${C.lime};background:rgba(200,249,2,.12);} .bkc-verdict.ok b{color:${C.ink};} .bkc-verdict button{font:inherit;font-size:11px;font-weight:600;border:0.5px solid ${C.ink};background:#fff;color:${C.ink};border-radius:999px;padding:3px 10px;cursor:pointer;}
       /* boxes */
       .bkc-boxes{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:8px;} .bkc-box{text-align:center;font-size:10.5px;color:${C.mute};} .bkc-box svg{display:block;margin:0 auto 4px;} .bkc-box b{color:${C.ink};display:block;font-size:12px;}
       .bkc-fill{transform-origin:bottom;animation:bkc-rise 1s cubic-bezier(.2,.8,.2,1) both;} @keyframes bkc-rise{from{transform:scaleY(0)}to{transform:scaleY(1)}}
@@ -84,7 +85,12 @@
     const pts = []; const push = (ll) => { if (ll && Number.isFinite(ll[0]) && Number.isFinite(ll[1])) pts.push(ll); };
     model.pickups.forEach(p => push(p.ll)); push(model.origin && model.origin.ll); push(model.dest && model.dest.ll); push(model.delivery && model.delivery.ll);
     const fit = pts.length >= 2 ? pts : pts.length === 1 ? [[pts[0][0] - 12, pts[0][1] + 10], [pts[0][0] + 12, pts[0][1] - 10]] : [[96, 31], [158, -41]];
-    const proj = d3.geoMercator().fitExtent([[48, 44], [w - 48, h - 44]], { type: 'MultiPoint', coordinates: fit });
+    // A route across the Pacific (Long Beach → Sydney) straddles the antimeridian; a map centred on
+    // Greenwich would tear it and draw the ship the long way round. Centre the projection on the
+    // route instead, so the seam sits on the far side of the world from everything drawn.
+    let rot = 0; const lons = fit.map(p => p[0]);
+    if (Math.max(...lons) - Math.min(...lons) > 180) { const sh = lons.map(l => l < 0 ? l + 360 : l); rot = -(sh.reduce((a, b) => a + b, 0) / sh.length); }
+    const proj = d3.geoMercator().rotate([rot, 0]).fitExtent([[48, 44], [w - 48, h - 64]], { type: 'MultiPoint', coordinates: fit });
     const dpr = window.devicePixelRatio || 1; const cv = document.createElement('canvas'); cv.width = w * dpr; cv.height = h * dpr; cv.style.cssText = `width:${w}px;height:${h}px`;
     const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr); ctx.fillStyle = C.sea; ctx.fillRect(0, 0, w, h);
     const gp = d3.geoPath(proj, ctx); ctx.beginPath(); gp(_land); ctx.fillStyle = C.land; ctx.fill(); ctx.strokeStyle = C.landLine; ctx.lineWidth = 1; ctx.stroke();
@@ -150,11 +156,22 @@
   }
 
   // ── the dated strip ──
-  function strip(plan, today) {
+  // What the need-by date means for this plan, in one line: in time, or late and what would make it
+  // (the other mode when it lands in time, otherwise the goods-ready date that would). opts.switchable
+  // adds a button the form can act on; the detail page says "ask VelOzity" instead.
+  function verdict(plan, opts) {
+    if (!plan || !plan.need_by || !plan.stages || !plan.stages.length) return '';
+    const landed = plan.stages[plan.stages.length - 1].date; const alt = plan.alternative;
+    if (!plan.late) return `<div class="bkc-verdict ok">Lands <b>${dmy(landed)}</b> — in time for ${dmy(plan.need_by)}.</div>`;
+    const by = alt && alt.makes_it ? `<b>${esc(alt.mode)}</b> (${esc(alt.origin_port)} → ${esc(alt.dest_port)}, ${alt.transit_days} d) would land <b>${dmy(alt.delivered)}</b>${opts && opts.switchable ? ` <button type="button" data-act="switch-mode" data-mode="${esc(alt.mode)}" data-o="${esc(alt.origin_port)}" data-d="${esc(alt.dest_port)}">Switch to ${esc(alt.mode.toLowerCase())}</button>` : ' — ask VelOzity to switch'}`
+      : `goods ready by <b>${dmy(plan.ready_by)}</b> would make it${alt ? `; ${esc(alt.mode.toLowerCase())} would land ${dmy(alt.delivered)}, also late` : ''}`;
+    return `<div class="bkc-verdict"><span>Lands <b>${dmy(landed)}</b>, needed by <b>${dmy(plan.need_by)}</b>.</span><span>${by}.</span></div>`;
+  }
+  function strip(plan, today, opts) {
     styles(); if (!plan || !plan.stages || !plan.stages.length) return `<div class="bkc-est">${esc((plan && plan.note) || 'No dates yet — add a goods-ready date.')}</div>`;
     today = today || new Date().toISOString().slice(0, 10); const st = plan.stages; let nowIdx = st.findIndex(s => s.date > today); if (nowIdx === -1) nowIdx = st.length;
     return `<div class="bkc-strip">${st.map((s, i) => `<div class="bkc-st ${i < nowIdx - 1 ? 'done' : i === nowIdx - 1 || (i === 0 && nowIdx === 0) ? 'now' : ''}${s.late ? ' late' : ''}"><div class="d"></div><div class="l">${esc(s.label)}</div><div class="t">${dmy(s.date)}</div>${s.need_by ? `<div class="n">${s.late ? 'needed by ' + dmy(s.need_by) : 'in time for ' + dmy(s.need_by)}</div>` : s.note ? `<div class="n">${esc(s.note)}</div>` : ''}</div>`).join('')}</div>
-      <div class="bkc-est">${plan.estimated ? `Estimated · ${plan.transit_days} days ${esc(plan.origin && plan.origin.code ? (plan.origin.code + ' → ' + (plan.dest.code || '?')) : 'port to port')} (${esc(plan.transit_source)})` : ''}</div>`;
+      <div class="bkc-est">${plan.estimated ? `Estimated · ${plan.transit_days} days ${esc(plan.origin && plan.origin.code ? (plan.origin.code + ' → ' + (plan.dest.code || '?')) : 'port to port')} (${esc(plan.transit_source)})` : ''}</div>${verdict(plan, opts)}`;
   }
 
   // ── the containers, drawn ──
@@ -174,5 +191,5 @@
     return `<div class="bkc-boxes">${(u.boxes || []).map(box).join('')}</div><div class="bkc-sum"><b>${(u.cbm || 0).toFixed(1)} cbm</b> of ${u.capacity_cbm} · <b>${nf(u.kg)} kg</b> of ${nf(u.capacity_kg)} · ${u.fill_pct == null ? '' : `<b>${u.fill_pct}%</b> full`}${u.over_cbm ? ` · <span class="warn">over by ${u.over_cbm} cbm</span>` : ''}${u.over_kg ? ` · <span class="warn">over by ${nf(u.over_kg)} kg</span>` : ''}${u.suggestion ? ` · <span class="tip">${esc(u.suggestion)}</span>` : ''}</div>`;
   }
 
-  window.BookingCanvas = { draw, strip, boxes, seaRoute, airRoute, styles };
+  window.BookingCanvas = { draw, strip, verdict, boxes, seaRoute, airRoute, styles };
 })();
