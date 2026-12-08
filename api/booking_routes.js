@@ -362,6 +362,16 @@ module.exports = function mountBookings(deps) {
   // the client's products and purchase orders (booking_products.js): /products, /pos — before /:id
   const PRODUCTS_ROUTER = require('./booking_products')({ db, authenticateRequest, requireBookings, writeOpLimiter, auditLog, curClient, log, PRODUCT_TYPES, TYPE_LABEL, r2, locate, who });
   const PRODUCTS = PRODUCTS_ROUTER._internals; router.use(PRODUCTS_ROUTER);
+  // duty & taxes estimate (duty.js): HS code and unit value from the line or the catalogue, origin from the pickup
+  const DUTY = require('./duty')({ db, log });
+  function catalogueLookup(client) { const q = db.prepare('SELECT sku_code, hs_code, unit_value, value_currency FROM client_product WHERE client_id = ? AND product_key = ? ORDER BY CASE WHEN supplier_key = ? THEN 0 ELSE 1 END, CASE WHEN hs_code IS NOT NULL THEN 0 ELSE 1 END LIMIT 1'); return (l, addr) => { try { return q.get(client, PRODUCTS.productKey(l), PRODUCTS.supplierKey(addr)); } catch (_) { return null; } }; }
+  function dutyEstimate(client, b) { const PL = b.price_lines_list || parsePriceLines(b); const fr = PL && (PL.find(x => x.key === 'freight') || {}).amount; return DUTY.estimate(client, b, catalogueLookup(client), fr); }
+  // the client's duty-rate table (Finance → Clients → Duty rates); staff write, anyone with bookings reads
+  // staff may name the client (?client=) so Finance → Clients can edit any bookings client's table
+  function dutyClient(req, res) { const q = str(req.query.client).toUpperCase(); if (!q) return curClient(); if (!req.bookingsInternal) { res.status(403).json({ error: 'internal_only' }); return null; } if (!/^[A-Z0-9_-]{2,24}$/.test(q) || !db.prepare(`SELECT 1 x FROM client_capability WHERE client_id = ? AND capability = 'bookings' AND enabled = 1`).get(q)) { res.status(404).json({ error: 'not_found' }); return null; } return q; }
+  router.get('/duty-rates', authenticateRequest, requireBookings, (req, res) => { const c = dutyClient(req, res); if (!c) return; res.json({ client: c, rates: DUTY.list(c), general: DUTY.GENERAL, fta: DUTY.FTA, gst_pct: DUTY.GST_PCT }); });
+  router.put('/duty-rates', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('set_duty_rates'), (req, res) => { const c = dutyClient(req, res); if (!c) return; const out = DUTY.set(c, Array.isArray(req.body && req.body.rates) ? req.body.rates : [], who(req).user); if (out.error) return res.status(400).json({ error: 'invalid', message: out.error }); res.json({ ok: true, client: c, ...out }); });
+  router.post('/duty-estimate', authenticateRequest, requireBookings, (req, res) => { try { const client = curClient(); const { out } = readBody(req.body || {}, client); res.json({ duty_estimate: dutyEstimate(client, { ...out, client_id: client }) }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
   router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, margin_floor_pct: MARGIN_FLOOR_OF(curClient()), rules: RULE(curClient()), port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
 
   // ── lanes: readable by anyone who can book (the dates come from them), editable by VelOzity ──
@@ -418,7 +428,7 @@ module.exports = function mountBookings(deps) {
   // The canvas draws the pin where the address book says it is NOW (a pin dragged after the booking was made moves the booking too).
   function freshAddresses(b) { const ids = [...new Set([b.delivery_address_id, ...b.pickups.map(p => p.address_id)].filter(Boolean))]; const out = {}; if (ids.length) for (const a of db.prepare(`SELECT id, lat, lng, precision FROM client_address WHERE client_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(b.client_id, ...ids)) out[a.id] = a; return out; }
   // What a form that is still being typed would look like — same plan and utilisation, nothing saved.
-  router.post('/preview', authenticateRequest, requireBookings, (req, res) => { try { const client = curClient(); const { out } = readBody(req.body || {}, client); const b = { ...out, client_id: client, pickups: out.pickups, partner_transit_days: null }; res.json({ plan: datedPlan(b), utilisation: utilisation(b), totals: { units: out.units, cartons: out.cartons, weight_kg: out.weight_kg, cbm: out.cbm }, week_start: out.week_start }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
+  router.post('/preview', authenticateRequest, requireBookings, (req, res) => { try { const client = curClient(); const { out } = readBody(req.body || {}, client); const b = { ...out, client_id: client, pickups: out.pickups, partner_transit_days: null }; let de = null; try { de = dutyEstimate(client, b); } catch (_) {} res.json({ plan: datedPlan(b), utilisation: utilisation(b), totals: { units: out.units, cartons: out.cartons, weight_kg: out.weight_kg, cbm: out.cbm }, week_start: out.week_start, duty_estimate: de }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
 
   // ── address book ──
   router.get('/addresses', authenticateRequest, requireBookings, (req, res) => {
@@ -693,7 +703,7 @@ module.exports = function mountBookings(deps) {
     event(client, b.id, who(req), b.status, b.status, clear ? `collection at ${p.address && p.address.name} cleared` : `collected at ${p.address && p.address.name} on ${d}${p.ready_date && d > p.ready_date ? ` (${dayDiff(p.ready_date, d)} d after goods-ready)` : ''}${str(x.note) ? ' · ' + str(x.note).slice(0, 120) : ''}`);
     res.json({ ok: true, pickup: pickupRows(client).find(r => r.id === p.id) || { id: p.id, collected_at: d }, booking: forClient(load(client, b.id), true) });
   });
-  router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) }); });
+  router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); let de = null; try { de = dutyEstimate(client, b); } catch (e) { (log || console).warn('[bookings] duty estimate', e.message); } res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b), duty_estimate: de }); });
 
   router.post('/', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_create'), async (req, res) => {
     try {
