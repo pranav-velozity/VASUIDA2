@@ -599,7 +599,8 @@
     if (S.setupOpen || S.menu) { S.setupOpen = false; S.menu = null; render(); }
   };
   // The nav entry follows the page: VelOzity staff and partner warehouses (Kerry); never a client login.
-  function gateNav() { const a = document.getElementById('nav-vas-uidlabels'); if (a) a.style.display = (window.pinpointIsInternal === true || window.pinpointIsPartner === true) ? '' : 'none'; }
+  // staff and partner warehouses, and only while the active client has VAS (UID labels are an ICONIC warehouse tool)
+  function gateNav() { const a = document.getElementById('nav-vas-uidlabels'); if (!a) return; const caps = window.pinpointCaps; const vas = !Array.isArray(caps) || caps.includes('vas_labelling') || caps.includes('vas_ops'); a.style.display = (window.pinpointIsInternal === true || window.pinpointIsPartner === true) && vas ? '' : 'none'; }
   gateNav(); window.addEventListener('tenancy:ready', gateNav);
 
   window.__uidLabels = { reload: () => load(), state: () => S, version: VERSION };
