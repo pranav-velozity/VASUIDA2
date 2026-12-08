@@ -20588,7 +20588,7 @@ app.post('/products/status/email', authenticateRequest, requireClientOrInternal,
 // Per-client mail settings: who booking / exception / summary mail is from and goes to, per client. VelOzity-only routes.
 const clientMail = require('./client_mail')({ express, db, authenticateRequest, requireInternalOrg, auditLog, writeOpLimiter, parseEmailList });
 app.use('/mail-settings', clientMail);
-app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, consignments: consignmentRoutes._internals || {}, products }));
+app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } }));
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,
