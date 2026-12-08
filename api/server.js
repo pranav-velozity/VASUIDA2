@@ -1841,6 +1841,19 @@ app.post('/pulse/chat',
       lines.push(_writeGuide);
       lines.push('');
     }
+    // A door-to-door client (bookings) — how to take a booking by conversation. The brief is what
+    // Pulse knows about one booking: what it is, what it must capture, the order to ask, and what
+    // it must never do (price, name a partner). The draft_booking tool turns the answers into a draft
+    // the person confirms; nothing is submitted by Pulse.
+    let _hasBookings = false; try { _hasBookings = !!db.prepare(`SELECT 1 x FROM client_capability WHERE client_id=? AND capability='bookings' AND enabled=1`).get(curClient()); } catch (_) {}
+    if (_hasBookings && !_isFulfilmentCtx) {
+      lines.push('## Bookings (door to door)');
+      lines.push('This client books freight door to door: VelOzity collects from their suppliers overseas, ships it, clears it and delivers it to their DC in Australia. ONE BOOKING = one movement to one delivery address: one or more pickups (a supplier address each, with the day the goods are ready), the goods as lines (PO, SKU or description, units; cartons, kg and cbm size the freight), the mode (sea FCL with containers, sea LCL, or air), the port pair, and the date the goods are needed by. VelOzity prices it after it is submitted (within the pricing promise), the client accepts the price, and only then does anything move.');
+      lines.push('When someone wants to book, gather in this order and ask only for what is missing, one or two questions at a time: (1) what — products and units (use get_products / the catalogue: a SKU or description that matches a known product carries its supplier and per-carton numbers); (2) from where — the supplier / pickup address (must be in the address book; if not, ask for the address and contact e-mail, or point them to Catalogue → Suppliers); (3) when ready — the goods-ready date per pickup; (4) to where — the delivery address (usually their DC) and the need-by date; (5) how — sea or air; for sea, FCL (how many containers, 20GP/40GP/40HQ) or LCL. Mode and ports can be left to VelOzity; say so.');
+      lines.push('Then call draft_booking with everything captured. It makes a DRAFT (never submits), returns the reference, the dated plan (estimated from the lane) and what is still needed before it can be submitted. Read that back plainly and tell them to review and submit it on the Bookings page, or say "submit it" to have VelOzity price it.');
+      lines.push('Never quote or estimate a price, a margin or a cost. Never name a carrier, forwarder or partner — VelOzity does the work. Dates before a container is booked are estimates from the lane; say so once.');
+      lines.push('');
+    }
 
     // Finance is deliberately NOT in the AI context: it is VelOzity-internal, spans all
     // clients, and has no place in a client-scoped assistant.

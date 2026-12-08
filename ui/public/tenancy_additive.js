@@ -24,6 +24,8 @@
     window.pinpointClient = c || null;
   }
   window.pinpointClient = getActiveClient();
+  // staff pages that work across clients (Quote Review) switch the active client and reload to open a booking
+  window.pinpointSwitchClient = (c, hash) => { setActiveClient(c || null); if (hash) location.hash = hash; location.reload(); };
 
   // ── fetch interceptor: attach the active client to API calls ──
   (function patchFetch() {

@@ -918,7 +918,7 @@
 
   let _qtab = 'air', _sea = null;
 
-  function open() {
+  function open(tab) {
     if (!entitled()) return;
     styles();
     if (document.querySelector('.aqi-ov')) return;
@@ -929,10 +929,10 @@
           <div class="aqi-s">Partner cost and margin &middot; internal only</div></div>
         <div style="display:flex;gap:10px;align-items:center;">
           <div class="aqi-tabs">
-            <button data-qtab="air" class="on">Air</button>
+            <button data-qtab="bookings">Bookings</button>
+            <button data-qtab="air">Air</button>
             <button data-qtab="sea">Sea</button>
             <button data-qtab="requests">Requests</button>
-            <button data-qtab="bookings">Bookings</button>
           </div>
           <button class="aqi-x" id="aqi-close">&times;</button>
         </div>
@@ -955,7 +955,10 @@
     document.addEventListener('keydown', function k(ev) {
       if (ev.key === 'Escape') { close(); document.removeEventListener('keydown', k); }
     });
-    load();
+    // Bookings first when any client has one waiting on VelOzity (cost or price); otherwise Air as before
+    const go = (v) => { _qtab = v; o.querySelectorAll('[data-qtab]').forEach(x => x.classList.toggle('on', x.getAttribute('data-qtab') === v)); if (v === 'bookings') { const b = el('aqi-body'); if (window._bkReview) window._bkReview.load(b); } else load(); };
+    if (tab) return go(tab);
+    (async () => { try { const t = await tok(); const h = { 'Content-Type': 'application/json' }; if (t) h.Authorization = 'Bearer ' + t; if (window.pinpointClient) h['x-pinpoint-client'] = window.pinpointClient; const r = await fetch(apiBase() + '/bookings?all=1', { headers: h }); const j = r.ok ? await r.json() : null; const waiting = j && (j.bookings || []).some(b => ['requested', 'quoted'].includes(b.status)); go(waiting ? 'bookings' : 'air'); } catch (_) { go('air'); } })();
   }
 
   // ── Sea: weekly container costs ──
