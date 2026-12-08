@@ -18,7 +18,7 @@
      learn(client, line, pickupAddress)        called by writeBooking for every line  */
 'use strict';
 
-module.exports = function ({ db, authenticateRequest, requireBookings, requireInternalGuard, writeOpLimiter, auditLog, curClient, log, PRODUCT_TYPES, TYPE_LABEL }) {
+module.exports = function ({ db, authenticateRequest, requireBookings, requireInternalGuard, writeOpLimiter, auditLog, curClient, log, PRODUCT_TYPES, TYPE_LABEL, r2, locate, who }) {
   const express = require('express');
   db.exec(`
     CREATE TABLE IF NOT EXISTS client_product (
@@ -43,7 +43,8 @@ module.exports = function ({ db, authenticateRequest, requireBookings, requireIn
   const now = () => new Date().toISOString();
   const id = (p) => p + '_' + require('crypto').randomBytes(8).toString('hex');
   const keyOf = (s) => str(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const supplierKey = (a) => keyOf((a && (a.name || a.company)) || a || '') || 'unknown';
+  const supplierKey = (a) => keyOf((a && (a.name || a.company)) || (typeof a === 'string' ? a : '') || '') || 'unknown';
+  const supName = (a) => (a && typeof a === 'object' ? str(a.name || a.company) : str(a)) || null;
   const productKey = (l) => str(l.sku_code).toUpperCase() || keyOf(l.description);
   const typeOf = (t, desc) => {
     const v = str(t).toLowerCase(); if (PRODUCT_TYPES.includes(v)) return v;
@@ -64,7 +65,7 @@ module.exports = function ({ db, authenticateRequest, requireBookings, requireIn
       if (!ex) {
         db.prepare(`INSERT INTO client_product (id, client_id, supplier_key, supplier_name, address_id, product_key, sku_code, description, product_type, brand, style, hs_code, unit_value, value_currency, units_per_carton, kg_per_carton, cbm_per_carton, kg_per_unit, cbm_per_unit, moves, units_moved, first_seen, last_moved, last_booking_ref, source, updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(id('cp'), client, sk, str((pickupAddress && (pickupAddress.name || pickupAddress.company)) || pickupAddress || '') || null, (pickupAddress && pickupAddress.id) || null, pk, str(line.sku_code) || null, str(line.description) || null, typeOf(line.product_type, line.description), str(line.brand) || null, str(line.style) || null, str(line.hs_code) || null, num(line.unit_value), str(line.currency) || null,
+          .run(id('cp'), client, sk, supName(pickupAddress), (pickupAddress && pickupAddress.id) || null, pk, str(line.sku_code) || null, str(line.description) || null, typeOf(line.product_type, line.description), str(line.brand) || null, str(line.style) || null, str(line.hs_code) || null, num(line.unit_value), str(line.currency) || null,
             upc, kpc, cpc, kpu, cpu, moved ? 1 : 0, moved ? (units || 0) : 0, t, moved ? t : null, moved ? (ctx.ref || null) : null, (ctx && ctx.source) || 'booking', t);
         return pk;
       }
@@ -142,13 +143,78 @@ module.exports = function ({ db, authenticateRequest, requireBookings, requireIn
     return { lines, problems, columns: col, headers, rows: rows.length, skipped, pos: pos.length, replacing: existing, units: lines.reduce((a, l) => a + (l.units || 0), 0) };
   }
 
+  // photos: one per product, in R2 (same bucket as the documents); a 15-minute signed link on read
+  try { db.exec('ALTER TABLE client_product ADD COLUMN photo_key TEXT'); } catch (_) {}
+  try { db.prepare("UPDATE client_product SET supplier_name = NULL WHERE supplier_name = '[object Object]'").run(); } catch (_) {}
+  const r2ok = () => !!(r2 && r2.client && r2.bucket) || process.env.R2_FAKE === '1';
+  const FAKE = new Map();
+  async function putPhoto(key, buf, type) { if (process.env.R2_FAKE === '1') { FAKE.set(key, { buf, type }); return; } await r2.client.send(new r2.PutObjectCommand({ Bucket: r2.bucket, Key: key, Body: buf, ContentType: type })); }
+  async function photoUrl(key) { if (!key) return null; if (process.env.R2_FAKE === '1') return FAKE.has(key) ? '/__fake/' + key : null; try { return await r2.getSignedUrl(r2.client, new r2.GetObjectCommand({ Bucket: r2.bucket, Key: key }), { expiresIn: 900 }); } catch (_) { return null; } }
+  const multer = require('multer'); const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024 }, fileFilter: (q, f, cb) => cb(null, /^image\/(png|jpe?g|webp)$/i.test(f.mimetype)) });
+
+  // ── templates: the exact headers each upload understands, one example row ──
+  const TEMPLATES = {
+    pos: { name: 'purchase_orders', headers: ['PO number', 'Supplier', 'Goods ready', 'SKU', 'Description', 'Category', 'Brand', 'Units', 'Cartons', 'Weight kg', 'CBM', 'Value', 'Currency', 'HS code'], example: ['GR-1001', 'Dongguan Knit Factory', '2027-02-12', 'KN-001', 'Merino cardigan', 'knit', 'House', '1200', '60', '540', '3.6', '18000', 'USD', '611030'] },
+    products: { name: 'products', headers: ['SKU', 'Description', 'Category', 'Brand', 'Supplier', 'Units per carton', 'Carton kg', 'Carton CBM', 'HS code', 'Unit value', 'Currency'], example: ['KN-001', 'Merino cardigan', 'knit', 'House', 'Dongguan Knit Factory', '20', '9', '0.06', '611030', '15', 'USD'] },
+    suppliers: { name: 'suppliers', headers: ['Name', 'Company', 'Address line 1', 'Address line 2', 'City', 'State', 'Postcode', 'Country', 'Contact name', 'Contact email', 'Contact phone', 'Hours / notes'], example: ['Dongguan Knit Factory', 'Dongguan Knit Co. Ltd', '12 Industrial Rd', '', 'Dongguan', 'Guangdong', '523000', 'China', 'Mr Li', 'li@dongguanknit.com', '+86 139 0000 0000', 'Mon–Sat 8–6, palletised'] },
+  };
+  const csvCell = (v) => { const t = String(v == null ? '' : v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const csvOf = (t) => [t.headers, t.example].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+
+  // ── products and suppliers, uploaded (same column aliasing as the POs) ──
+  const PRODUCT_COLUMNS = { sku_code: PO_COLUMNS.sku_code, description: PO_COLUMNS.description, product_type: PO_COLUMNS.product_type, brand: PO_COLUMNS.brand, supplier: PO_COLUMNS.supplier, units_per_carton: ['units per carton', 'units_per_carton', 'upc', 'pcs per carton', 'pieces per carton', 'carton qty', 'inner'], kg_per_carton: ['carton kg', 'kg per carton', 'kg_per_carton', 'carton weight', 'gross weight'], cbm_per_carton: ['carton cbm', 'cbm per carton', 'cbm_per_carton', 'carton volume', 'cbm'], hs_code: PO_COLUMNS.hs_code, unit_value: ['unit value', 'unit_value', 'unit price', 'value', 'fob'], currency: PO_COLUMNS.currency };
+  const SUPPLIER_COLUMNS = { name: ['name', 'supplier', 'supplier name', 'factory', 'vendor'], company: ['company', 'legal name', 'company name'], line1: ['address line 1', 'address', 'line1', 'street', 'address1'], line2: ['address line 2', 'line2', 'address2'], city: ['city', 'town'], state: ['state', 'province', 'region'], postcode: ['postcode', 'zip', 'postal code', 'post code'], country: ['country'], contact_name: ['contact name', 'contact', 'contact person'], contact_email: ['contact email', 'email', 'e-mail'], contact_phone: ['contact phone', 'phone', 'mobile', 'tel'], hours_note: ['hours / notes', 'hours', 'notes', 'note', 'remarks'] };
+  function mapWith(cols, headers) { const found = {}, norm = headers.map(normHeader); for (const [field, names] of Object.entries(cols)) { const wanted = names.map(normHeader); let i = norm.findIndex(h => wanted.includes(h)); if (i < 0) i = norm.findIndex(h => h && wanted.some(x => x.length > 2 && h.includes(x))); if (i >= 0) found[field] = headers[i]; } return found; }
+  function importProducts(client, body) {
+    const { rows, headers } = parseBody(body || {}); const col = mapWith(PRODUCT_COLUMNS, headers); const problems = [];
+    if (!rows.length) problems.push({ level: 'stop', message: 'The file has no rows.' });
+    if (!col.sku_code && !col.description) problems.push({ level: 'stop', message: 'No SKU or description column found.' });
+    const addresses = db.prepare(`SELECT id, name, company FROM client_address WHERE client_id = ? AND kind IN ('pickup','both') AND COALESCE(active,1) = 1`).all(client);
+    const get = (r, f) => col[f] ? str(r[col[f]]) : ''; let upserted = 0, unmatched = 0; const out = [];
+    if (!problems.some(p => p.level === 'stop')) for (const r of rows) {
+      const l = { sku_code: get(r, 'sku_code'), description: get(r, 'description'), product_type: typeOf(get(r, 'product_type'), get(r, 'description')), brand: get(r, 'brand') || null, hs_code: get(r, 'hs_code') || null, unit_value: num(get(r, 'unit_value')), value_currency: get(r, 'currency').toUpperCase() || null, upc: num(get(r, 'units_per_carton')), ckg: num(get(r, 'kg_per_carton')), ccbm: num(get(r, 'cbm_per_carton')) };
+      const pk = productKey(l); if (!pk) continue; const supName = get(r, 'supplier'); const a = supName ? addresses.find(x => keyOf(x.name) === keyOf(supName) || keyOf(x.company || '') === keyOf(supName)) : null; if (supName && !a) unmatched++;
+      const sk = supplierKey(a ? a : supName || ''); const ex = db.prepare('SELECT id FROM client_product WHERE client_id = ? AND supplier_key = ? AND product_key = ?').get(client, sk, pk);
+      if (ex) db.prepare(`UPDATE client_product SET sku_code = COALESCE(?, sku_code), description = COALESCE(?, description), product_type = ?, brand = COALESCE(?, brand), hs_code = COALESCE(?, hs_code), unit_value = COALESCE(?, unit_value), value_currency = COALESCE(?, value_currency), units_per_carton = COALESCE(?, units_per_carton), kg_per_carton = COALESCE(?, kg_per_carton), cbm_per_carton = COALESCE(?, cbm_per_carton), kg_per_unit = COALESCE(?, kg_per_unit), cbm_per_unit = COALESCE(?, cbm_per_unit), supplier_name = COALESCE(?, supplier_name), address_id = COALESCE(?, address_id), source = 'upload', updated_at = ? WHERE id = ?`)
+        .run(l.sku_code || null, l.description || null, l.product_type, l.brand, l.hs_code, l.unit_value, l.value_currency, l.upc, l.ckg, l.ccbm, l.upc && l.ckg ? l.ckg / l.upc : null, l.upc && l.ccbm ? l.ccbm / l.upc : null, a ? a.name : supName || null, a ? a.id : null, now(), ex.id);
+      else db.prepare(`INSERT INTO client_product (id, client_id, supplier_key, supplier_name, address_id, product_key, sku_code, description, product_type, brand, hs_code, unit_value, value_currency, units_per_carton, kg_per_carton, cbm_per_carton, kg_per_unit, cbm_per_unit, moves, units_moved, first_seen, source, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,'upload',?)`)
+        .run(id('cp'), client, sk, a ? a.name : supName || null, a ? a.id : null, pk, l.sku_code || null, l.description || null, l.product_type, l.brand, l.hs_code, l.unit_value, l.value_currency, l.upc, l.ckg, l.ccbm, l.upc && l.ckg ? l.ckg / l.upc : null, l.upc && l.ccbm ? l.ccbm / l.upc : null, now(), now());
+      upserted++; out.push({ sku_code: l.sku_code, description: l.description, product_type: l.product_type, supplier: a ? a.name : supName || null, unmatched_supplier: !!(supName && !a) });
+    }
+    if (unmatched) problems.push({ level: 'warn', message: `${unmatched} line${unmatched === 1 ? '' : 's'} name a supplier not in the address book — kept by name; add the supplier and the next upload ties them.` });
+    return { columns: col, headers, rows: rows.length, upserted, problems, lines: out.slice(0, 500) };
+  }
+  async function importSuppliers(client, body, user) {
+    const { rows, headers } = parseBody(body || {}); const col = mapWith(SUPPLIER_COLUMNS, headers); const problems = [];
+    if (!rows.length) problems.push({ level: 'stop', message: 'The file has no rows.' }); if (!col.name) problems.push({ level: 'stop', message: 'No supplier name column found.' });
+    const get = (r, f) => col[f] ? str(r[col[f]]) : ''; let created = 0, updated = 0; const out = [];
+    if (!problems.some(p => p.level === 'stop')) for (const r of rows) {
+      const a = { name: get(r, 'name'), company: get(r, 'company') || null, line1: get(r, 'line1') || null, line2: get(r, 'line2') || null, city: get(r, 'city') || null, state: get(r, 'state') || null, postcode: get(r, 'postcode') || null, country: get(r, 'country') || null, contact_name: get(r, 'contact_name') || null, contact_email: get(r, 'contact_email') || null, contact_phone: get(r, 'contact_phone') || null, hours_note: get(r, 'hours_note') || null };
+      if (!a.name) continue; const ex = db.prepare(`SELECT id FROM client_address WHERE client_id = ? AND kind IN ('pickup','both') AND lower(name) = lower(?)`).get(client, a.name);
+      let loc = null; try { loc = typeof locate === 'function' ? await locate(a) : null; } catch (_) {}
+      if (ex) { db.prepare(`UPDATE client_address SET company = COALESCE(?, company), line1 = COALESCE(?, line1), line2 = COALESCE(?, line2), city = COALESCE(?, city), state = COALESCE(?, state), postcode = COALESCE(?, postcode), country = COALESCE(?, country), contact_name = COALESCE(?, contact_name), contact_email = COALESCE(?, contact_email), contact_phone = COALESCE(?, contact_phone), hours_note = COALESCE(?, hours_note), lat = COALESCE(?, lat), lng = COALESCE(?, lng), precision = COALESCE(?, precision), active = 1, updated_at = ? WHERE id = ?`).run(a.company, a.line1, a.line2, a.city, a.state, a.postcode, a.country, a.contact_name, a.contact_email, a.contact_phone, a.hours_note, loc ? loc.lat : null, loc ? loc.lng : null, loc ? loc.precision : null, now(), ex.id); updated++; out.push({ ...a, id: ex.id, status: 'updated' }); }
+      else { const aid = id('adr'); db.prepare(`INSERT INTO client_address (id, client_id, kind, name, company, line1, line2, city, state, postcode, country, contact_name, contact_phone, contact_email, hours_note, lat, lng, precision, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(aid, client, 'pickup', a.name, a.company, a.line1, a.line2, a.city, a.state, a.postcode, a.country, a.contact_name, a.contact_phone, a.contact_email, a.hours_note, loc ? loc.lat : null, loc ? loc.lng : null, loc ? loc.precision : null, user); created++; out.push({ ...a, id: aid, status: 'created' }); }
+    }
+    const noMail = out.filter(x => !x.contact_email).length; if (noMail) problems.push({ level: 'warn', message: `${noMail} supplier${noMail === 1 ? ' has' : 's have'} no contact e-mail — the document link cannot be sent to them until one is added.` });
+    return { columns: col, headers, rows: rows.length, created, updated, problems, lines: out.slice(0, 500) };
+  }
+
   const router = express.Router();
-  router.get('/products', authenticateRequest, requireBookings, (req, res) => {
+  router.get('/templates/:kind', authenticateRequest, requireBookings, (req, res) => { const t = TEMPLATES[req.params.kind]; if (!t) return res.status(404).json({ error: 'not_found' }); res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', `attachment; filename="pinpoint_${t.name}_template.csv"`); res.send('﻿' + csvOf(t)); });
+  router.get('/templates', authenticateRequest, requireBookings, (req, res) => res.json({ templates: Object.entries(TEMPLATES).map(([k, t]) => ({ kind: k, name: t.name, headers: t.headers, example: t.example, url: `/bookings/templates/${k}` })) }));
+  router.post('/products/import', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_product_import'), (req, res) => { try { const out = importProducts(curClient(), req.body); if (out.problems.some(p => p.level === 'stop')) return res.status(400).json({ error: 'invalid', problems: out.problems }); res.status(201).json({ ok: true, ...out }); } catch (e) { (log || console).error('[products] import', e); res.status(500).json({ error: String(e.message || e) }); } });
+  router.post('/addresses/import', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_address_import'), async (req, res) => { try { const out = await importSuppliers(curClient(), req.body, (req.auth && req.auth.userId) || null); if (out.problems.some(p => p.level === 'stop')) return res.status(400).json({ error: 'invalid', problems: out.problems }); res.status(201).json({ ok: true, ...out }); } catch (e) { (log || console).error('[products] supplier import', e); res.status(500).json({ error: String(e.message || e) }); } });
+  router.post('/products/:id/photo', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_product_photo'), (req, res, next) => upload.single('file')(req, res, (e) => e ? res.status(400).json({ error: e.code === 'LIMIT_FILE_SIZE' ? 'too_large' : 'upload', message: e.code === 'LIMIT_FILE_SIZE' ? 'Photos up to 6 MB.' : e.message }) : next()), async (req, res) => {
+    try { const client = curClient(); const ex = db.prepare('SELECT * FROM client_product WHERE id = ? AND client_id = ?').get(req.params.id, client); if (!ex) return res.status(404).json({ error: 'not_found' }); if (!req.file) return res.status(400).json({ error: 'type', message: 'A PNG, JPG or WebP photo, please.' }); if (!r2ok()) return res.status(503).json({ error: 'storage', message: 'Photo storage is not configured.' });
+      const ext = (req.file.originalname.match(/\.[a-z0-9]{2,5}$/i) || ['.jpg'])[0].toLowerCase(); const key = `products/${client}/${ex.id}_${Date.now()}${ext}`; await putPhoto(key, req.file.buffer, req.file.mimetype); db.prepare('UPDATE client_product SET photo_key = ?, updated_at = ? WHERE id = ?').run(key, now(), ex.id);
+      res.json({ ok: true, photo_url: await photoUrl(key) }); } catch (e) { (log || console).error('[products] photo', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
+  router.get('/products', authenticateRequest, requireBookings, (req, res) => {   // photo links are signed, so the reply is assembled async
     const client = curClient(); const q = str(req.query.q).toLowerCase(); const sup = str(req.query.supplier); const addr = str(req.query.address_id);
     let rows = db.prepare('SELECT * FROM client_product WHERE client_id = ? ORDER BY COALESCE(last_moved, first_seen) DESC, moves DESC').all(client);
     if (addr) rows = rows.filter(r => r.address_id === addr); else if (sup) { const k = keyOf(sup); rows = rows.filter(r => r.supplier_key === k || (r.supplier_name && keyOf(r.supplier_name).includes(k))); }
     if (q) rows = rows.filter(r => [r.sku_code, r.description, r.brand, r.style, r.supplier_name].some(v => v && String(v).toLowerCase().includes(q)));
-    res.json({ products: rows.slice(0, 200).map(r => ({ ...r, type_label: TYPE_LABEL[r.product_type] || r.product_type })), total: rows.length, suppliers: [...new Set(rows.map(r => r.supplier_name).filter(Boolean))] });
+    Promise.all(rows.slice(0, 200).map(async r => ({ ...r, photo_key: undefined, photo_url: await photoUrl(r.photo_key), type_label: TYPE_LABEL[r.product_type] || r.product_type }))).then(products => res.json({ products, total: rows.length, suppliers: [...new Set(rows.map(r => r.supplier_name).filter(Boolean))], categories: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })) })).catch(e => res.status(500).json({ error: String(e.message || e) }));
   });
   router.put('/products/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_product_update'), (req, res) => {
     const client = curClient(); const ex = db.prepare('SELECT * FROM client_product WHERE id = ? AND client_id = ?').get(req.params.id, client); if (!ex) return res.status(404).json({ error: 'not_found' });

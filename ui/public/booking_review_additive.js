@@ -15,9 +15,11 @@
   const dmy = s => { if (!s) return '—'; const d = new Date(String(s).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(s) : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }); };
   const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
   async function tok() { if (window.Clerk?.session) { try { return await window.Clerk.session.getToken(); } catch (e) {} } return null; }
-  async function req(path, opts) {
+  // every row carries its own client: actions go to that client, whatever the switcher says
+  const _clientOf = {};
+  async function req(path, opts, client) {
     const t = await tok(), o = opts || {}; const headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
-    if (t) headers.Authorization = 'Bearer ' + t; if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
+    if (t) headers.Authorization = 'Bearer ' + t; const c = client || window.pinpointClient; if (c) headers['x-pinpoint-client'] = c;
     const r = await fetch(apiBase() + path, { ...o, headers }); let j = null; try { j = await r.json(); } catch (_) {}
     if (!r.ok) { const e = new Error((j && (j.message || j.error)) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
     return j;
@@ -42,11 +44,14 @@
     `; document.head.appendChild(s);
   }
 
-  let _host = null, _floor = 15, _mail = null;
+  let _host = null, _floor = 15, _mail = null, _clients = [], _floors = {};
+  const floorOf = (b) => _floors[b.client_id] || _floor;
   async function load(host) {
     styles(); _host = host; if (!host) return; host.innerHTML = '<div class="aqi-none">Loading bookings…</div>';
     try {
-      const [l, ref, ms] = await Promise.all([req('/bookings'), req('/bookings/ports').catch(() => ({})), req('/mail-settings').catch(() => null)]);
+      const [l, ref, ms] = await Promise.all([req('/bookings?all=1'), req('/bookings/ports').catch(() => ({})), req('/mail-settings').catch(() => null)]);
+      for (const b of (l.bookings || [])) _clientOf[b.id] = b.client_id; _clients = l.clients || [];
+      _floors = {}; await Promise.all(_clients.map(async c => { try { _floors[c] = (await req('/bookings/ports', null, c)).margin_floor_pct || 15; } catch (_) {} }));
       _floor = (ref && ref.margin_floor_pct) || 15; _mail = ms;
       if (!l.internal) { host.innerHTML = '<div class="aqi-none">Booking review is for VelOzity staff.</div>'; return; }
       render(l.bookings || []);
@@ -55,7 +60,7 @@
   const marginOf = (b, price) => (b.cost_amount != null && price > 0) ? Math.round((price - b.cost_amount) / price * 1000) / 10 : null;
   function row(b, stage) {
     const price = b.price_amount, m = marginOf(b, price);
-    const sug = b.cost_amount != null ? Math.ceil(b.cost_amount / (1 - _floor / 100) / 10) * 10 : null;   // the smallest round price that clears the floor
+    const _floor = floorOf(b); const sug = b.cost_amount != null ? Math.ceil(b.cost_amount / (1 - _floor / 100) / 10) * 10 : null;   // the smallest round price that clears the floor
     const facts = `<b>${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment && b.equipment.length ? ' · ' + b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ') : ''}</b><br>${esc([b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ') || 'ports tbc')} · ready ${dmy(b.goods_ready_date)}${b.need_by_date ? ' · need by ' + dmy(b.need_by_date) : ''}<br>${nf(b.units)} u · ${b.cbm ? Number(b.cbm).toFixed(1) + ' cbm' : '—'}${b.revised_at ? ' · <span style="color:' + C.wine + '">revised after submission</span>' : ''}`;
     const legs = (b.cost_legs_list || []).filter(l => l.amount != null && l.amount > 0);
     const costCell = `<span class="k">Partner cost</span>${b.cost_amount != null ? `<span class="v">USD ${nf(b.cost_amount)}</span><div class="bkr-note">${esc([b.partner_name, b.partner_transit_days != null ? b.partner_transit_days + ' d' : null].filter(Boolean).join(' · ') || 'entered by VelOzity')}</div>${legs.length ? `<div class="bkr-legs">${legs.map(l => `<span>${esc(l.label)} <b>${nf(l.amount)}</b>${l.days != null ? ' · ' + l.days + 'd' : ''}</span>`).join(' · ')}</div>` : ''}` : `<input type="number" step="0.01" placeholder="enter cost" data-cost="${esc(b.id)}">`}`;
@@ -69,10 +74,10 @@
     return `<div class="bkr-row" data-row="${esc(b.id)}"><div class="ref">${esc(b.ref)}<small>${esc(b.client_id || '')} · ${b.pickups_n || 0} pickup${(b.pickups_n || 0) === 1 ? '' : 's'}</small></div><div class="d">${facts}</div><div>${costCell}</div><div>${priceCell}</div><div>${mCell}</div><div>${statusCell}</div><div class="bkr-act">${acts}</div></div>`;
   }
   function mailCard() {
-    const client = window.pinpointClient || (_mail && _mail.clients[0] && _mail.clients[0].client_id) || '';
-    const c = (_mail && _mail.clients.find(x => x.client_id === client)) || { client_id: client, from: '', internal_to: '', client_to: '', partner_to: '', partner_name: '', source: {} };
-    const missing = ['from', 'internal_to', 'client_to', 'partner_to'].filter(k => !c[k]);
-    return `<div class="aqi-card" style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b style="font-size:12.5px">Mail for ${esc(client)}</b> <span style="font-size:11px;color:#6E6E73">sender ${esc(c.from || '—')} · VelOzity ${esc(c.internal_to || '—')} · client ${esc(c.client_to || '—')} · partner ${esc(c.partner_name ? c.partner_name + ' ' : '')}${esc(c.partner_to || '—')}</span>${missing.length ? `<div style="font-size:11px;color:#990033;margin-top:4px">${esc(missing.join(', '))} not set — that mail is skipped</div>` : ''}</div><a href="#finance" onclick="event.preventDefault();window.show('#finance');setTimeout(()=>window._finTab&&window._finTab('clients'),300)" style="font-size:11.5px;font-weight:600;color:#990033">Edit in Finance → Clients</a></div>`;
+    const ids = _clients.length ? _clients : [window.pinpointClient].filter(Boolean);
+    return ids.map(client => { const c = (_mail && _mail.clients.find(x => x.client_id === client)) || { client_id: client, from: '', internal_to: '', client_to: '', partner_to: '', partner_name: '', source: {} };
+      const missing = ['from', 'internal_to', 'client_to', 'partner_to'].filter(k => !c[k]);
+      return `<div class="aqi-card" style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b style="font-size:12.5px">Mail for ${esc(client)}</b> <span style="font-size:11px;color:#6E6E73">sender ${esc(c.from || '—')} · VelOzity ${esc(c.internal_to || '—')} · client ${esc(c.client_to || '—')} · partner ${esc(c.partner_name ? c.partner_name + ' ' : '')}${esc(c.partner_to || '—')}</span>${missing.length ? `<div style="font-size:11px;color:#990033;margin-top:4px">${esc(missing.join(', '))} not set — that mail is skipped</div>` : ''}</div><a href="#finance" data-client="${esc(client)}" onclick="event.preventDefault();if(window.pinpointClient!==this.dataset.client&&window.pinpointSwitchClient)return window.pinpointSwitchClient(this.dataset.client,'#finance');window.show('#finance');setTimeout(()=>window._finTab&&window._finTab('clients'),300)" style="font-size:11.5px;font-weight:600;color:#990033">Edit in Finance → Clients</a></div>`; }).join('');
   }
   function render(list) {
     const host = _host; if (!host) return;
@@ -80,7 +85,7 @@
     const awaiting = by(b => b.status === 'requested' && b.cost_amount == null), costed = by(b => b.status === 'requested' && b.cost_amount != null), priced = by(b => b.status === 'quoted'), released = by(b => b.status === 'released'), confirmed = by(b => b.status === 'confirmed').slice(0, 10);
     const sec = (title, rows, stage, empty) => `<h4>${title}${rows.length ? `<b>${rows.length}</b>` : ''}</h4>${rows.length ? rows.map(b => row(b, stage)).join('') : `<div class="aqi-none">${empty}</div>`}`;
     host.innerHTML = `<div class="bkr">
-      <div class="bkr-note" style="margin-bottom:4px">Partner cost → margin → price → release to the client → the client accepts → confirmed and in the plan. Floor ${_floor}% for this client (Finance → Clients → Rules); a lower margin is allowed, flagged.</div>
+      <div class="bkr-note" style="margin-bottom:4px">Every client's bookings in one queue. Partner cost → margin → price → release to the client → the client accepts → confirmed and in the plan. Margin floor per client (Finance → Clients → Rules); a lower margin is allowed, flagged.</div>
       ${sec('Awaiting partner cost', awaiting, 'open', 'Nothing waiting on the partner.')}
       ${sec('Costed — set the price', costed, 'open', 'Nothing to price.')}
       ${sec('Priced — not yet released', priced, 'open', 'Nothing to release.')}
@@ -89,18 +94,18 @@
       ${mailCard()}
     </div>`;
     const reload = () => load(host);
-    host.querySelectorAll('[data-price]').forEach(i => i.addEventListener('input', () => { const b = list.find(x => x.id === i.getAttribute('data-price')); const m = marginOf(b, Number(i.value)); const t = host.querySelector(`[data-margin="${b.id}"]`); if (t) { t.textContent = m == null ? '—' : m + '%'; t.className = 'bkr-m ' + (m == null ? '' : m < _floor ? 'low' : 'ok'); } }));
-    host.querySelectorAll('[data-savecost]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-savecost'); const v = host.querySelector(`[data-cost="${id}"]`).value; if (!v) return; try { await req('/bookings/' + id + '/cost', { method: 'POST', body: JSON.stringify({ cost_amount: v }) }); reload(); } catch (e) { alert(e.message); } });
-    host.querySelectorAll('[data-setprice]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-setprice'); const v = host.querySelector(`[data-price="${id}"]`).value; if (!v) return alert('Enter a price.'); const b = list.find(y => y.id === id); const m = marginOf(b, Number(v)); if (m != null && m < _floor && !confirm(`Margin ${m}% is below the ${_floor}% floor. Set it anyway?`)) return;
+    host.querySelectorAll('[data-price]').forEach(i => i.addEventListener('input', () => { const b = list.find(x => x.id === i.getAttribute('data-price')); const m = marginOf(b, Number(i.value)); const t = host.querySelector(`[data-margin="${b.id}"]`); if (t) { t.textContent = m == null ? '—' : m + '%'; t.className = 'bkr-m ' + (m == null ? '' : m < floorOf(b) ? 'low' : 'ok'); } }));
+    host.querySelectorAll('[data-savecost]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-savecost'); const v = host.querySelector(`[data-cost="${id}"]`).value; if (!v) return; try { await req('/bookings/' + id + '/cost', { method: 'POST', body: JSON.stringify({ cost_amount: v }) }, _clientOf[id]); reload(); } catch (e) { alert(e.message); } });
+    host.querySelectorAll('[data-setprice]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-setprice'); const v = host.querySelector(`[data-price="${id}"]`).value; if (!v) return alert('Enter a price.'); const b = list.find(y => y.id === id); const m = marginOf(b, Number(v)); if (m != null && m < floorOf(b) && !confirm(`Margin ${m}% is below the ${floorOf(b)}% floor. Set it anyway?`)) return;
       const body = { price_amount: v, price_note: b.price_note || 'all-in, door to door' }; const box = host.querySelector(`[data-lines="${id}"]`); if (box) { const g = (k) => box.querySelector(`[data-pl="${k}"]`).value; if (g('freight') !== '' || g('duty') !== '' || g('other') !== '') { body.price_freight = Number(g('freight')) || 0; body.price_duty = Number(g('duty')) || 0; body.price_other = Number(g('other')) || 0; const sum = body.price_freight + body.price_duty + body.price_other; if (Math.abs(sum - Number(v)) > 0.5) return alert(`The three lines add to ${sum.toLocaleString()}, the price is ${Number(v).toLocaleString()}.`); } }
-      try { await req('/bookings/' + id + '/quote', { method: 'POST', body: JSON.stringify(body) }); reload(); } catch (e) { alert(e.message); } });
+      try { await req('/bookings/' + id + '/quote', { method: 'POST', body: JSON.stringify(body) }, _clientOf[id]); reload(); } catch (e) { alert(e.message); } });
     // split the price across the three client lines in the proportions of the partner's legs (duty is a pass-through: whatever is typed there stays, the rest is shared)
     host.querySelectorAll('[data-split]').forEach(x => x.onclick = (e) => { e.preventDefault(); const id = x.getAttribute('data-split'); const b = list.find(y => y.id === id); const total = Number(host.querySelector(`[data-price="${id}"]`).value) || 0; const box = host.querySelector(`[data-lines="${id}"]`); if (!box || !total) return;
       const legs = (b.cost_legs_list || []).filter(l => l.amount > 0); const freightCost = legs.filter(l => ['carriage', 'origin'].includes(l.key)).reduce((a, l) => a + l.amount, 0); const allCost = legs.reduce((a, l) => a + l.amount, 0);
       const duty = Number(box.querySelector('[data-pl="duty"]').value) || 0; const rest = Math.max(0, total - duty); const share = allCost > 0 ? freightCost / allCost : 0.7; const freight = Math.round(rest * share); box.querySelector('[data-pl="freight"]').value = freight; box.querySelector('[data-pl="duty"]').value = duty; box.querySelector('[data-pl="other"]').value = rest - freight; });
     host.querySelectorAll('[data-lines] input').forEach(i => i.addEventListener('input', () => { const box = i.closest('[data-lines]'); const id = box.getAttribute('data-lines'); const total = Number(host.querySelector(`[data-price="${id}"]`).value) || 0; const sum = [...box.querySelectorAll('[data-pl]')].reduce((a, n) => a + (Number(n.value) || 0), 0); const el2 = box.querySelector('.sum'); if (el2) { el2.classList.toggle('bad', Math.abs(sum - total) > 0.5 && sum > 0); if (sum > 0 && Math.abs(sum - total) > 0.5) el2.firstChild.textContent = `lines add to ${sum.toLocaleString()} vs ${total.toLocaleString()} · `; } }));
-    host.querySelectorAll('[data-release]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-release'); const b = list.find(y => y.id === id); if (!confirm(`Release USD ${nf(b.price_amount)} to the client for ${b.ref}? They will be e-mailed to accept.`)) return; try { const r = await req('/bookings/' + id + '/release', { method: 'POST', body: '{}' }); if (r.notify && r.notify.skipped) alert('Released, but the client was not e-mailed: ' + r.notify.reason + '. Set client recipients below.'); reload(); } catch (e) { alert(e.message); } });
-    host.querySelectorAll('[data-open]').forEach(x => x.onclick = () => { const id = x.getAttribute('data-open'); const close = el('aqi-close'); if (close) close.click(); if (typeof window.show === 'function') window.show('#bookings/' + id); });
+    host.querySelectorAll('[data-release]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-release'); const b = list.find(y => y.id === id); if (!confirm(`Release USD ${nf(b.price_amount)} to the client for ${b.ref}? They will be e-mailed to accept.`)) return; try { const r = await req('/bookings/' + id + '/release', { method: 'POST', body: '{}' }, _clientOf[id]); if (r.notify && r.notify.skipped) alert('Released, but the client was not e-mailed: ' + r.notify.reason + '. Set client recipients below.'); reload(); } catch (e) { alert(e.message); } });
+    host.querySelectorAll('[data-open]').forEach(x => x.onclick = () => { const id = x.getAttribute('data-open'); const c = _clientOf[id]; if (c && window.pinpointClient && c !== window.pinpointClient && typeof window.pinpointSwitchClient === 'function') return window.pinpointSwitchClient(c, '#bookings/' + id); const close = el('aqi-close'); if (close) close.click(); if (typeof window.show === 'function') window.show('#bookings/' + id); });
   }
   window._bkReview = { load };
 })();

@@ -360,7 +360,7 @@ module.exports = function mountBookings(deps) {
   const RULE = (client) => { try { if (typeof clientRules === 'function') return clientRules(client); } catch (_) {} return { margin_floor_pct: Number(process.env.BOOKING_MARGIN_FLOOR_PCT) > 0 ? Number(process.env.BOOKING_MARGIN_FLOOR_PCT) : 15, pricing_hours: 24, docs_lead_days: 5, digest: 0, digest_hour: 7 }; };
   const MARGIN_FLOOR_OF = (client) => RULE(client).margin_floor_pct;   // below this, Quote Review warns before release
   // the client's products and purchase orders (booking_products.js): /products, /pos — before /:id
-  const PRODUCTS_ROUTER = require('./booking_products')({ db, authenticateRequest, requireBookings, writeOpLimiter, auditLog, curClient, log, PRODUCT_TYPES, TYPE_LABEL });
+  const PRODUCTS_ROUTER = require('./booking_products')({ db, authenticateRequest, requireBookings, writeOpLimiter, auditLog, curClient, log, PRODUCT_TYPES, TYPE_LABEL, r2, locate, who });
   const PRODUCTS = PRODUCTS_ROUTER._internals; router.use(PRODUCTS_ROUTER);
   router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, margin_floor_pct: MARGIN_FLOOR_OF(curClient()), rules: RULE(curClient()), port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
 
@@ -505,8 +505,20 @@ module.exports = function mountBookings(deps) {
   const DOCS_ROUTER = require('./booking_documents')({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient });
   DOCS = DOCS_ROUTER._internals; router.use(DOCS_ROUTER);
   // ── bookings ──
+  // ?all=1 (VelOzity staff): every client's bookings in one list — the Quote Review queue
+  function listFor(client, st, internal) {
+    const rows = db.prepare(`SELECT * FROM booking WHERE client_id = ? ${st ? 'AND status = ?' : ''} ORDER BY CASE status WHEN 'released' THEN 0 WHEN 'requested' THEN 1 WHEN 'quoted' THEN 1 WHEN 'draft' THEN 2 WHEN 'confirmed' THEN 3 ELSE 4 END, COALESCE(goods_ready_date, created_at) DESC`).all(...(st ? [client, st] : [client]));
+    const pk = db.prepare('SELECT booking_id, COUNT(*) n, MIN(ready_date) first_ready, SUM(CASE WHEN picked_up_at IS NOT NULL THEN 1 ELSE 0 END) done FROM booking_pickup WHERE client_id = ? GROUP BY booking_id').all(client); const pm = Object.fromEntries(pk.map(x => [x.booking_id, x]));
+    const ln = db.prepare('SELECT booking_id, COUNT(*) n FROM booking_line WHERE client_id = ? GROUP BY booking_id').all(client); const lm = Object.fromEntries(ln.map(x => [x.booking_id, x.n]));
+    let dm = {}; try { dm = Object.fromEntries(db.prepare(`SELECT booking_id, SUM(required) required, SUM(CASE WHEN required = 1 AND status <> 'missing' THEN 1 ELSE 0 END) done FROM booking_document WHERE client_id = ? GROUP BY booking_id`).all(client).map(x => [x.booking_id, { required: x.required, done: x.done, complete: x.required > 0 && x.done === x.required }])); } catch (_) {}
+    return rows.map(b => forClient({ ...b, equipment: J(b.equipment, []), delivery: J(b.delivery_json, null), delivery_json: undefined, pickups_n: (pm[b.id] || {}).n || 0, pickups_done: (pm[b.id] || {}).done || 0, lines_n: lm[b.id] || 0, documents: dm[b.id] || null }, internal));
+  }
   router.get('/', authenticateRequest, requireBookings, auditLog('view_bookings'), (req, res) => {
     const client = curClient(); const st = str(req.query.status);
+    if (String(req.query.all || '') === '1' && req.bookingsInternal) {
+      const clients = db.prepare(`SELECT client_id FROM client_capability WHERE capability = 'bookings' AND enabled = 1 AND client_id <> '__meta' ORDER BY client_id`).all().map(r => r.client_id);
+      return res.json({ bookings: clients.flatMap(c => listFor(c, st, true)), internal: true, clients, all: true });
+    }
     const rows = db.prepare(`SELECT * FROM booking WHERE client_id = ? ${st ? 'AND status = ?' : ''} ORDER BY CASE status WHEN 'released' THEN 0 WHEN 'requested' THEN 1 WHEN 'quoted' THEN 1 WHEN 'draft' THEN 2 WHEN 'confirmed' THEN 3 ELSE 4 END, COALESCE(goods_ready_date, created_at) DESC`).all(...(st ? [client, st] : [client]));
     const pk = db.prepare('SELECT booking_id, COUNT(*) n, MIN(ready_date) first_ready, SUM(CASE WHEN picked_up_at IS NOT NULL THEN 1 ELSE 0 END) done FROM booking_pickup WHERE client_id = ? GROUP BY booking_id').all(client); const pm = Object.fromEntries(pk.map(x => [x.booking_id, x]));
     const ln = db.prepare('SELECT booking_id, COUNT(*) n FROM booking_line WHERE client_id = ? GROUP BY booking_id').all(client); const lm = Object.fromEntries(ln.map(x => [x.booking_id, x.n]));

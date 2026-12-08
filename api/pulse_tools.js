@@ -275,6 +275,46 @@ module.exports = function makePulseTools(deps) {
       },
     },
     {
+      name: 'draft_booking',
+      description: 'Make a DRAFT booking for a door-to-door client from what the person has said: pickups (supplier name as in the address book, goods-ready date), lines (SKU or description, units, optional PO), delivery (address name, optional need-by date), mode (Sea or Air; sea load FCL with containers, or LCL). Nothing is submitted: the draft appears on the Bookings page for the person to review and submit. Returns the reference, the estimated dated plan and what is still missing. The person must approve before it runs.',
+      input_schema: { type: 'object', properties: {
+        pickups: { type: 'array', items: { type: 'object', properties: { supplier: { type: 'string', description: 'supplier / pickup address name as in the address book' }, ready_date: { type: 'string', description: 'YYYY-MM-DD the goods are ready' }, note: { type: 'string' } }, required: ['supplier'] } },
+        lines: { type: 'array', items: { type: 'object', properties: { sku: { type: 'string' }, description: { type: 'string' }, units: { type: 'number' }, po: { type: 'string' }, supplier: { type: 'string', description: 'which pickup this line is collected from, if more than one' } } } },
+        delivery: { type: 'string', description: 'delivery address name as in the address book; the DC if omitted and there is only one' },
+        need_by: { type: 'string', description: 'YYYY-MM-DD the goods are needed by' },
+        mode: { type: 'string', enum: ['Sea', 'Air'] }, load_type: { type: 'string', enum: ['FCL', 'LCL'] },
+        containers: { type: 'array', items: { type: 'object', properties: { size: { type: 'string', enum: ['20GP', '40GP', '40HQ', '45HQ'] }, qty: { type: 'number' } } } },
+        notes: { type: 'string' } }, required: ['pickups', 'lines'] },
+      tier: 'confirm', roles: ['admin', 'ops', 'client'], write: true,
+      summary: (a) => `Draft a ${a.mode || 'sea'} booking: ${(a.lines || []).map(l => `${l.units ? l.units + ' × ' : ''}${l.sku || l.description || 'goods'}`).join(', ')} from ${(a.pickups || []).map(p => p.supplier).join(' + ')}${a.need_by ? `, needed by ${a.need_by}` : ''}`,
+      async run(a, ctx) {
+        const ad = await callRoute(ctx, 'GET', '/bookings/addresses'); if (!ad.ok) return { error: ad.error === 'not_found' ? 'Bookings are not switched on for this client.' : ad.error };
+        const addrs = ad.data.addresses || []; const key = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const find = (name, kinds) => { const k = key(name); if (!k) return null; const pool = addrs.filter(x => kinds.includes(x.kind) || x.kind === 'both'); return pool.find(x => key(x.name) === k || key(x.company) === k) || pool.find(x => key(x.name).includes(k) || k.includes(key(x.name))) || null; };
+        const missing = []; const pickups = [];
+        for (const p of (a.pickups || [])) { const hit = find(p.supplier, ['pickup']); if (!hit) { missing.push(`supplier "${p.supplier}" is not in the address book — add it under Catalogue → Suppliers (name, address, contact e-mail)`); continue; } pickups.push({ id: 'p' + (pickups.length + 1), address_id: hit.id, ready_date: p.ready_date && ymdOk(p.ready_date) ? p.ready_date : null, ready_note: p.note || null, _name: hit.name }); }
+        if (!pickups.length) return { error: 'No pickup could be matched. ' + missing.join('; ') };
+        let delivery = null; const dels = addrs.filter(x => x.kind === 'delivery' || x.kind === 'both'); if (a.delivery) delivery = find(a.delivery, ['delivery']); if (!delivery && dels.length === 1) delivery = dels[0]; if (!delivery) missing.push(a.delivery ? `delivery address "${a.delivery}" is not in the address book` : `which delivery address (${dels.map(d => d.name).join(', ') || 'none in the address book yet'})`);
+        const pr = await callRoute(ctx, 'GET', '/bookings/products'); const products = pr.ok ? (pr.data.products || []) : [];
+        const lines = (a.lines || []).map(l => { const k = key(l.sku || l.description); const prod = products.find(x => key(x.sku_code) === k || key(x.description) === k) || products.find(x => k && (key(x.description).includes(k) || key(x.sku_code).includes(k))) || null;
+          const pk = l.supplier ? pickups.find(p => key(p._name) === key(l.supplier) || key(p._name).includes(key(l.supplier))) : (prod && prod.address_id ? pickups.find(p => p.address_id === prod.address_id) : null);
+          return { pickup_id: (pk || pickups[0]).id, po_number: l.po || null, sku_code: l.sku || (prod && prod.sku_code) || null, description: l.description || (prod && prod.description) || null, product_type: prod ? prod.product_type : null, brand: prod ? prod.brand : null, units: l.units != null ? Number(l.units) : null,
+            cartons: prod && prod.units_per_carton && l.units ? Math.ceil(l.units / prod.units_per_carton) : null, weight_kg: prod && prod.kg_per_unit && l.units ? Math.round(prod.kg_per_unit * l.units * 10) / 10 : null, cbm: prod && prod.cbm_per_unit && l.units ? Math.round(prod.cbm_per_unit * l.units * 100) / 100 : null, _known: !!prod }; });
+        if (!lines.length) missing.push('at least one line (what, and how many units)'); for (const l of lines) if (!l.units) missing.push(`units for ${l.sku_code || l.description || 'the line'}`);
+        const mode = a.mode === 'Air' ? 'Air' : 'Sea'; const load = mode === 'Sea' ? (a.load_type === 'LCL' ? 'LCL' : 'FCL') : null;
+        const equipment = mode === 'Sea' && load === 'FCL' ? ((a.containers || []).length ? a.containers.map(c => ({ size_ft: c.size, qty: Number(c.qty) || 1 })) : [{ size_ft: '40HQ', qty: 1 }]) : [];
+        // pickup ids on the booking are its own: map address → the pickup index the route assigns (by address_id order)
+        const body = { mode, load_type: load, equipment, need_by_date: a.need_by && ymdOk(a.need_by) ? a.need_by : null, delivery_address_id: delivery ? delivery.id : null, pickups: pickups.map(p => ({ id: p.id, address_id: p.address_id, ready_date: p.ready_date, ready_note: p.ready_note })), lines: lines.map(l => { const { _known, ...rest } = l; return rest; }), notes: a.notes ? `Booked with Pulse. ${a.notes}` : 'Booked with Pulse.' };
+        const r = await callRoute(ctx, 'POST', '/bookings', body); if (!r.ok) return { error: r.error };
+        const b = r.data.booking; let plan = null; try { const pl = await callRoute(ctx, 'GET', '/bookings/' + b.id + '/plan'); if (pl.ok) plan = pl.data.plan; } catch (_) {}
+        const still = [...missing, ...((r.data.submit_errors || []).filter(x => !missing.some(m => m.includes(x))))];
+        return { ok: true, receipt: `${b.ref} drafted — ${lines.length} line${lines.length === 1 ? '' : 's'}, ${lines.reduce((x, l) => x + (l.units || 0), 0)} units, ${pickups.length} pickup${pickups.length === 1 ? '' : 's'}${still.length ? ' · still needed: ' + still.join('; ') : ' · ready to submit'}`,
+          ref: b.ref, status: b.status, unknown_products: lines.filter(l => !l._known).map(l => l.sku_code || l.description), still_needed: still,
+          plan: plan && plan.stages ? { estimated: true, stages: plan.stages.map(s => ({ stage: s.label, date: s.date })), lands: (plan.stages.slice(-1)[0] || {}).date, in_time: plan.need_by ? !plan.late : null, transit_days: plan.transit_days } : null,
+          next: still.length ? 'Fill in what is still needed on the Bookings page, then submit.' : 'Review it on the Bookings page and submit; VelOzity prices it from there.' };
+      },
+    },
+    {
       name: 'get_quote_intel',
       description: 'Pricing intelligence for one air quote (internal only): partner cost against the vendor\'s history, the client\'s usual sell per kg and per unit, the win curve by price position, the ceiling (lowest price the client has declined), and priced options — rate card, hold the average, best expected margin — each with sell, markup, gross margin, /kg and win likelihood. Use it for "what should we charge", "is this a margin opportunity", "what if we go 20%". Never do the arithmetic yourself; quote these figures. Sell and margin figures are never for the client or the partner.',
       input_schema: { type: 'object', properties: { ref: { type: 'string', description: 'quote reference like AQ-2611-003, or the quote id' } }, required: ['ref'] },
