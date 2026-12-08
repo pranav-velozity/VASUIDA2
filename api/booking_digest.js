@@ -28,8 +28,8 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
   const nf = (n) => Number(n || 0).toLocaleString('en-AU');
 
   // ── the facts ──
-  function build(client) {
-    const d = dashboardData(client, false);
+  async function build(client) {
+    const d = await dashboardData(client, false);
     const ex = d.exceptions || []; const items = d.items || [];
     const OWNER = { client: 'you', velozity: 'VelOzity', partner: 'VelOzity' };   // the partner is never named to the client
     const KIND = { decision: 'Your decision', pricing: 'Pricing', needby: 'Need-by', pickup: 'Pickup', documents: 'Documents', container: 'Container', hold: 'Hold', late: 'Late' };
@@ -103,7 +103,7 @@ Write only the bullets.`;
     const o = opts || {}; const R = rules(client); const day = sydDay();
     if (!o.force && !R.digest) return { client, skipped: 'digest off' };
     if (!o.force && db.prepare('SELECT 1 x FROM digest_run WHERE client_id = ? AND day = ? AND status = ?').get(client, day, 'sent')) return { client, skipped: 'already sent today' };
-    const f = build(client);
+    const f = await build(client);
     const monday = sydDow() === 'Mon';
     if (!o.force && !f.has_news && !monday) return { client, skipped: 'nothing to say (not Monday)' };
     if (!f.moving.length && !f.waiting.length && !f.exceptions.length && !o.force) return { client, skipped: 'no live bookings' };
@@ -130,7 +130,7 @@ Write only the bullets.`;
     catch (e) { (log || console).error('[digest] run', e); res.status(500).json({ error: String(e.message || e) }); }
   });
   router.get('/preview', authenticateRequest, requireInternalOrg, auditLog('booking_digest_preview'), async (req, res) => {
-    try { const client = String(req.query.client || '').trim().toUpperCase(); if (!client) return res.status(400).json({ error: 'client' }); const f = build(client); const n = await note(f); res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.send(`<!doctype html><title>Digest · ${esc(client)}</title>` + html(f, n)); }
+    try { const client = String(req.query.client || '').trim().toUpperCase(); if (!client) return res.status(400).json({ error: 'client' }); const f = await build(client); const n = await note(f); res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.send(`<!doctype html><title>Digest · ${esc(client)}</title>` + html(f, n)); }
     catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
   router.get('/status', authenticateRequest, requireInternalOrg, (req, res) => { res.json({ sydney_hour: sydHour(), sydney_day: sydDay(), runs: db.prepare('SELECT * FROM digest_run ORDER BY sent_at DESC LIMIT 30').all() }); });

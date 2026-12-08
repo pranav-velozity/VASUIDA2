@@ -195,5 +195,61 @@
     return `<div class="bkc-boxes">${(u.boxes || []).map(box).join('')}</div><div class="bkc-sum"><b>${(u.cbm || 0).toFixed(1)} cbm</b> of ${u.capacity_cbm} · <b>${nf(u.kg)} kg</b> of ${nf(u.capacity_kg)} · ${u.fill_pct == null ? '' : `<b>${u.fill_pct}%</b> full`}${u.over_cbm ? ` · <span class="warn">over by ${u.over_cbm} cbm</span>` : ''}${u.over_kg ? ` · <span class="warn">over by ${nf(u.over_kg)} kg</span>` : ''}${u.suggestion ? ` · <span class="tip">${esc(u.suggestion)}</span>` : ''}</div>`;
   }
 
-  window.BookingCanvas = { draw, strip, verdict, boxes, seaRoute, airRoute, styles };
+  // ── every booked journey on one map (Command & Control) ──
+  // journeys = [{ id, ref, state, mode, pickups:[{name,ll,done}], delivery:{name,ll}, origin:{code,name,ll}, dest:{code,name,ll},
+  //               progress:{leg,frac,day,of}, last_event:{label,at} }]; opts = { focus:id, onFocus(id), height }
+  // state → colour: not_accepted grey dashed · booked white outline · on_time lime · at_risk amber · late red (static).
+  const STATE_COL = { not_accepted: '#8E8E93', booked: '#F5F5F7', on_time: C.lime, at_risk: C.amber, late: C.red };
+  async function drawMany(host, journeys, opts) {
+    styles(); opts = opts || {}; host.classList.add('bkc'); host.style.height = (opts.height || 460) + 'px';
+    if (!host.querySelector('canvas')) host.innerHTML = `<div class="loading">Drawing the journeys…</div>`;
+    try { await libs(); } catch (e) { host.innerHTML = `<div class="loading">Map unavailable.</div>`; return { destroy() {} }; }
+    if (!host.isConnected) return { destroy() {} };
+    const w = host.clientWidth, h = host.clientHeight; if (!w || !h) return { destroy() {} };
+    const pts = []; const push = (ll) => { if (ll && Number.isFinite(ll[0]) && Number.isFinite(ll[1])) pts.push(ll); };
+    for (const j of journeys) { (j.pickups || []).forEach(p => push(p.ll)); push(j.origin && j.origin.ll); push(j.dest && j.dest.ll); push(j.delivery && j.delivery.ll); }
+    const fit = pts.length >= 2 ? pts : [[96, 31], [158, -41]];
+    let rot = 0; const lons = fit.map(p => p[0]); if (Math.max(...lons) - Math.min(...lons) > 180) { const sh = lons.map(l => l < 0 ? l + 360 : l); rot = -(sh.reduce((a, b) => a + b, 0) / sh.length); }
+    const proj = d3.geoMercator().rotate([rot, 0]).fitExtent([[40, 56], [w - 40, h - 52]], { type: 'MultiPoint', coordinates: fit });
+    const dpr = window.devicePixelRatio || 1; const cv = document.createElement('canvas'); cv.width = w * dpr; cv.height = h * dpr; cv.style.cssText = `width:${w}px;height:${h}px`;
+    const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr); ctx.fillStyle = C.sea; ctx.fillRect(0, 0, w, h);
+    const gp = d3.geoPath(proj, ctx); ctx.beginPath(); gp(_land); ctx.fillStyle = C.land; ctx.fill(); ctx.strokeStyle = C.landLine; ctx.lineWidth = 1; ctx.stroke();
+    ctx.beginPath(); gp(d3.geoGraticule().step([10, 10])()); ctx.strokeStyle = 'rgba(255,255,255,.035)'; ctx.lineWidth = .5; ctx.stroke();
+    const NS = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('width', w); svg.setAttribute('height', h);
+    const el = (tag, attrs, parent) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) if (v != null) n.setAttribute(k, v); (parent || svg).appendChild(n); return n; };
+    const P = (ll) => proj(ll); const pathD = (ll) => 'M' + ll.map(q => { const p = P(q); return p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' L');
+    const focus = opts.focus || null; const ordered = journeys.slice().sort((a, b) => (a.id === focus) - (b.id === focus));   // focused drawn last, on top
+    const placed = []; const row = (x, y, hgt) => { let yy = y; for (let g = 0; g < 12; g++) { const hit = placed.find(b => Math.abs(b.x - x) < 170 && yy < b.y + b.h && yy + hgt > b.y); if (!hit) break; yy = hit.y + hit.h + 2; } placed.push({ x, y: yy, h: hgt }); return yy; };
+    const seenPort = new Set(), seenDc = new Set();
+    for (const j of ordered) {
+      const on = !focus || j.id === focus; const col = STATE_COL[j.state] || '#fff'; const air = j.mode === 'Air'; const dim = on ? 1 : .35;
+      const g = el('g', { class: 'journey', 'data-id': j.id || '', style: 'cursor:pointer' }); const o = j.origin && j.origin.ll, d = j.dest && j.dest.ll;
+      const legs = []; for (const p of (j.pickups || [])) if (p.ll && o) legs.push({ kind: 'road', ll: [p.ll, o] }); if (o && d) legs.push({ kind: air ? 'air' : 'sea', ll: air ? airRoute(o, d) : seaRoute(o, d) }); if (d && j.delivery && j.delivery.ll) legs.push({ kind: 'road', ll: [d, j.delivery.ll] });
+      let seaPath = null;
+      for (const leg of legs) { const dd = pathD(leg.ll); el('path', { d: dd, fill: 'none', stroke: 'rgba(0,0,0,.35)', 'stroke-width': leg.kind === 'road' ? 4 : 7, 'stroke-linecap': 'round' }, g);
+        const base = el('path', { d: dd, fill: 'none', stroke: col, opacity: dim, 'stroke-width': leg.kind === 'road' ? 1.3 : (on ? 2.4 : 1.6), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-dasharray': j.state === 'not_accepted' ? '3 6' : j.state === 'booked' ? '6 6' : null }, g); if (leg.kind !== 'road') seaPath = base; }
+      // where the goods are: on the sea leg at progress.frac, else at the port or the pickup
+      const pr = j.progress || { leg: 'before', frac: 0 }; let at = null;
+      if (seaPath && pr.leg === 'depart') { const L = seaPath.getTotalLength ? seaPath.getTotalLength() : 0; const q = L ? seaPath.getPointAtLength(L * Math.max(0, Math.min(1, pr.frac))) : null; if (q) at = [q.x, q.y]; }
+      else if (['gate', 'arrive', 'cleared'].includes(pr.leg)) { const port = pr.leg === 'gate' ? o : d; if (port) at = P(port); }
+      if (at && on && j.state !== 'not_accepted' && j.state !== 'booked') { const mg = el('g', { transform: `translate(${at[0].toFixed(1)},${at[1].toFixed(1)})` }, g); el('circle', { r: 10, fill: C.ink, stroke: col, 'stroke-width': 2 }, mg); if (j.state !== 'late') { el('circle', { class: 'ring', r: 10, fill: 'none', stroke: col, 'stroke-width': 1.5 }, mg); }
+        const ic = el('g', { transform: 'translate(-6.5,-6.5) scale(.54)', fill: 'none', stroke: '#fff', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, mg); el('path', { d: pr.leg === 'depart' ? (air ? 'M3 14l8-2 4-8h2l-2 8 6 2v2l-6-1-2 5h-2l1-5-8 1z' : 'M3 17l2 3h14l2-3M4 17l1-5h14l1 5M7 12V8h10v4M12 8V5h3') : 'M1 7h12v9H1zM13 10h5l3 3v3h-8z' }, ic);
+        if (j.id === focus && pr.leg === 'depart') { const t = el('text', { x: 0, y: 24, fill: col, 'font-size': 10, 'font-weight': 600, 'text-anchor': 'middle', 'font-family': 'Inter, sans-serif' }, mg); t.textContent = `day ${pr.day} of ${pr.of}`; } }
+      // pickups
+      for (const p of (j.pickups || [])) { if (!p.ll) continue; const q = P(p.ll); const pg = el('g', { transform: `translate(${q[0].toFixed(1)},${q[1].toFixed(1)})`, opacity: dim }, g);
+        if (j.state === 'booked') el('circle', { r: 5, fill: C.ink, stroke: '#F5F5F7', 'stroke-width': 1.5 }, pg); else el('circle', { r: 5, fill: col, stroke: C.ink, 'stroke-width': 1.5 }, pg);
+        if (on) { const right = q[0] < w * .6; const ly = row(q[0] + (right ? 10 : -10), q[1] - 12, 24) - q[1]; const t = el('text', { x: right ? 10 : -10, y: ly + 9, fill: '#fff', 'font-size': 11, 'font-weight': 600, 'text-anchor': right ? 'start' : 'end', 'font-family': 'Inter, sans-serif' }, pg); t.textContent = (j.ref ? j.ref + ' · ' : '') + (p.name || 'Pickup');
+          const sub = el('text', { x: right ? 10 : -10, y: ly + 21, fill: col === '#F5F5F7' ? C.label : col, 'font-size': 9.5, 'text-anchor': right ? 'start' : 'end', 'font-family': 'Inter, sans-serif' }, pg); sub.textContent = j.caption || ''; } }
+      // ports (once each) and the DC (once)
+      for (const port of [j.origin, j.dest]) { if (!port || !port.ll) continue; const key = port.code || port.name; if (seenPort.has(key)) continue; seenPort.add(key); const q = P(port.ll); el('circle', { cx: q[0], cy: q[1], r: 3.5, fill: '#fff', opacity: .9 }); const right = q[0] < w * .6; const ly = row(q[0] + (right ? 9 : -9), q[1] - 5, 12); const t = el('text', { x: q[0] + (right ? 9 : -9), y: ly + 9, fill: C.label, 'font-size': 10, 'text-anchor': right ? 'start' : 'end', 'font-family': 'Inter, sans-serif' }); t.textContent = port.code || port.name; }
+      if (j.delivery && j.delivery.ll) { const key = j.delivery.ll.join(','); if (!seenDc.has(key)) { seenDc.add(key); const q = P(j.delivery.ll); const dg = el('g', { transform: `translate(${q[0].toFixed(1)},${q[1].toFixed(1)})` }); el('circle', { r: 6.5, fill: C.wine, stroke: '#fff', 'stroke-width': 1.5 }, dg); const right = q[0] < w * .6; const ly = row(q[0] + (right ? 11 : -11), q[1] - 6, 14) - q[1]; const t = el('text', { x: right ? 11 : -11, y: ly + 10, fill: '#fff', 'font-size': 11, 'font-weight': 600, 'text-anchor': right ? 'start' : 'end', 'font-family': 'Inter, sans-serif' }, dg); t.textContent = j.delivery.name || 'Delivery'; } }
+      if (typeof opts.onFocus === 'function') g.addEventListener('click', () => opts.onFocus(j.id));
+    }
+    host.innerHTML = ''; host.appendChild(cv); host.appendChild(svg);
+    const lg = document.createElement('div'); lg.className = 'legend'; lg.innerHTML = `<span><i style="background:${STATE_COL.not_accepted}"></i>not accepted</span><span><i style="background:${C.ink};border:1.5px solid #F5F5F7;box-sizing:border-box"></i>booked</span><span><i style="background:${C.lime}"></i>on time</span><span><i style="background:${C.amber}"></i>at risk · awaiting</span><span><i style="background:${C.red}"></i>late</span>`; host.appendChild(lg);
+    if (!opts.noNote) { const note = document.createElement('div'); note.className = 'note'; note.textContent = 'Click a journey to focus it. Positions are approximate; dates estimated from the lane until a container is booked.'; host.appendChild(note); }
+    return { destroy() { host.innerHTML = ''; } };
+  }
+
+  window.BookingCanvas = { draw, drawMany, strip, verdict, boxes, seaRoute, airRoute, styles, STATE_COL };
 })();
