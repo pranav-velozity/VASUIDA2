@@ -87,7 +87,7 @@
   const PM = (title) => `<span class="pm" title="${esc(title || 'Written by Pulse')}"></span>`;
 
   // ── nav + route ──
-  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings'];
+  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-pickups'];
   function injectNav() {
     if (el('nav-home')) { gateNav(); return; } const nav = el('pn-nav-items'); if (!nav) return;
     const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-home'; a.href = '#home'; a.textContent = 'Dashboard'; a.style.display = 'none';
