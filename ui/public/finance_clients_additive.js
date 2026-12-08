@@ -38,13 +38,13 @@
     document.head.appendChild(s);
   }
 
-  let _host = null, _data = null, _lanes = null, _flash = null, _used = [], _q = '';   // _flash: [id, text, cls] shown once after a re-render
+  let _host = null, _data = null, _lanes = null, _flash = null, _used = [], _q = '', _duty = null;   // _flash: [id, text, cls] shown once after a re-render
   const client = () => window.pinpointClient || 'ICONIC';
   const isAdmin = () => /admin/.test(String(window._pnRoleKey || document.body.getAttribute('data-role') || ''));
 
   async function render(host) {
     styles(); _host = host; host.innerHTML = `<div style="padding:24px;color:${C.mute};font-size:12px">Loading…</div>`;
-    try { const [ms, ln, bk] = await Promise.all([req('/mail-settings'), req('/bookings/lanes').catch(() => ({ lanes: [] })), req('/bookings').catch(() => ({ bookings: [] }))]); _data = ms; _lanes = ln.lanes || []; _used = [...new Set((bk.bookings || []).map(b => `${b.mode}|${b.origin_port}|${b.dest_port}`))]; }
+    try { const [ms, ln, bk] = await Promise.all([req('/mail-settings'), req('/bookings/lanes').catch(() => ({ lanes: [] })), req('/bookings').catch(() => ({ bookings: [] }))]); _data = ms; _lanes = ln.lanes || []; _used = [...new Set((bk.bookings || []).map(b => `${b.mode}|${b.origin_port}|${b.dest_port}`))]; _duty = await req('/bookings/duty-rates?client=' + encodeURIComponent(client())).catch(() => null); }
     catch (e) { host.innerHTML = `<div style="padding:24px;color:${C.wine};font-size:12px">${esc(e.message)}</div>`; return; }
     paint();
   }
@@ -71,6 +71,10 @@
         <div class="fc-g g3">${cat.map(ruleRow).join('')}</div>
         <div style="display:flex;gap:10px;align-items:center;margin-top:12px"><button class="fc-btn wine" id="fc-rules-save">Save rules</button><span id="fc-rules-msg" class="fc-msg" style="margin:0"></span></div>
       </div>
+      <div class="fc-card"><h3>Duty rates · ${esc(cid)} <small>import duty by HS prefix for this client's estimate (longest prefix wins). Blank = built-in general rate by chapter; goods from an FTA partner are shown duty-free with a certificate of origin. GST ${_duty && _duty.gst_pct || 10}% on top.</small></h3>
+        <table class="fc-tbl" id="fc-duty-tbl"><thead><tr><th>HS prefix</th><th class="r">Rate %</th><th>Note</th><th></th></tr></thead><tbody>${((_duty && _duty.rates) || []).map(r => `<tr><td><input data-dhs value="${esc(r.hs_prefix)}" style="width:110px"></td><td class="r"><input data-dpct type="number" min="0" max="100" step="0.5" value="${esc(r.pct)}" style="width:70px;text-align:right"></td><td><input data-dnote value="${esc(r.note || '')}" style="width:100%"></td><td><button class="fc-btn ghost" data-drm>remove</button></td></tr>`).join('')}<tr class="new"><td><input data-dhs placeholder="e.g. 6110" style="width:110px"></td><td class="r"><input data-dpct type="number" min="0" max="100" step="0.5" placeholder="5" style="width:70px;text-align:right"></td><td><input data-dnote placeholder="why — e.g. TCO, by-law, broker advice" style="width:100%"></td><td></td></tr></tbody></table>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:12px"><button class="fc-btn wine" id="fc-duty-save">Save duty rates</button><span id="fc-duty-msg" class="fc-msg" style="margin:0"></span></div>
+      </div>
       <div class="fc-card"><h3>Pages · ${esc(cid)} <small>what this client's menu shows. ${isAdmin() ? 'Changes apply at the client\'s next page load.' : 'Admins can change these.'}</small></h3>
         <div class="fc-pg">${(c.pages || []).map(p => `<label class="${p.on ? '' : 'off'}"><input type="checkbox" data-page="${esc(p.key)}" ${p.on ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}><div><b>${esc(p.label)}</b><span>${esc(p.hint)}</span></div></label>`).join('')}</div>
         <div style="display:flex;gap:10px;align-items:center;margin-top:12px"><button class="fc-btn wine" id="fc-pages-save" ${isAdmin() ? '' : 'disabled'}>Save pages</button><span id="fc-pages-msg" class="fc-msg" style="margin:0"></span></div>
@@ -87,6 +91,10 @@
     if (_flash) { msg(..._flash); _flash = null; }
     const g = (id) => host.querySelector('#' + id);
     g('fc-mail-save').onclick = async () => { try { await req('/mail-settings/' + cid, { method: 'PUT', body: JSON.stringify({ from_addr: g('fc-from').value, internal_to: g('fc-int').value, client_to: g('fc-cli').value, partner_to: g('fc-par').value, partner_name: g('fc-parname').value }) }); _flash = ['fc-mail-msg', 'Saved.', 'ok']; await render(host); } catch (e) { msg('fc-mail-msg', e.message, 'err'); } };
+    host.querySelectorAll('[data-drm]').forEach(b => b.onclick = () => b.closest('tr').remove());
+    g('fc-duty-save').onclick = async () => { const rates = [...host.querySelectorAll('#fc-duty-tbl tbody tr')].map(tr => ({ hs_prefix: tr.querySelector('[data-dhs]').value.trim(), pct: tr.querySelector('[data-dpct]').value, note: tr.querySelector('[data-dnote]').value })).filter(r => r.hs_prefix);
+      const removed = ((_duty && _duty.rates) || []).filter(r => !rates.some(x => x.hs_prefix.replace(/\D/g, '') === r.hs_prefix)).map(r => ({ hs_prefix: r.hs_prefix, remove: true }));
+      try { await req('/bookings/duty-rates?client=' + encodeURIComponent(cid), { method: 'PUT', body: JSON.stringify({ rates: rates.concat(removed) }) }); _flash = ['fc-duty-msg', 'Saved.', 'ok']; await render(host); } catch (e) { msg('fc-duty-msg', e.message, 'err'); } };
     g('fc-rules-save').onclick = async () => { const body = {}; host.querySelectorAll('[data-rule]').forEach(i => { body[i.getAttribute('data-rule')] = i.type === 'checkbox' ? (i.checked ? 1 : 0) : (i.value === '' ? null : Number(i.value)); });
       try { await req('/mail-settings/' + cid + '/rules', { method: 'PUT', body: JSON.stringify(body) }); _flash = ['fc-rules-msg', 'Saved.', 'ok']; await render(host); } catch (e) { msg('fc-rules-msg', e.message, 'err'); } };
     host.querySelectorAll('[data-rule][type="checkbox"]').forEach(i => i.addEventListener('change', () => { i.parentNode.lastChild.textContent = i.checked ? ' on' : ' off'; }));
