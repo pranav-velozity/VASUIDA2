@@ -168,7 +168,7 @@
       if (h && h !== '#' && h !== '#week-hub' && h !== '#dashboard') { _landed = active; return; }
       if (caps.includes('week_hub')) { _landed = active; return; }
       _landed = active;
-      let target = caps.includes('freight_d2d') ? '#d2d' : null;
+      let target = caps.includes('dashboard') ? '#home' : caps.includes('freight_d2d') ? '#d2d' : null;
       if (!target) { const first = [...document.querySelectorAll('#pn-nav-items a.pn-nav-item[href^="#"]')].find(a => a.id !== 'nav-weekhub' && a.getBoundingClientRect().width > 0 && getComputedStyle(a).display !== 'none'); target = first ? first.getAttribute('href') : null; }
       if (target && typeof window.show === 'function') setTimeout(() => { try { window.show(target); } catch (e) {} }, 120);
     } catch (e) {}

@@ -123,8 +123,17 @@
 
   // ── nav + route ──
   // v4: no top-nav item. Supplier performance lives under Reports & Downloads as its own section card.
+  // Door-to-door clients (capability 'dashboard') get Performance on the top menu, after Bookings;
+  // everyone else reaches it from Reports & Downloads as before.
+  function topNav() {
+    const caps = window.pinpointCaps; const want = Array.isArray(caps) && caps.includes('dashboard');
+    let a = el('nav-performance');
+    if (!want) { if (a && a.style.display !== 'none') a.style.display = 'none'; return; }
+    if (!a) { const after = el('nav-bookings') || el('nav-products') || el('nav-map'); if (!after) return; a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-performance'; a.href = '#performance'; a.textContent = 'Performance'; a.onclick = (e) => { e.preventDefault(); window.show('#performance'); }; after.insertAdjacentElement('afterend', a); }
+    if (a.style.display !== '') a.style.display = '';
+  }
   function injectNav() {
-    const stale = el('nav-performance'); if (stale) stale.remove();
+    topNav();
     const page = el('page-reports'); if (!page || el('rp-supplier-performance')) return;
     const anchor = page.querySelector('#rp-week-header'); if (!anchor) return;
     const card = document.createElement('div'); card.id = 'rp-supplier-performance';
@@ -154,7 +163,7 @@
         if (typeof window.hideReceivingPage === 'function') { try { window.hideReceivingPage(); } catch (_) {} }
         if (location.hash !== '#performance') history.replaceState(null, '', '#performance');
         const s = section(); s.classList.remove('hidden'); s.style.display = 'block';
-        document.querySelectorAll('.pn-nav-item').forEach(x => x.classList.remove('active')); const n = el('nav-reports'); if (n) n.classList.add('active');
+        document.querySelectorAll('.pn-nav-item').forEach(x => x.classList.remove('active')); const np = el('nav-performance'); const n = np && np.style.display !== 'none' ? np : el('nav-reports'); if (n) n.classList.add('active');
         _isOpen = true; open().catch(e => console.error('[performance] open failed', e));
         return;
       }

@@ -930,6 +930,16 @@ CREATE TABLE IF NOT EXISTS role_alias (
     console.log('[caps] v9 — door-to-door hub back on for GRBA (its home page)');
   }
 
+  // v10 — the bookings-based Dashboard is the door-to-door home page; the pilot hub is retired for good.
+  const capsV10 = db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='caps_v10'`).get();
+  if (!capsV10) {
+    const setCap = db.prepare(`INSERT INTO client_capability (client_id, capability, enabled) VALUES (?,?,?) ON CONFLICT(client_id, capability) DO UPDATE SET enabled=excluded.enabled`);
+    for (const c of ['GRBA', 'VOZ']) setCap.run(c, 'dashboard', 1);
+    db.prepare(`UPDATE client_capability SET enabled = 0 WHERE capability = 'freight_d2d'`).run();
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta','caps_v10',1)`).run();
+    console.log('[caps] v10 — Dashboard on for GRBA and VOZ; door-to-door hub retired');
+  }
+
   ins(`INSERT OR IGNORE INTO role_alias (clerk_role,role) VALUES (?,?)`, [
     ['org:admin_auth','admin'],
     ['org:member','ops'],          // legacy 'member'
@@ -6247,9 +6257,11 @@ app.get('/report/stock-status',
     const toWS   = to ? String(to).slice(0, 10) : fromWS;
 
     // ── 1. Collect all plan weeks in range ──
+    // Scoped to the active client: plans now hold more than one client's weeks (bookings write GRBA's).
+    const _ssClient = curClient();
     const allPlanWeeks = db.prepare(
-      `SELECT week_start, data FROM plans WHERE week_start >= ? AND week_start <= ? ORDER BY week_start`
-    ).all(fromWS, toWS);
+      `SELECT week_start, data FROM plans WHERE week_start >= ? AND week_start <= ? AND client_id = ? ORDER BY week_start`
+    ).all(fromWS, toWS, _ssClient);
 
     // Build PO × SKU map from plan — aggregate across weeks, one row per PO+SKU
     // poSku: key=`${po}||${sku}` → { po, sku, supplier, zendesk, freight, facility, planned, week_start (earliest) }
@@ -6301,8 +6313,9 @@ app.get('/report/stock-status',
         AND date_local >= ? AND date_local <= ?
         AND TRIM(COALESCE(po_number,'')) <> ''
         AND TRIM(COALESCE(sku_code,'')) <> ''
+        AND client_id = ?
       GROUP BY po_number, sku_code
-    `).all(fromWS, toWE);
+    `).all(fromWS, toWE, _ssClient);
     const appliedMap = new Map(); // `po||sku` → units
     for (const r of appliedRows) {
       appliedMap.set(`${String(r.po).trim()}||${String(r.sku).trim()}`, Number(r.units || 0));
@@ -6314,7 +6327,8 @@ app.get('/report/stock-status',
       FROM receiving
       WHERE week_start >= ? AND week_start <= ?
         AND TRIM(COALESCE(po_number,'')) <> ''
-    `).all(fromWS, toWS);
+        AND client_id = ?
+    `).all(fromWS, toWS, _ssClient);
     const receivingMap = new Map(); // po → { date, cartons }
     for (const r of receivingRows) {
       const po = String(r.po_number || '').trim();
@@ -20569,7 +20583,10 @@ app.post('/products/status/email', authenticateRequest, requireClientOrInternal,
 
 // ── Bookings: a client's ask (pickups, delivery, lines), costed by the forwarder through a one-use link,
 // priced and confirmed by VelOzity; confirmation writes the week's plan rows. Capability 'bookings'.
-app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor }));
+// Per-client mail settings: who booking / exception / summary mail is from and goes to, per client. VelOzity-only routes.
+const clientMail = require('./client_mail')({ express, db, authenticateRequest, requireInternalOrg, auditLog, writeOpLimiter, parseEmailList });
+app.use('/mail-settings', clientMail);
+app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, consignments: consignmentRoutes._internals || {} }));
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,

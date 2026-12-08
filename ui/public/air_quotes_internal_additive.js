@@ -932,6 +932,7 @@
             <button data-qtab="air" class="on">Air</button>
             <button data-qtab="sea">Sea</button>
             <button data-qtab="requests">Requests</button>
+            <button data-qtab="bookings">Bookings</button>
           </div>
           <button class="aqi-x" id="aqi-close">&times;</button>
         </div>
@@ -949,7 +950,7 @@
       // Air is a priced quote with a client decision behind it; sea is weekly cost capture
       // with no client in it at all. Same screen, different question.
       // Requests: door-to-door requests (sea + air options) — review module, internal only.
-      if (v === 'sea') loadSea(); else if (v === 'requests') { const b = el('aqi-body'); if (window._rqReview) window._rqReview.load(b); else if (b) b.innerHTML = '<div class="aqi-none">Request review module not loaded — hard-refresh.</div>'; } else load();
+      if (v === 'sea') loadSea(); else if (v === 'bookings') { const b = el('aqi-body'); if (window._bkReview) window._bkReview.load(b); else if (b) b.innerHTML = '<div class="aqi-none">Booking review module not loaded.</div>'; } else if (v === 'requests') { const b = el('aqi-body'); if (window._rqReview) window._rqReview.load(b); else if (b) b.innerHTML = '<div class="aqi-none">Request review module not loaded — hard-refresh.</div>'; } else load();
     }));
     document.addEventListener('keydown', function k(ev) {
       if (ev.key === 'Escape') { close(); document.removeEventListener('keydown', k); }
