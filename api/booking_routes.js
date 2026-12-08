@@ -93,6 +93,7 @@ module.exports = function mountBookings(deps) {
   `);
 
   try { db.exec(`ALTER TABLE client_address ADD COLUMN precision TEXT`); } catch (_) {}   // rooftop | street | city | area | given (dragged on the canvas)
+  try { db.exec(`ALTER TABLE booking ADD COLUMN split_from TEXT`); } catch (_) {}            // the ref this booking was split from (sea/air, or a second delivery)
 
   // ── ports: the ones these lanes actually use. UN/LOCODE for sea, IATA for air. ──
   const PORTS = {
@@ -106,6 +107,34 @@ module.exports = function mountBookings(deps) {
     AUSYD: [151.21, -33.97], AUMEL: [144.92, -37.84], AUBNE: [153.17, -27.38], AUFRE: [115.75, -32.05], AUADL: [138.5, -34.8], NZAKL: [174.78, -36.84], USLAX: [-118.27, 33.74], USLGB: [-118.21, 33.75],
     SZX: [113.81, 22.64], CAN: [113.3, 23.39], HKG: [113.92, 22.31], PVG: [121.8, 31.14], PEK: [116.6, 40.08], SGN: [106.65, 10.82], HAN: [105.8, 21.22], DEL: [77.1, 28.56], DAC: [90.4, 23.84],
     SYD: [151.18, -33.94], MEL: [144.84, -37.67], BNE: [153.12, -27.38], PER: [115.97, -31.94], ADL: [138.53, -34.95], AKL: [174.79, -37.0], LAX: [-118.41, 33.94], DFW: [-97.04, 32.9] };
+
+  // ── lanes: how long a port pair typically takes, so the dates on a booking are the lane's, not a flat guess ──
+  // Seeded from the corridors VelOzity runs (port-to-port days, door legs added by datedPlan); every row is
+  // editable by VelOzity staff and a hand-set row survives re-seeding. A pair with no row falls back to the
+  // consignment rules' default, and says so (transit_source).
+  const REGION = { CN: ['CNYTN', 'CNSZX', 'CNSHA', 'CNNGB', 'CNXMN', 'CNTAO', 'HKHKG', 'SZX', 'CAN', 'HKG', 'PVG', 'PEK'], VN: ['VNSGN', 'VNHPH', 'SGN', 'HAN'], IN: ['INNSA', 'DEL'], BD: ['BDCGP', 'DAC'],
+    AUE: ['AUSYD', 'AUMEL', 'AUBNE', 'AUADL', 'SYD', 'MEL', 'BNE', 'ADL'], AUW: ['AUFRE', 'PER'], NZ: ['NZAKL', 'AKL'], US: ['USLAX', 'USLGB', 'LAX', 'DFW'] };
+  const regionOf = (code) => Object.keys(REGION).find(k => REGION[k].includes(code)) || null;
+  // [sea days, air days] by region pair; port-to-port
+  const LANE_DAYS = { 'CN>AUE': [16, 2], 'CN>AUW': [14, 2], 'CN>NZ': [18, 2], 'CN>US': [16, 2], 'VN>AUE': [18, 2], 'VN>AUW': [16, 2], 'VN>NZ': [20, 2], 'VN>US': [20, 2],
+    'IN>AUE': [22, 3], 'IN>AUW': [18, 3], 'IN>NZ': [25, 3], 'IN>US': [30, 3], 'BD>AUE': [26, 3], 'BD>AUW': [22, 3], 'BD>NZ': [28, 3], 'BD>US': [32, 3],
+    'US>AUE': [21, 2], 'US>AUW': [28, 2], 'US>NZ': [18, 2], 'US>CN': [18, 2], 'AUE>US': [20, 2], 'AUE>NZ': [5, 1], 'AUE>CN': [18, 2], 'AUW>AUE': [8, 1], 'AUE>AUW': [8, 1], 'NZ>AUE': [5, 1] };
+  db.exec(`CREATE TABLE IF NOT EXISTS booking_lane (origin_port TEXT NOT NULL, dest_port TEXT NOT NULL, mode TEXT NOT NULL, transit_days INTEGER NOT NULL, source TEXT NOT NULL DEFAULT 'seed', updated_by TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (origin_port, dest_port, mode))`);
+  (function seedLanes() {
+    const ins = db.prepare(`INSERT OR IGNORE INTO booking_lane (origin_port, dest_port, mode, transit_days, source) VALUES (?,?,?,?,'seed')`);
+    const tx = db.transaction(() => { for (const mode of ['Sea', 'Air']) for (const [o] of PORTS[mode]) for (const [d] of PORTS[mode]) { if (o === d) continue; const k = regionOf(o) + '>' + regionOf(d); const days = LANE_DAYS[k]; if (days) ins.run(o, d, mode, days[mode === 'Sea' ? 0 : 1]); } });
+    try { tx(); } catch (e) { (log || console).warn('[bookings] lane seed:', e.message); }
+  })();
+  // transit for a pair: the stored lane, else the region pair, else nothing (the caller falls back and says so)
+  function laneDays(o, d, mode) {
+    if (!o || !d) return null;
+    const row = db.prepare('SELECT transit_days, source FROM booking_lane WHERE origin_port = ? AND dest_port = ? AND mode = ?').get(o, d, mode);
+    if (row) return { days: row.transit_days, source: row.source === 'manual' ? 'lane, set by VelOzity' : 'lane' };
+    const k = regionOf(o) + '>' + regionOf(d); const days = LANE_DAYS[k]; return days ? { days: days[mode === 'Sea' ? 0 : 1], source: 'lane' } : null;
+  }
+  // the other mode's port for the same place, so "air would land on the 24th" can be worked out from a sea booking
+  const SISTER = { CNYTN: 'SZX', CNSZX: 'SZX', CNSHA: 'PVG', CNNGB: 'PVG', CNXMN: 'SZX', CNTAO: 'PEK', HKHKG: 'HKG', VNSGN: 'SGN', VNHPH: 'HAN', INNSA: 'DEL', BDCGP: 'DAC', AUSYD: 'SYD', AUMEL: 'MEL', AUBNE: 'BNE', AUFRE: 'PER', AUADL: 'ADL', NZAKL: 'AKL', USLAX: 'LAX', USLGB: 'LAX' };
+  for (const [sea, airc] of Object.entries(SISTER)) if (!SISTER[airc]) SISTER[airc] = sea;
   // City centroids, so an address with no key and no geocode still lands on the map at city level.
   const CITY_LL = { dongguan: [113.75, 23.02], shenzhen: [114.06, 22.54], guangzhou: [113.26, 23.13], foshan: [113.12, 23.02], huizhou: [114.42, 23.11], zhongshan: [113.39, 22.52], zhuhai: [113.58, 22.27], 'hong kong': [114.17, 22.3], xiamen: [118.09, 24.48], quanzhou: [118.59, 24.87], fuzhou: [119.3, 26.07], ningbo: [121.55, 29.87], shanghai: [121.47, 31.23], hangzhou: [120.15, 30.27], suzhou: [120.58, 31.3], qingdao: [120.38, 36.07], yiwu: [120.08, 29.31], wenzhou: [120.7, 28.0], nanjing: [118.8, 32.06], tianjin: [117.2, 39.13], beijing: [116.4, 39.9], 'ho chi minh': [106.7, 10.78], hanoi: [105.85, 21.03], haiphong: [106.68, 20.86], dhaka: [90.41, 23.81], chittagong: [91.8, 22.35], delhi: [77.21, 28.61], mumbai: [72.88, 19.08], tiruppur: [77.34, 11.11], bangalore: [77.59, 12.97],
     sydney: [151.21, -33.87], 'eastern creek': [150.86, -33.8], erskine: [150.8, -33.81], parramatta: [151.0, -33.82], 'port botany': [151.22, -33.97], melbourne: [144.96, -37.81], truganina: [144.75, -37.82], laverton: [144.77, -37.86], dandenong: [145.21, -37.99], brisbane: [153.03, -27.47], perth: [115.86, -31.95], adelaide: [138.6, -34.93], auckland: [174.76, -36.85], 'los angeles': [-118.24, 34.05], dallas: [-96.8, 32.78], houston: [-95.37, 29.76] };
@@ -286,19 +315,44 @@ module.exports = function mountBookings(deps) {
   const EQUIP = { '20GP': { cbm: 33, kg: 21700, teu: 1 }, '40GP': { cbm: 67, kg: 26500, teu: 2 }, '40HQ': { cbm: 76, kg: 26500, teu: 2 }, '45HQ': { cbm: 86, kg: 26500, teu: 2.25 } };
   router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
 
+  // ── lanes: readable by anyone who can book (the dates come from them), editable by VelOzity ──
+  router.get('/lanes', authenticateRequest, requireBookings, (req, res) => res.json({ lanes: db.prepare('SELECT origin_port, dest_port, mode, transit_days, source, updated_at FROM booking_lane ORDER BY mode, origin_port, dest_port').all() }));
+  router.put('/lanes', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_lane_set'), (req, res) => {
+    const o = str(req.body && req.body.origin_port).toUpperCase(), d = str(req.body && req.body.dest_port).toUpperCase(), mode = str(req.body && req.body.mode) === 'Air' ? 'Air' : 'Sea', days = Number(req.body && req.body.transit_days);
+    if (!o || !d || o === d) return res.status(400).json({ error: 'ports' }); if (!Number.isFinite(days) || days < 1 || days > 90) return res.status(400).json({ error: 'transit_days must be 1–90' });
+    db.prepare(`INSERT INTO booking_lane (origin_port, dest_port, mode, transit_days, source, updated_by, updated_at) VALUES (?,?,?,?,'manual',?,?) ON CONFLICT(origin_port, dest_port, mode) DO UPDATE SET transit_days = excluded.transit_days, source = 'manual', updated_by = excluded.updated_by, updated_at = excluded.updated_at`).run(o, d, mode, Math.round(days), who(req).user, now());
+    res.json({ ok: true, lane: { origin_port: o, dest_port: d, mode, transit_days: Math.round(days), source: 'manual' } });
+  });
+
   // ── the dated plan behind a booking: what the canvas draws and the client reads as "when" ──
   // Pickup → gate-in at the port → sail → arrive → cleared → delivered, from the consignment rules
   // the Week Hub already runs on, the forwarder's transit when it is in, else the lane default.
   // Estimates, and say so; once a container is booked, Transit Movements' dates take over.
   const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
   function datedPlan(b) {
     const legs = []; const ready = b.goods_ready_date; if (!ready) return { estimated: true, legs, note: 'No goods-ready date yet.' };
     let r = null; try { r = rulesFor ? rulesFor(b.client_id, 'VOZ_KY', b.mode) : null; } catch (_) {}
-    const air = b.mode === 'Air'; const transit = b.partner_transit_days != null ? b.partner_transit_days : (r && r.default_transit_days) || (air ? 2 : 20);
-    const gate = addDays(ready, air ? 1 : 2); const depart = addDays(gate, air ? 1 : 3); const arrive = addDays(depart, transit); const cleared = addDays(arrive, (r && r.arrived_to_dest_cleared_days) || (air ? 1 : 2)); const delivered = addDays(cleared, (r && r.dest_cleared_to_fc_days) || (air ? 1 : 3));
+    const air = b.mode === 'Air'; const lane = laneDays(b.origin_port, b.dest_port, b.mode);
+    const transit = b.partner_transit_days != null ? b.partner_transit_days : lane ? lane.days : (r && r.default_transit_days) || (air ? 2 : 20);
+    const transitSource = b.partner_transit_days != null ? 'partner quote' : lane ? lane.source : 'default';
+    // door legs by mode: ready → at the port/airport → sails/flies … arrives → cleared → delivered
+    const legsFor = (isAir, rr) => ({ gate: isAir ? 1 : 2, depart: isAir ? 1 : 3, cleared: (rr && rr.arrived_to_dest_cleared_days) || (isAir ? 1 : 2), deliver: (rr && rr.dest_cleared_to_fc_days) || (isAir ? 1 : 3) });
+    const L = legsFor(air, r);
+    const gate = addDays(ready, L.gate); const depart = addDays(gate, L.depart); const arrive = addDays(depart, transit); const cleared = addDays(arrive, L.cleared); const delivered = addDays(cleared, L.deliver);
+    // Need-by is the client's constraint, not an input to the dates: when the lane misses it, say so and say what would make it —
+    // the other mode if it lands in time, otherwise the goods-ready date that would.
+    const needBy = b.need_by_date || b.delivery_date || null; let alternative = null, readyBy = null;
+    if (needBy && delivered > needBy) {
+      const doorDays = dayDiff(ready, delivered); readyBy = addDays(needBy, -doorDays);
+      const otherMode = air ? 'Sea' : 'Air'; const oo = SISTER[b.origin_port] || null, od = SISTER[b.dest_port] || null; const ol = laneDays(oo, od, otherMode);
+      if (ol) { let rr2 = null; try { rr2 = rulesFor ? rulesFor(b.client_id, 'VOZ_KY', otherMode) : null; } catch (_) {} const L2 = legsFor(!air, rr2);
+        const d2 = addDays(addDays(addDays(addDays(addDays(ready, L2.gate), L2.depart), ol.days), L2.cleared), L2.deliver);
+        alternative = { mode: otherMode, origin_port: oo, dest_port: od, transit_days: ol.days, delivered: d2, makes_it: d2 <= needBy }; }
+    }
     const origin = b.origin_port ? { code: b.origin_port, name: b.origin_port_name || b.origin_port, ll: PORT_LL[b.origin_port] || null } : { code: null, name: air ? 'Origin airport' : 'Port of loading', ll: null };
     const dest = b.dest_port ? { code: b.dest_port, name: b.dest_port_name || b.dest_port, ll: PORT_LL[b.dest_port] || null } : { code: null, name: air ? 'Destination airport' : 'Port of discharge', ll: null };
-    return { estimated: true, transit_days: transit, transit_source: b.partner_transit_days != null ? 'forwarder' : 'lane default', origin, dest,
+    return { estimated: true, transit_days: transit, transit_source: transitSource, origin, dest, need_by: needBy, late: !!(needBy && delivered > needBy), ready_by: readyBy, alternative,
       stages: [{ key: 'pickup', label: 'Picked up', date: ready, note: b.pickups.length > 1 ? b.pickups.length + ' pickups' : null }, { key: 'gate', label: air ? 'At the airport' : 'At the port', date: gate }, { key: 'depart', label: air ? 'Flies' : 'Sails', date: depart }, { key: 'arrive', label: 'Arrives', date: arrive }, { key: 'cleared', label: 'Cleared', date: cleared }, { key: 'delivered', label: 'Delivered', date: delivered, need_by: b.need_by_date || b.delivery_date || null, late: !!((b.need_by_date || b.delivery_date) && delivered > (b.need_by_date || b.delivery_date)) }] };
   }
   function utilisation(b) {
@@ -415,6 +469,34 @@ module.exports = function mountBookings(deps) {
       res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
+  // ── split: one booking is one mode and one delivery, so the air part, or the second drop, becomes its own booking ──
+  // Lines ticked move across (a confirmed booking is the plan, so from one of those they are copied, never moved);
+  // nothing ticked copies everything (a second delivery of the same goods). Pickups, dates and notes carry over;
+  // ports switch to the sister airport/seaport when the mode changes. The new booking is a draft to finish and submit.
+  router.post('/:id/split', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_split'), (req, res) => {
+    try {
+      const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+      if (b.status === 'cancelled') return res.status(409).json({ error: 'cancelled', message: 'A cancelled booking cannot be split.' });
+      const body = req.body || {}; const mode = body.mode === 'Air' ? 'Air' : body.mode === 'Sea' ? 'Sea' : b.mode; const sw = mode !== b.mode;
+      const ids = Array.isArray(body.line_ids) ? body.line_ids.map(String) : []; const chosen = ids.length ? b.lines.filter(l => ids.includes(l.id)) : b.lines;
+      if (ids.length && !chosen.length) return res.status(400).json({ error: 'lines', message: 'None of those lines are on this booking.' });
+      const move = ids.length > 0 && b.status !== 'confirmed' && chosen.length < b.lines.length;
+      const port = (c) => sw ? (SISTER[c] || null) : c;
+      const payload = { mode, load_type: mode === 'Sea' ? (b.load_type || 'FCL') : null, equipment: mode === 'Sea' && !sw ? b.equipment : (mode === 'Sea' ? [{ size_ft: '40HQ', qty: 1 }] : []),
+        need_by_date: body.need_by_date && isYmd(body.need_by_date) ? body.need_by_date : b.need_by_date, delivery_date: b.delivery_date, origin_port: port(b.origin_port), dest_port: port(b.dest_port), notes: b.notes,
+        delivery_address_id: str(body.delivery_address_id) || b.delivery_address_id || null, delivery: str(body.delivery_address_id) ? null : b.delivery,
+        pickups: b.pickups.map(p => ({ id: p.id, address_id: p.address_id, address: p.address, ready_date: p.ready_date, ready_note: p.ready_note })),
+        lines: chosen.map(l => ({ ...l })) };
+      const { out, errs } = readBody(payload, client); if (errs.length) return res.status(400).json({ error: 'invalid', message: errs.join('; ') });
+      const nid = id('bk'); const ref = nextRef(client);
+      db.prepare('INSERT INTO booking (id, client_id, ref, status, created_by, split_from) VALUES (?,?,?,?,?,?)').run(nid, client, ref, 'draft', who(req).user, b.ref);
+      writeBooking(client, nid, out); event(client, nid, who(req), null, 'draft', `split from ${b.ref}${sw ? ' as ' + mode : ''}${move ? ' · ' + chosen.length + ' line' + (chosen.length === 1 ? '' : 's') + ' moved' : ' · lines copied'}`);
+      if (move) { const keep = b.lines.filter(l => !ids.includes(l.id)); const { out: o2 } = readBody({ ...b, delivery: b.delivery, delivery_address_id: null, pickups: b.pickups.map(p => ({ id: p.id, address_id: p.address_id, address: p.address, ready_date: p.ready_date, ready_note: p.ready_note })), lines: keep }, client);
+        writeBooking(client, b.id, o2); event(client, b.id, who(req), b.status, b.status, `${chosen.length} line${chosen.length === 1 ? '' : 's'} moved to ${ref}${sw ? ' (' + mode + ')' : ''}`); }
+      const nb = load(client, nid); res.status(201).json({ booking: forClient(nb, req.bookingsInternal), from: forClient(load(client, b.id), req.bookingsInternal), submit_errors: submitErrors(nb) });
+    } catch (e) { (log || console).error('[bookings] split', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
+
   router.post('/:id/submit', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_submit'), async (req, res) => {
     try {
       const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
@@ -468,7 +550,7 @@ module.exports = function mountBookings(deps) {
     res.json({ rows });
   });
 
-  router._internals = { readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
+  router._internals = { laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
   (log || console).log('[bookings] v1 mounted');
   return router;
 };
