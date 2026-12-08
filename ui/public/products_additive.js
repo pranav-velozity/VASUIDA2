@@ -84,7 +84,7 @@
   // Door-to-door clients: collected at the factory, delivered to their DC (capability pickup_receiving).
   function applyPickupLabels() { const on = Array.isArray(window.pinpointCaps) && window.pinpointCaps.includes('pickup_receiving'); STAGES[0][1] = on ? 'Picked up' : 'Packing list'; STAGES[5][1] = on ? 'Delivered' : 'FC receipt'; STAGE_LABEL.packing_list_ready = STAGES[0][1]; STAGE_LABEL.fc_receipt = STAGES[5][1]; }
 
-  const S = window._products = { state: { data: null, loading: false, err: null, from: null, to: null, view: 'dashboard', category: '', status: '', q: '', supplier: '', brand: '', day: '', bucket: '', open: {}, modal: null, isOpen: false } };
+  const S = window._products = { state: { data: null, loading: false, err: null, from: null, to: null, view: 'dashboard', category: '', status: '', q: '', supplier: '', brand: '', day: '', reason: '', open: {}, modal: null, isOpen: false } };
   const st = S.state;
   try { const v = localStorage.getItem('products_view'); if (['dashboard', 'journey', 'list'].includes(v)) st.view = v; } catch (_) {}
   const defaults = () => { const to = mondayOf(ymd(new Date())); return { from: addDays(to, -21), to }; };
@@ -143,29 +143,28 @@
       .prd-day{flex:1 0 118px;min-width:118px;border-radius:12px;background:#FAFAF8;border:0.5px solid rgba(0,0,0,.05);padding:8px 8px 6px;display:flex;flex-direction:column;gap:6px;position:relative;cursor:pointer;transition:border-color .15s,background .15s;}
       .prd-day.empty{flex:0 0 30px;min-width:30px;background:transparent;border:0;border-left:1px dashed rgba(0,0,0,.12);border-radius:0;cursor:default;align-items:center;justify-content:center;} .prd-day.empty .dh{writing-mode:vertical-rl;transform:rotate(180deg);font-size:9.5px;color:${C.faint};white-space:nowrap;}
       .prd-day.wkend:not(.empty){background:#F4F4F2;} .prd-day:not(.empty):hover{border-color:rgba(0,0,0,.18);} .prd-day.on{border-color:${C.ink};background:#fff;}
-      .prd-day.today{border-color:${C.wine};background:linear-gradient(120deg,#fff 0%,#FFF3F6 40%,#fff 60%);background-size:260% 100%;animation:prd-sweep 3.2s linear infinite;}
+      .prd-day.today{border-color:${C.lime};background:linear-gradient(120deg,#fff 0%,#F3FFC4 40%,#fff 60%);background-size:260% 100%;animation:prd-sweep 3.2s linear infinite;} .prd-day.today.slipped{border-color:${C.amber};background:linear-gradient(120deg,#fff 0%,#FFF4D1 40%,#fff 60%);background-size:260% 100%;}
       @keyframes prd-sweep{0%{background-position:120% 0}100%{background-position:-140% 0}}
-      .prd-day .dh{font-size:10px;color:${C.mute};display:flex;justify-content:space-between;align-items:baseline;} .prd-day .dh b{color:${C.ink};font-size:11.5px;} .prd-day.today .dh b{color:${C.wine};}
+      .prd-day .dh{font-size:10px;color:${C.mute};display:flex;justify-content:space-between;align-items:baseline;} .prd-day .dh b{color:${C.ink};font-size:11.5px;} .prd-day.today .dh b{color:${C.ink};}
       .prd-day .dh .u{font-variant-numeric:tabular-nums;font-weight:600;color:${C.ink};}
       .prd-day .pcs{display:flex;flex-wrap:wrap;gap:5px;align-content:flex-start;flex:1;}
       .prd-pc{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:3px 9px 3px 6px;font-size:10px;font-weight:600;color:${C.ink};background:#fff;border:1px solid ${C.ink};cursor:pointer;white-space:nowrap;opacity:0;transform:translateY(6px);animation:prd-in .45s cubic-bezier(.2,.8,.2,1) forwards;animation-delay:var(--d,0ms);transition:transform .15s,box-shadow .15s;position:relative;}
       .prd-pc:hover{transform:translateY(-1px) scale(1.04);box-shadow:0 4px 12px rgba(0,0,0,.14);} .prd-pc.on{outline:2px solid ${C.ink};outline-offset:1px;}
       .prd-pc svg{width:13px;height:13px;flex:none;color:${C.ink};} .prd-pc .st{width:6px;height:6px;border-radius:50%;background:var(--c);flex:none;} .prd-pc.big{font-size:11px;padding:5px 10px 5px 6px;} .prd-pc.big svg{width:16px;height:16px;} .prd-pc.huge{font-size:12px;padding:7px 12px 7px 8px;} .prd-pc.huge svg{width:19px;height:19px;}
-      .prd-pc.late::after{content:'';position:absolute;inset:-3px;border-radius:999px;border:1.5px solid ${C.red};animation:prd-breathe 2.2s ease-in-out infinite;pointer-events:none;}
+      .prd-pc.late::after{content:'';position:absolute;inset:-3px;border-radius:999px;border:1.5px solid ${C.amber};animation:prd-breathe 2.2s ease-in-out infinite;pointer-events:none;} .prd-pc.ok::after{content:'';position:absolute;inset:-3px;border-radius:999px;border:1.5px solid ${C.lime};animation:prd-breathe 2.6s ease-in-out infinite;pointer-events:none;}
       @keyframes prd-in{to{opacity:1;transform:translateY(0)}} @keyframes prd-breathe{0%,100%{opacity:0;transform:scale(1)}50%{opacity:.7;transform:scale(1.06)}}
       .prd-day .tot{height:4px;border-radius:2px;background:${C.tint};position:relative;overflow:visible;} .prd-day .tot i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--c,${C.ink});} .prd-day .tot em{position:absolute;top:-3px;width:2px;height:10px;background:${C.ink};opacity:.55;}
-      .prd-day .pf{font-size:9.5px;color:${C.dim};display:flex;justify-content:space-between;} .prd-day .pf b{color:${C.wine};font-weight:600;}
-      .prd-today-dot{width:8px;height:8px;border-radius:50%;background:${C.wine};position:absolute;top:-4px;left:50%;margin-left:-4px;} .prd-today-dot::after{content:'';position:absolute;inset:-5px;border-radius:50%;border:2px solid ${C.wine};animation:prd-ring 1.8s ease-out infinite;}
+      .prd-day .pf{font-size:9.5px;color:${C.dim};display:flex;justify-content:space-between;} .prd-day .pf b{color:${C.ink};font-weight:600;}
+      .prd-today-dot{width:8px;height:8px;border-radius:50%;background:${C.lime};border:1.5px solid ${C.ink};position:absolute;top:-4px;left:50%;margin-left:-4px;} .prd-today-dot::after{content:'';position:absolute;inset:-5px;border-radius:50%;border:2px solid ${C.lime};animation:prd-ring 1.8s ease-out infinite;} .prd-day.today.slipped .prd-today-dot{background:${C.amber};} .prd-day.today.slipped .prd-today-dot::after{border-color:${C.amber};}
       .prd-hbar{display:grid;grid-template-columns:minmax(90px,140px) 1fr 60px;gap:10px;align-items:center;font-size:11.5px;padding:6px 0;border-bottom:0.5px solid rgba(0,0,0,.04);cursor:pointer;} .prd-hbar:hover .n{color:${C.wine};} .prd-hbar .n{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .prd-hbar .u{text-align:right;font-variant-numeric:tabular-nums;color:${C.mute};} .prd-hbar.on .n{color:${C.wine};font-weight:600;}
-      .prd-buck{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px;} .prd-buck div{border:0.5px solid ${C.line};border-radius:10px;padding:10px 10px 12px;cursor:pointer;text-align:center;position:relative;overflow:hidden;} .prd-buck div:hover{border-color:${C.wine};} .prd-buck div.on{background:${C.ink};color:#fff;border-color:${C.ink};}
-      .prd-buck div .fill{position:absolute;left:0;right:0;bottom:0;height:var(--h,0%);background:linear-gradient(180deg,rgba(226,75,74,.10),rgba(226,75,74,.28));transform-origin:bottom;animation:prd-rise .9s cubic-bezier(.2,.8,.2,1) both;pointer-events:none;} .prd-buck div.on .fill{background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.18));}
-      .prd-buck div.worst::after{content:'';position:absolute;inset:0;border-radius:10px;border:1.5px solid ${C.red};animation:prd-breathe 2.4s ease-in-out infinite;pointer-events:none;} .prd-buck div > *{position:relative;}
-      @keyframes prd-rise{from{transform:scaleY(0)}to{transform:scaleY(1)}}
-      .prd-axis{position:relative;height:var(--h,96px);margin:14px 4px 0;border-bottom:1px solid ${C.line};overflow:hidden;} .prd-axis .dot .n{position:absolute;top:-6px;right:-6px;min-width:16px;height:16px;border-radius:8px;background:${C.ink};color:#fff;font-size:9.5px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px;font-style:normal;} .prd-axis .tk{position:absolute;bottom:-16px;font-size:9.5px;color:${C.dim};transform:translateX(-50%);} .prd-axis .tk i{position:absolute;left:50%;bottom:16px;width:1px;height:6px;background:${C.line};}
-      .prd-axis .dot{position:absolute;bottom:var(--y,8px);width:var(--s);height:var(--s);border-radius:50%;background:var(--c);border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.18);transform:translateX(-50%);left:var(--x);cursor:pointer;animation:prd-slide 1.1s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,0ms);display:flex;align-items:center;justify-content:center;color:${C.ink};} .prd-axis .dot svg{width:55%;height:55%;} .prd-axis .dot:hover{z-index:2;transform:translateX(-50%) scale(1.15);}
-      @keyframes prd-slide{from{left:0;opacity:0}to{left:var(--x);opacity:1}}
-      .prd-axis .zero{position:absolute;left:0;bottom:0;top:0;width:1px;background:${C.ink};opacity:.5;} .prd-axis .lab{position:absolute;top:0;left:4px;font-size:9.5px;color:${C.dim};}
-      .prd-buck b{display:block;font-size:18px;font-weight:700;letter-spacing:-.02em;} .prd-buck small{font-size:10px;color:${C.dim};} .prd-buck div.on small{color:rgba(255,255,255,.7);} .prd-buck em{font-style:normal;font-size:10px;display:block;color:${C.mute};margin-top:2px;} .prd-buck div.on em{color:#fff;}
+      /* why it is late */
+      .prd-why{margin-top:8px;} .prd-why-row{display:grid;grid-template-columns:22px 1fr auto;gap:12px;align-items:start;padding:10px 4px;border-bottom:0.5px solid rgba(0,0,0,.05);cursor:pointer;border-radius:8px;} .prd-why-row:hover{background:#FAFAF8;} .prd-why-row.on{background:#F4F4F2;}
+      .prd-why-row .rk{width:22px;height:22px;border-radius:50%;border:1px solid ${C.ink};font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:1px;} .prd-why-row.on .rk{background:${C.ink};color:#fff;}
+      .prd-why-row .nm{font-size:12.5px;font-weight:600;} .prd-why-row .nm small{font-weight:400;color:${C.mute};font-size:11px;margin-left:6px;}
+      .prd-why-row .bar{height:3px;border-radius:2px;background:${C.tint};margin:7px 0 8px;overflow:hidden;} .prd-why-row .bar i{display:block;height:100%;background:${C.ink};transform-origin:left;animation:prd-grow .8s cubic-bezier(.2,.8,.2,1) both;}
+      @keyframes prd-grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+      .prd-why-row .cats{display:flex;flex-wrap:wrap;gap:5px;} .prd-why-row .cats span{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;color:${C.ink};border:1px solid rgba(0,0,0,.18);border-radius:999px;padding:2px 8px 2px 5px;background:#fff;} .prd-why-row .cats span:hover{border-color:${C.ink};} .prd-why-row .cats svg{width:12px;height:12px;color:${C.ink};} .prd-why-row .cats span.on{background:${C.ink};color:#fff;} .prd-why-row .cats span.on svg{color:#fff;}
+      .prd-why-row .u{text-align:right;white-space:nowrap;} .prd-why-row .u b{display:block;font-size:16px;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;} .prd-why-row .u small{font-size:10px;color:${C.dim};}
       /* journey board */
       .prd-board{display:grid;grid-template-columns:repeat(8,minmax(150px,1fr));gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:12px;}
       .prd-col{background:${C.tint};border-radius:12px;padding:10px;min-height:160px;display:flex;flex-direction:column;gap:8px;} .prd-col .h{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:${C.mute};font-weight:600;display:flex;justify-content:space-between;align-items:center;} .prd-col .h b{font-size:12px;color:${C.ink};letter-spacing:0;text-transform:none;}
@@ -306,7 +305,6 @@
   const DL_LABEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M6 11l6 6 6-6"/><path d="M4 21h16"/></svg>Excel';
 
   // ── filters apply client-side on the loaded range, so a chip or a search never re-fetches ──
-  const bucketOf = (d) => d == null || d <= 0 ? '' : d <= 3 ? '1-3' : d <= 7 ? '4-7' : d <= 14 ? '8-14' : '15+';
   function filtered(ignore) {
     const d = st.data; if (!d) return []; const ig = ignore || {};
     const q = st.q.trim().toLowerCase();
@@ -316,7 +314,7 @@
       if (!ig.supplier && st.supplier && i.supplier !== st.supplier) return false;
       if (!ig.brand && st.brand && i.brand !== st.brand) return false;
       if (!ig.day && st.day && (i.actual_fc || i.current_fc) !== st.day) return false;
-      if (!ig.bucket && st.bucket && bucketOf(i.days_late) !== st.bucket) return false;
+      if (!ig.reason && st.reason && i.reason !== st.reason) return false;
       if (q && ![i.sku, i.po, i.description, i.brand, i.department, i.colour, i.size, i.style, i.supplier, i.ticket, i.movement && i.movement.reference].some(v => String(v || '').toLowerCase().includes(q))) return false;
       return true;
     });
@@ -352,11 +350,11 @@
     const notes = [];
     if (d && d.summary.untracked.lines) { const n = d.weeks.filter(w => w < d.cutover_week).length; notes.push(`${nf(d.summary.untracked.units)} units in ${n} week${n === 1 ? '' : 's'} before ${wk(d.cutover_week)} have no movement model and are shown as untracked.`); }
     if (d && d.weeks_no_plan.length && d.weeks_no_plan.length < d.weeks.length) notes.push(`No plan uploaded for ${d.weeks_no_plan.map(wk).join(', ')}.`);
-    const active = []; if (st.category) active.push(['category', CAT[st.category] || st.category]); if (st.brand) active.push(['brand', st.brand]); if (st.supplier) active.push(['supplier', st.supplier]); if (st.day) active.push(['day', 'landing ' + dmy(st.day)]); if (st.bucket) active.push(['bucket', st.bucket + ' days late']);
+    const active = []; if (st.category) active.push(['category', CAT[st.category] || st.category]); if (st.brand) active.push(['brand', st.brand]); if (st.supplier) active.push(['supplier', st.supplier]); if (st.day) active.push(['day', 'landing ' + dmy(st.day)]); if (st.reason) active.push(['reason', (REASON[st.reason] || REASON.eta_revised).label]);
 
     s.innerHTML = `<div class="prd">
       <div class="prd-head">
-        <div><div class="prd-eyebrow">Products</div><div class="prd-h1">What is landing, <em>and when</em></div>
+        <div><div class="prd-eyebrow">Products</div><div class="prd-h1">Inbound product, <em>against the promise</em></div>
           <div class="prd-sub">Every planned PO × SKU judged against the FC receipt date first promised for the movement carrying it. Click a product type, a brand, a day or a movement to drill in.</div></div>
         <div class="prd-ctl">
           <label>From <input type="date" id="prd-from" value="${esc(st.from || '')}"></label>
@@ -382,9 +380,9 @@
 
     const go = () => { const f = el('prd-from').value, t = el('prd-to').value; if (!f || !t) return; st.from = mondayOf(f); st.to = mondayOf(t); if (st.to < st.from) { const x = st.from; st.from = st.to; st.to = x; } st.day = ''; open(true); };
     el('prd-go').onclick = go; const dl = el('prd-dl'); if (dl) dl.onclick = download; const ml = el('prd-mail'); if (ml) ml.onclick = emailView;
-    s.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { st.status = b.getAttribute('data-status'); if (st.status !== 'delayed') st.bucket = ''; render(); });
+    s.querySelectorAll('[data-status]').forEach(b => b.onclick = () => { st.status = b.getAttribute('data-status'); if (st.status !== 'delayed') st.reason = ''; render(); });
     s.querySelectorAll('[data-view]').forEach(b => b.onclick = () => S.setView(b.getAttribute('data-view')));
-    s.querySelectorAll('[data-clear]').forEach(a => a.onclick = () => { const k = a.getAttribute('data-clear'); if (k === 'all') Object.assign(st, { category: '', brand: '', supplier: '', day: '', bucket: '', status: '', q: '' }); else st[k] = ''; render(); });
+    s.querySelectorAll('[data-clear]').forEach(a => a.onclick = () => { const k = a.getAttribute('data-clear'); if (k === 'all') Object.assign(st, { category: '', brand: '', supplier: '', day: '', reason: '', status: '', q: '' }); else st[k] = ''; render(); });
     const bind = (id, key) => { const x = el(id); if (x) x.onchange = () => { st[key] = x.value; render(); }; };
     bind('prd-brand', 'brand'); bind('prd-supplier', 'supplier');
     const q = el('prd-q'); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { st.q = q.value; const b = el('prd-body'); if (b) { b.innerHTML = bodyHtml(filtered()); bindBody(); } }, 160); }; }
@@ -425,48 +423,56 @@
       const day = addDays(d0, k), r = days.get(day) || [], p = prom.get(day) || 0, isToday = day === today, wkend = [0, 6].includes(new Date(day + 'T00:00:00Z').getUTCDay());
       if (!r.length && !p && !isToday) { let j = k; while (j + 1 < n) { const nd = addDays(d0, j + 1); if (days.has(nd) || prom.has(nd) || nd === today) break; j++; } const span = j - k + 1; out += `<div class="prd-day empty"><div class="dh">${span === 1 ? dmy(day) : dmy(day) + ' – ' + dmy(addDays(d0, j)) + ' · ' + span + ' quiet days'}</div></div>`; k = j; continue; }
       const u = sum(r, i => i.planned_units); const cats = by(r, i => i.category).sort((a, b) => sum(b[1], i => i.planned_units) - sum(a[1], i => i.planned_units));
-      const chips = cats.map(([c, cr]) => { const cu = sum(cr, i => i.planned_units), w = worst(cr), late = w === 'delayed' || w === 'delivered_late', size = cu >= maxU * 0.5 ? 'huge' : cu >= maxU * 0.2 ? 'big' : ''; const lateD = Math.max(0, ...cr.map(i => i.days_late || 0));
-        return `<span class="prd-pc ${size}${late ? ' late' : ''}${st.category === c && st.day === day ? ' on' : ''}" style="--c:${STATUS[w].bar};--d:${(idx++ % 14) * 40}ms" data-day="${day}" data-cat="${c}" title="${esc(CAT[c])} · ${nf(cu)} units · ${new Set(cr.map(i => i.product_key)).size} products · ${STATUS[w].label}${lateD ? ' +' + lateD + 'd' : ''}">${ICON[c] || ICON.other}${nf(cu)}</span>`; }).join('');
-      const tw = worst(r); out += `<div class="prd-day${isToday ? ' today' : ''}${wkend ? ' wkend' : ''}${st.day === day ? ' on' : ''}" data-day="${day}" title="${dmy(day)} · ${nf(u)} units land · ${r.length} lines">${isToday ? '<span class="prd-today-dot"></span>' : ''}
+      const chips = cats.map(([c, cr]) => { const cu = sum(cr, i => i.planned_units), w = worst(cr), late = w === 'delayed' || w === 'delivered_late', size = cu >= maxU * 0.5 ? 'huge' : cu >= maxU * 0.2 ? 'big' : ''; const lateD = Math.max(0, ...cr.map(i => i.days_late || 0)); const ok = !late && day >= today && w === 'on_time';
+        return `<span class="prd-pc ${size}${late ? ' late' : ok ? ' ok' : ''}${st.category === c && st.day === day ? ' on' : ''}" style="--c:${STATUS[w].bar};--d:${(idx++ % 14) * 40}ms" data-day="${day}" data-cat="${c}" title="${esc(CAT[c])} · ${nf(cu)} units · ${new Set(cr.map(i => i.product_key)).size} products · ${STATUS[w].label}${lateD ? ' +' + lateD + 'd' : ''}">${ICON[c] || ICON.other}${nf(cu)}</span>`; }).join('');
+      const tw = worst(r); out += `<div class="prd-day${isToday ? ' today' + (tw === 'delayed' || tw === 'delivered_late' ? ' slipped' : '') : ''}${wkend ? ' wkend' : ''}${st.day === day ? ' on' : ''}" data-day="${day}" title="${dmy(day)} · ${nf(u)} units land · ${r.length} lines">${isToday ? '<span class="prd-today-dot"></span>' : ''}
         <div class="dh"><span><b>${dmy(day)}</b> ${dow(day)}</span><span class="u">${u ? nf(u) : ''}</span></div>
-        <div class="pcs">${chips || (isToday ? `<span style="font-size:10px;color:${C.wine};font-weight:600">today — nothing lands</span>` : `<span style="font-size:10px;color:${C.dim}">promised ${nf(p)} u · slipped</span>`)}</div>
+        <div class="pcs">${chips || (isToday ? `<span style="font-size:10px;color:${C.ink};font-weight:600">today — nothing lands</span>` : `<span style="font-size:10px;color:${C.dim}">promised ${nf(p)} u · slipped</span>`)}</div>
         <div class="tot" style="--c:${r.length ? STATUS[tw].bar : C.faint}"><i style="width:${(u / maxU * 100).toFixed(1)}%"></i>${p ? `<em style="left:${(p / maxU * 100).toFixed(1)}%" title="promised ${nf(p)} units"></em>` : ''}</div>
         <div class="pf"><span>${r.length ? new Set(r.map(i => i.product_key)).size + ' products' : ''}</span><span>${p ? 'promised ' + nf(p) : ''}${r.some(i => i.days_late > 0) ? ` · <b>+${Math.max(...r.map(i => i.days_late || 0))}d</b>` : ''}</span></div>
       </div>`;
     }
     return `<div class="prd-run">${out}</div>
-      <div class="prd-leg"><span><i style="background:${C.lime}"></i>on time</span><span><i style="background:${C.red}"></i>delayed</span><span><i style="background:#3A3A3C"></i>delivered</span><span><i style="background:${C.amber}"></i>delivered late</span><span><i style="background:#1C1C1E;opacity:.55;width:2px;height:10px;vertical-align:-1px"></i>promised</span><span style="margin-left:auto">chip = a product type landing that day, sized by units · click it, or the day</span></div>`;
+      <div class="prd-leg"><span><i style="background:${C.lime}"></i>on time</span><span><i style="background:${C.red}"></i>delayed</span><span><i style="background:#3A3A3C"></i>delivered</span><span><i style="background:${C.amber}"></i>delivered late</span><span><i style="background:#1C1C1E;opacity:.55;width:2px;height:10px;vertical-align:-1px"></i>promised</span><span style="margin-left:auto">chip = a product type landing that day, sized by units · green pulse on track, amber pulse slipped · click it, or the day</span></div>`;
   }
 
-  // Every late product as a dot on a days-late axis, sized by units; dots slide out from zero to where they sit.
-  // Every late product type, per day late, as one dot sized by units with a count badge — so eighty
-  // products that slipped on the same sailing read as one mark, not a tower. Dots on the same day
-  // stack by type (at most one per type, eleven types), and the axis clips anything beyond it.
-  function lateAxisHtml(late) {
+  // Why it is late: the top reasons by units, read off the legs of each movement (server-derived,
+  // never guessed), each with the product types on it. Click a reason to see its lines; click a
+  // type on it to narrow to that type.
+  const REASON = {
+    origin: { label: 'Late leaving origin', why: 'packing list or origin clearance came after the plan' },
+    departure: { label: 'Vessel departed late', why: 'the carrier moved the sailing after the promise was made' },
+    transit: { label: 'Longer on the water', why: 'transit ran past the days the carrier quoted' },
+    hold: { label: 'Held at the terminal', why: 'a customs or terminal hold at destination' },
+    clearance: { label: 'Slow clearance at destination', why: 'clearance took longer than the plan allows' },
+    lastmile: { label: 'Delivery to the FC behind plan', why: 'available at the port, not yet at the FC on time' },
+    unconfirmed: { label: 'Transit never confirmed', why: 'the plan rests on the rule default, not a carrier quote' },
+    eta_revised: { label: 'Carrier revised the arrival', why: 'the arrival estimate moved without a leg to pin it on' },
+  };
+  function whyLateHtml(late) {
     if (!late.length) return `<div style="margin-top:12px;font-size:11.5px;color:${C.dim}">Nothing is behind the promise in this view.</div>`;
-    const prods = by(late, i => i.product_key).map(([k, r]) => ({ key: k, p: r[0], units: sum(r, i => i.planned_units), days: Math.max(...r.map(i => i.days_late || 0)) }));
-    const groups = by(prods, x => x.days + '|' + x.p.category).map(([k, g]) => ({ days: g[0].days, cat: g[0].p.category, n: g.length, units: sum(g, x => x.units), delivered: g.every(x => x.p.status === 'delivered'), top: g.slice().sort((a, b) => b.units - a.units)[0].p })).sort((a, b) => b.units - a.units);
-    const maxD = Math.max(15, ...groups.map(x => x.days)), maxU = Math.max(1, ...groups.map(x => x.units));
-    const ticks = [1, 3, 7, 14, maxD].filter((v, i, a) => a.indexOf(v) === i && v <= maxD);
-    const lanes = {}; const placed = groups.map(x => { const lane = lanes[x.days] || 0; lanes[x.days] = lane + 1; return { ...x, lane }; }); const tallest = Math.max(1, ...Object.values(lanes));
-    return `<div class="prd-axis" style="--h:${Math.min(220, 44 + tallest * 34)}px"><span class="zero"></span><span class="lab">${nf(prods.length)} late product${prods.length === 1 ? '' : 's'} · days behind the promise → · a dot is one product type on one day, sized by units</span>
-      ${ticks.map(v => `<span class="tk" style="left:${(v / maxD * 100).toFixed(1)}%"><i></i>${v}${v === maxD ? 'd' : ''}</span>`).join('')}
-      ${placed.map((x, i) => `<span class="dot" style="--x:${(x.days / maxD * 100).toFixed(1)}%;--y:${8 + x.lane * 34}px;--s:${(22 + 12 * Math.sqrt(x.units / maxU)).toFixed(0)}px;--c:${x.delivered ? STATUS.delivered_late.bar : STATUS.delayed.bar};--d:${(i % 12) * 60}ms" data-cat="${esc(x.cat)}" data-bucket="${bucketOf(x.days)}" title="${esc(CAT[x.cat] || x.cat)} · ${x.n} product${x.n === 1 ? '' : 's'} · ${nf(x.units)} units · ${x.days} day${x.days === 1 ? '' : 's'} late${x.n === 1 ? ' · ' + esc(x.top.description) : ''}">${ICON[x.cat] || ICON.other}${x.n > 1 ? `<b class="n">${x.n}</b>` : ''}</span>`).join('')}
-    </div>`;
+    const rs = by(late, i => i.reason || 'eta_revised').map(([k, r]) => { const days = r.map(i => i.days_late).sort((a, b) => a - b);
+      return { k, r, units: sum(r, i => i.planned_units), lines: r.length, med: days[Math.floor(days.length / 2)], mvs: new Set(r.map(i => i.movement && i.movement.reference).filter(Boolean)).size,
+        cats: by(r, i => i.category).map(([c, cr]) => ({ c, units: sum(cr, i => i.planned_units) })).sort((a, b) => b.units - a.units) }; }).sort((a, b) => b.units - a.units).slice(0, 5);
+    const mx = Math.max(1, ...rs.map(x => x.units));
+    return `<div class="prd-why">${rs.map((x, i) => { const R = REASON[x.k] || REASON.eta_revised; return `<div class="prd-why-row${st.reason === x.k ? ' on' : ''}" data-reason="${x.k}" title="${esc(R.label)} · ${nf(x.units)} units · click for the lines">
+        <div class="rk">${i + 1}</div>
+        <div><div class="nm">${esc(R.label)}<small>${esc(R.why)}</small></div><div class="bar"><i style="width:${(x.units / mx * 100).toFixed(1)}%;animation-delay:${i * 90}ms"></i></div>
+          <div class="cats">${x.cats.map(c => `<span data-rcat="${esc(c.c)}" class="${st.reason === x.k && st.category === c.c ? 'on' : ''}" title="${esc(CAT[c.c] || c.c)} · ${nf(c.units)} units">${ICON[c.c] || ICON.other}${nf(c.units)}</span>`).join('')}</div></div>
+        <div class="u"><b>${nf(x.units)}</b><small>${nf(x.lines)} line${x.lines === 1 ? '' : 's'} · ${x.med} d median${x.mvs ? ' · ' + x.mvs + ' movement' + (x.mvs === 1 ? '' : 's') : ''}</small></div></div>`; }).join('')}</div>`;
   }
 
   // ── dashboard ──
   function dashHtml(rows) {
     const today = st.data.today;
-    const late = rows.filter(i => i.days_late > 0); const buckets = ['1-3', '4-7', '8-14', '15+'].map(b => { const r = late.filter(i => bucketOf(i.days_late) === b); return { b, units: sum(r, i => i.planned_units), lines: r.length }; });
+    const late = rows.filter(i => i.days_late > 0);
     const sups = by(rows, i => i.supplier).map(([s, r]) => [s, tally(r)]).filter(x => x[1].delayed).sort((a, b) => b[1].delayed - a[1].delayed).slice(0, 8); const smax = Math.max(1, ...sups.map(x => x[1].units));
     const hb = (name, t, on, attr) => `<div class="prd-hbar${on ? ' on' : ''}" ${attr}><div class="n" title="${esc(name)}">${esc(name)}</div><div style="display:flex;height:10px;border-radius:3px;overflow:hidden;background:${C.tint};width:${(t.units / smax * 100).toFixed(1)}%;min-width:4px"><i style="width:${(t.on_time / Math.max(1, t.units) * 100).toFixed(1)}%;background:${C.lime}"></i><i style="width:${(t.delayed / Math.max(1, t.units) * 100).toFixed(1)}%;background:${C.red}"></i><i style="flex:1;background:#D9D9D6"></i></div><div class="u">${nf(t.units)}${t.delayed ? ` <b style="color:${C.wine}">·${nf(t.delayed)}</b>` : ''}</div></div>`;
     const soon = rows.filter(i => !i.actual_fc && i.current_fc && i.current_fc >= today && dayDiff(today, i.current_fc) <= 7); const soonT = tally(soon);
     return `<div class="prd-card" style="margin-bottom:12px"><div class="t">Landing runway <small>what lands, by product type, on the day it now lands</small></div>${runwayHtml(rows)}</div>
     <div class="prd-grid2">
-      <div class="prd-card"><div class="t">How late <small>${nf(sum(late, i => i.planned_units))} units behind the promise</small></div>
-        <div class="prd-buck">${(() => { const mx = Math.max(1, ...buckets.map(x => x.units)); return buckets.map(x => `<div data-bucket="${x.b}" class="${st.bucket === x.b ? 'on' : ''}${x.units && x.units === mx ? ' worst' : ''}"><span class="fill" style="--h:${(x.units / mx * 100).toFixed(0)}%"></span><small>${x.b} days</small><b class="cu" data-n="${x.units}">${nf(x.units)}</b><em>${nf(x.lines)} line${x.lines === 1 ? '' : 's'}</em></div>`).join(''); })()}</div>
-        ${lateAxisHtml(late)}
+      <div class="prd-card"><div class="t">Why it is late <small>${nf(sum(late, i => i.planned_units))} units behind the promise · top reasons by units, with the product types on each</small></div>
+        ${whyLateHtml(late)}
         <div style="margin-top:14px;font-size:11.5px;color:${C.mute}">Next 7 days: <b style="color:${C.ink}">${nf(soonT.units)}</b> units land${soonT.delayed ? `, <b style="color:${C.wine}">${nf(soonT.delayed)}</b> of them late` : ''}.</div></div>
       <div class="prd-card"><div class="t">Suppliers with late product <small>units · late</small></div><div style="margin-top:6px">${sups.map(([s, t]) => hb(s, t, st.supplier === s, `data-supplier="${esc(s)}"`)).join('') || `<div class="prd-empty">Nothing late in this view.</div>`}</div></div>
     </div>
@@ -551,14 +557,11 @@
     s.querySelectorAll('[data-mv]').forEach(m => m.onclick = (e) => { e.stopPropagation(); openJourney(m.getAttribute('data-mv')); });
     s.querySelectorAll('[data-brand]').forEach(b => b.onclick = () => { const k = b.getAttribute('data-brand'); st.brand = st.brand === k ? '' : k; render(); });
     s.querySelectorAll('[data-supplier]').forEach(b => b.onclick = () => { const k = b.getAttribute('data-supplier'); st.supplier = st.supplier === k ? '' : k; render(); });
-    s.querySelectorAll('[data-bucket]').forEach(b => b.onclick = () => { const k = b.getAttribute('data-bucket'); st.bucket = st.bucket === k ? '' : k; st.status = st.bucket ? 'delayed' : st.status; render(); });
+    s.querySelectorAll('[data-reason]').forEach(b => b.onclick = (e) => { const k = b.getAttribute('data-reason'); const cat = e.target.closest('[data-rcat]'); if (cat) { st.category = st.category === cat.getAttribute('data-rcat') && st.reason === k ? '' : cat.getAttribute('data-rcat'); } st.reason = (st.reason === k && !cat) ? '' : k; st.status = st.reason ? 'delayed' : st.status; render(); });
     s.querySelectorAll('.prd-pc[data-day]').forEach(c => c.onclick = (e) => { e.stopPropagation(); const day = c.getAttribute('data-day'), cat = c.getAttribute('data-cat'); const same = st.day === day && st.category === cat; st.day = same ? '' : day; st.category = same ? '' : cat; render(); });
     s.querySelectorAll('.prd-day[data-day]').forEach(r => r.onclick = () => { const k = r.getAttribute('data-day'); st.day = st.day === k ? '' : k; render(); });
     s.querySelectorAll('#prd-body [data-view]').forEach(a => a.onclick = () => S.setView(a.getAttribute('data-view')));
     s.querySelectorAll('.prd-pcard[data-pg]').forEach(c => c.onclick = (e) => { if (e.target.closest('[data-mv],td.sku')) return; const k = 'p:' + c.getAttribute('data-pg'); st.open[k] = !st.open[k]; rerender(); if (st.open[k]) pin(c.querySelector('.nm').textContent); });
-    s.querySelectorAll('.prd-axis .dot[data-cat]').forEach(d => d.onclick = () => { st.category = d.getAttribute('data-cat'); st.bucket = d.getAttribute('data-bucket'); st.status = 'delayed'; render(); });
-    // bucket figures count up as their fills rise
-    if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) s.querySelectorAll('.prd-buck .cu[data-n]').forEach(b => { const n = Number(b.getAttribute('data-n')); if (!n) return; const t0 = performance.now(); const step = (t) => { const k = Math.min(1, (t - t0) / 800), e = 1 - Math.pow(1 - k, 3); b.textContent = Math.round(n * e).toLocaleString(); if (k < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); });
   }
   S.render = render;
 
