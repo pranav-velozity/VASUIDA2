@@ -24,7 +24,47 @@
 'use strict';
 
 module.exports = function ({ db, consignments }) {
-  const { shape, CUTOVER_WEEK } = consignments;   // consignment_routes._internals
+  const { shape, CUTOVER_WEEK, baselinePlan, terminalFor } = consignments;   // consignment_routes._internals
+
+  // ── why a movement is late: read off the legs, never guessed ──
+  // The first promise is a dated plan leg by leg (baselinePlan). Each leg's slip is the
+  // difference between what the leg now takes (actual where recorded, else the current
+  // estimate) and what it was promised to take. The reason is the leg that slipped most;
+  // a terminal hold reported by the carrier feed wins over the clearance leg, because
+  // that is what it is. No leg to compare → the honest fallback is "transit unconfirmed"
+  // (rule default, never quoted) or "carrier revised the arrival" (quoted, then moved).
+  const REASONS = {
+    origin:      { label: 'Late leaving origin',          why: 'packing list or origin clearance came after the plan' },
+    departure:   { label: 'Vessel departed late',         why: 'the carrier moved the sailing after the promise was made' },
+    transit:     { label: 'Longer on the water',          why: 'transit ran past the days the carrier quoted' },
+    hold:        { label: 'Held at the terminal',         why: 'a customs or terminal hold at destination' },
+    clearance:   { label: 'Slow clearance at destination', why: 'clearance took longer than the plan allows' },
+    lastmile:    { label: 'Delivery to the FC behind plan', why: 'available at the port, not yet at the FC on time' },
+    unconfirmed: { label: 'Transit never confirmed',      why: 'the plan rests on the rule default, not a carrier quote' },
+    eta_revised: { label: 'Carrier revised the arrival',  why: 'the arrival estimate moved without a leg to pin it on' },
+  };
+  function reasonOf(c, sh) {
+    try {
+      const base = typeof baselinePlan === 'function' ? baselinePlan(c) : null;
+      const term = typeof terminalFor === 'function' ? terminalFor(c.consignment_uid) : null;
+      const held = !!(term && term.holds && term.holds.length && !term.available_at);
+      const cur = {}; for (const m of sh.milestones || []) cur[m.stage] = (m.actual_at && m.state !== 'assumed') ? m.actual_at : (m.planned_at || null);
+      if (!cur.fc_receipt && sh.eta_fc) cur.fc_receipt = sh.eta_fc;
+      if (!base) return held ? 'hold' : (!c.transit_confirmed ? 'unconfirmed' : 'eta_revised');
+      const leg = (from, to) => (cur[from] && cur[to] && base[from] && base[to]) ? dayDiff(cur[from], cur[to]) - dayDiff(base[from], base[to]) : null;
+      const upstream = [
+        ['origin', (cur.origin_cleared && base.origin_cleared) ? dayDiff(base.origin_cleared, cur.origin_cleared) : null],
+        ['departure', leg('origin_cleared', 'departed')],
+        ['transit', leg('departed', 'arrived')],
+      ].filter(x => x[1] != null && x[1] > 0);
+      const atDest = [['clearance', leg('arrived', 'dest_cleared')], ['lastmile', leg('dest_cleared', 'fc_receipt')]].filter(x => x[1] != null && x[1] > 0);
+      // A hold the carrier feed reports is the fact behind everything after arrival, so it
+      // stands in for the destination legs; upstream legs happened before it and still compete.
+      const slips = held ? [...upstream, ['hold', Math.max(1, atDest.reduce((a, x) => a + x[1], 0))]] : [...upstream, ...atDest];
+      if (!slips.length) return !c.transit_confirmed ? 'unconfirmed' : 'eta_revised';
+      slips.sort((a, b) => b[1] - a[1]); return slips[0][0];
+    } catch (_) { return 'eta_revised'; }
+  }
   const str = (v) => (v === null || v === undefined) ? '' : String(v);
   const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
   const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -70,6 +110,7 @@ module.exports = function ({ db, consignments }) {
       const mv = { consignment_uid: c.consignment_uid, reference: c.reference || null, mode: c.mode, carrier: c.carrier || null, vessel: c.vessel || null, size_ft: c.size_ft || null,
         planned_fc: planned, planned_basis: c.baseline_fc_at ? 'baseline' : 'rule', current_fc: actual || sh.eta_fc || null, actual_fc: actual, confidence: sh.confidence ? sh.confidence.level : null, status: c.status,
         stage, milestones: ms, transit_confirmed: !!c.transit_confirmed };
+      mv.reason = (planned && (actual || sh.eta_fc) && dayDiff(planned, actual || sh.eta_fc) > 0) ? reasonOf(c, sh) : null;
       for (const k of sh.lanes || []) { const prev = byLane.get(k); if (!prev || (mv.current_fc || '') > (prev.current_fc || '')) byLane.set(k, mv); }
     }
     return byLane;
@@ -103,7 +144,8 @@ module.exports = function ({ db, consignments }) {
           planned_units: num(p.target_qty), applied_units: applied.get(k) || 0, due_date: str(p.due_date).slice(0, 10) || null,
           planned_fc: mv ? mv.planned_fc : null, planned_basis: mv ? mv.planned_basis : null, current_fc: mv ? mv.current_fc : null, actual_fc: mv ? mv.actual_fc : null,
           days_late: j.days_late, status: j.status, delivered_late: j.status === 'delivered' ? !!j.late : null,
-          movement: mv ? { consignment_uid: mv.consignment_uid, reference: mv.reference, mode: mv.mode, carrier: mv.carrier, vessel: mv.vessel, size_ft: mv.size_ft, confidence: mv.confidence, stage: mv.stage, transit_confirmed: mv.transit_confirmed } : null });
+          movement: mv ? { consignment_uid: mv.consignment_uid, reference: mv.reference, mode: mv.mode, carrier: mv.carrier, vessel: mv.vessel, size_ft: mv.size_ft, confidence: mv.confidence, stage: mv.stage, transit_confirmed: mv.transit_confirmed } : null,
+          reason: (j.days_late > 0 && mv && mv.reason) ? mv.reason : null });
       }
     }
     // filters
@@ -114,6 +156,7 @@ module.exports = function ({ db, consignments }) {
     if (opts && opts.brand) out = out.filter(i => i.brand === opts.brand);
     if (opts && opts.department) out = out.filter(i => i.department === opts.department);
     if (opts && opts.category) out = out.filter(i => i.category === opts.category);
+    if (opts && opts.reason) out = out.filter(i => i.reason === opts.reason);
     if (q) out = out.filter(i => [i.sku, i.po, i.description, i.brand, i.department, i.colour, i.size, i.style, i.supplier, i.ticket, i.movement && i.movement.reference].some(v => str(v).toLowerCase().includes(q)));
     // roll-ups (over the unfiltered items of the range, so the tiles describe the period, not the filter)
     const sum = (arr, f) => arr.reduce((a, i) => a + f(i), 0);
@@ -127,10 +170,17 @@ module.exports = function ({ db, consignments }) {
     const groups = [...groupBy(out, i => i.brand)].map(([brand, rows]) => ({ brand, ...bucket(rows), lines: rows.length, units: sum(rows, i => i.planned_units),
       departments: [...groupBy(rows, i => i.department)].map(([department, drows]) => ({ department, ...bucket(drows), lines: drows.length, units: sum(drows, i => i.planned_units) })).sort((a, b) => (b.delayed.units + b.delivered_late.units) - (a.delayed.units + a.delivered_late.units)) }))
       .sort((a, b) => (b.delayed.units + b.delivered_late.units) - (a.delayed.units + a.delivered_late.units));
+    // why it is late — top reasons by units, each with the product types on it (over the filtered view, so the tile answers the question being asked)
+    const lateRows = out.filter(i => i.days_late > 0);
+    const reasons = [...groupBy(lateRows, i => i.reason || 'eta_revised')].map(([key, rows]) => { const days = rows.map(i => i.days_late).sort((x, y) => x - y);
+      return { key, label: (REASONS[key] || REASONS.eta_revised).label, why: (REASONS[key] || REASONS.eta_revised).why, units: sum(rows, i => i.planned_units), lines: rows.length, products: new Set(rows.map(i => i.product_key)).size,
+        movements: [...new Set(rows.map(i => i.movement && i.movement.reference).filter(Boolean))], days_median: days[Math.floor(days.length / 2)],
+        categories: [...groupBy(rows, i => i.category)].map(([category, r]) => ({ category, units: sum(r, i => i.planned_units), lines: r.length })).sort((a, b) => b.units - a.units) }; })
+      .sort((a, b) => b.units - a.units).slice(0, 5);
     const movements = {}; for (const ws of weeks) if (ws >= CUTOVER_WEEK) for (const mv of new Set(movementsFor(client, ws).values())) movements[mv.consignment_uid] = mv;
     const byCategory = [...groupBy(items, i => i.category)].map(([category, rows]) => ({ category, ...bucket(rows), lines: rows.length, units: sum(rows, i => i.planned_units), products: new Set(rows.map(i => i.product_key)).size })).sort((a, b) => b.units - a.units);
     const options = { suppliers: [...new Set(items.map(i => i.supplier))].sort(), brands: [...new Set(items.map(i => i.brand))].sort(), departments: [...new Set(items.map(i => i.department))].sort() };
-    return { client, from, to, weeks, weeks_no_plan: weeksNoPlan, cutover_week: CUTOVER_WEEK, today, summary: bucket(items), total_lines: items.length, total_units: sum(items, i => i.planned_units), items: out, groups, by_category: byCategory, movements: Object.values(movements), options };
+    return { client, from, to, weeks, weeks_no_plan: weeksNoPlan, cutover_week: CUTOVER_WEEK, today, summary: bucket(items), total_lines: items.length, total_units: sum(items, i => i.planned_units), items: out, groups, by_category: byCategory, reasons, movements: Object.values(movements), options };
   }
 
   // ── workbook: the same figures as the page, for whoever needs to sort and total them ──
@@ -142,7 +192,7 @@ module.exports = function ({ db, consignments }) {
     const statusOf = (i) => i.status === 'delivered' ? (i.delivered_late ? 'Delivered late' : 'Delivered on time') : STATUS_LABEL[i.status];
     const lines = data.items.map(i => ({ 'Week': i.week_start, 'Brand': i.brand, 'Category': CAT_LABEL[i.category] || i.category, 'Product': i.description, 'Style': i.style, 'Colour': i.colour, 'Size': i.size, 'SKU': i.sku, 'PO': i.po, 'Supplier': i.supplier, 'Ticket': i.ticket, 'Booking': i.booking_ref || '', 'Mode': i.freight,
       'Planned Units': i.planned_units, 'Applied Units': i.applied_units, 'Planned FC': i.planned_fc || '', 'Planned Basis': i.planned_basis || '', 'Current FC': i.current_fc || '', 'Actual FC': i.actual_fc || '', 'Status': statusOf(i), 'Days Late': i.days_late == null ? '' : i.days_late,
-      'Movement': i.movement ? (i.movement.reference || '') : '', 'Movement Stage': i.movement ? i.movement.stage : '', 'Confidence': i.movement ? (i.movement.confidence || '') : '' }));
+      'Movement': i.movement ? (i.movement.reference || '') : '', 'Why Late': i.reason ? REASONS[i.reason].label : '', 'Movement Stage': i.movement ? i.movement.stage : '', 'Confidence': i.movement ? (i.movement.confidence || '') : '' }));
     sheet('Lines', lines, { Product: 34, Supplier: 30, Style: 16 });
     const groupBy = (arr, f) => { const m = new Map(); for (const i of arr) { const k = f(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); } return [...m]; };
     const sum = (arr, f) => arr.reduce((a, i) => a + (f(i) || 0), 0);
