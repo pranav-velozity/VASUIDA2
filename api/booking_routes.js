@@ -93,7 +93,8 @@ module.exports = function mountBookings(deps) {
   `);
 
   try { db.exec(`ALTER TABLE client_address ADD COLUMN precision TEXT`); } catch (_) {}   // rooftop | street | city | area | given (dragged on the canvas)
-  try { db.exec(`ALTER TABLE booking ADD COLUMN split_from TEXT`); } catch (_) {}            // the ref this booking was split from (sea/air, or a second delivery)
+  try { db.exec(`ALTER TABLE booking ADD COLUMN split_from TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE booking ADD COLUMN revised_at TEXT`); } catch (_) {}            // last freight-changing edit after submission; cleared when re-priced            // the ref this booking was split from (sea/air, or a second delivery)
 
   // ── ports: the ones these lanes actually use. UN/LOCODE for sea, IATA for air. ──
   const PORTS = {
@@ -296,18 +297,22 @@ module.exports = function mountBookings(deps) {
   const facts = (rows) => `<table style="width:100%;border-collapse:collapse;font-size:13px;">${rows.filter(r => r[1] != null && r[1] !== '').map(([k, v]) => `<tr><td style="padding:4px 0;color:#6E6E73;width:40%;">${esc(k)}</td><td style="padding:4px 0;color:#1C1C1E;">${esc(String(v))}</td></tr>`).join('')}</table>`;
   function summaryRows(b) { return [['Reference', b.ref], ['Mode', b.mode + (b.load_type ? ' · ' + b.load_type : '')], ['Equipment', b.equipment.length ? b.equipment.map(e => `${e.qty} × ${e.size_ft}'`).join(', ') : null], ['Goods ready', b.goods_ready_date], ['Need by', b.need_by_date], ['Pickups', b.pickups.map(p => `${addrLine(p.address)} (${p.ready_date || 'date tbc'})`).join(' · ')], ['Delivery', addrLine(b.delivery)], ['Ports', [b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ') || null], ['Goods', `${b.lines.length} line${b.lines.length === 1 ? '' : 's'} · ${(b.units || 0).toLocaleString()} units · ${b.cartons || '—'} cartons · ${b.weight_kg || '—'} kg · ${b.cbm ? b.cbm.toFixed(2) : '—'} cbm`], ['Notes', b.notes]]; }
   function makeToken(client, bid, purpose, days) { const t = crypto.randomBytes(24).toString('base64url'); db.prepare('INSERT INTO booking_token (token, booking_id, client_id, purpose, expires_at) VALUES (?,?,?,?,?)').run(t, bid, client, purpose, new Date(Date.now() + days * 86400000).toISOString()); return t; }
-  async function notifyRequested(client, b, req) {
+  async function notifyRequested(client, b, req, revised) {
     const internalTo = process.env.BOOKING_INTERNAL_EMAIL_TO || process.env.D2D_INTERNAL_EMAIL_TO || process.env.AIR_QUOTE_INTERNAL_EMAIL_TO;
     const partnerTo = process.env.BOOKING_PARTNER_EMAIL_TO || process.env.AIR_QUOTE_PARTNER_EMAIL_TO;
+    // a revision kills the earlier one-use link: the partner must cost what the booking is now, not what it was
+    if (revised) db.prepare(`DELETE FROM booking_token WHERE booking_id = ? AND purpose = 'partner_quote' AND used_at IS NULL`).run(b.id);
     const link = apiBase(req) + '/bookings/partner?token=' + makeToken(client, b.id, 'partner_quote', 14);
-    const r1 = await mail(internalTo, `New booking ${b.ref} from ${client} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ${b.pickups.length} pickup${b.pickups.length === 1 ? '' : 's'}`,
-      shell(`${b.ref} — booking requested`, facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Open in Pinpoint</a> to price and confirm it once the partner cost is in.</p>`),
-      `Booking ${b.ref} requested by ${client}.`);
+    const changed = revised && revised.length ? `<div style="margin:12px 0 6px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#990033;font-weight:700;">What changed</div><ul style="margin:0 0 4px 18px;padding:0;font-size:13px;color:#1C1C1E;">${revised.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+    const tag = revised ? 'REVISED · ' : '';
+    const r1 = await mail(internalTo, `${tag}${revised ? 'Booking' : 'New booking'} ${b.ref} from ${client} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ${b.pickups.length} pickup${b.pickups.length === 1 ? '' : 's'}`,
+      shell(`${b.ref} — ${revised ? 'changed after submission, price needed again' : 'booking requested'}`, changed + facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;"><a href="${esc(appBase() + '/#bookings')}" style="color:#990033;font-weight:600;">Open in Pinpoint</a> to price and confirm it once the partner cost is in.</p>`),
+      `Booking ${b.ref} ${revised ? 'revised' : 'requested'} by ${client}.`);
     // The forwarder never sees the client's name as a price signal — only what has to move, from where, by when.
-    const r2 = await mail(partnerTo, `Pickup & freight cost request ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ready ${b.goods_ready_date || 'tbc'}`,
-      shell(`${b.ref} — please cost this movement`, facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;">Open the link to enter your cost and confirm the pickup days. It works once and expires in 14 days.</p><p><a href="${esc(link)}" style="display:inline-block;background:#1C1C1E;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Cost this booking</a></p>`),
+    const r2 = await mail(partnerTo, `${tag}Pickup & freight cost request ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ready ${b.goods_ready_date || 'tbc'}`,
+      shell(`${b.ref} — ${revised ? 'the movement has changed, please cost it again' : 'please cost this movement'}`, changed + facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;">${revised ? 'The earlier link no longer works. ' : ''}Open the link to enter your cost and confirm the pickup days. It works once and expires in 14 days.</p><p><a href="${esc(link)}" style="display:inline-block;background:#1C1C1E;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Cost this booking</a></p>`),
       `Cost request ${b.ref}: ${link}`);
-    event(client, b.id, { user: null, role: 'system' }, 'requested', 'requested', `notified: internal ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}, partner ${r2.id ? 'sent' : (r2.skipped ? 'skipped (' + r2.reason + ')' : 'failed')}`);
+    event(client, b.id, { user: null, role: 'system' }, 'requested', 'requested', `${revised ? 're-' : ''}notified: internal ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}, partner ${r2.id ? 'sent' : (r2.skipped ? 'skipped (' + r2.reason + ')' : 'failed')}`);
     return { internal: r1, partner: r2 };
   }
 
@@ -459,14 +464,44 @@ module.exports = function mountBookings(deps) {
       res.status(201).json({ booking: forClient(b, req.bookingsInternal), notify: req.bookingsInternal ? notify : undefined, submit_errors: submitErrors(b) });
     } catch (e) { (log || console).error('[bookings] create', e); res.status(500).json({ error: String(e.message || e) }); }
   });
-  router.put('/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_update'), (req, res) => {
+  // What an edit changed that a price depends on — in words, for the history and the revised cost request.
+  // A driver note or a PO number is not here on purpose: those do not move the price.
+  function freightDiff(ex, out) {
+    const d = []; const eq = (e) => (e || []).map(x => x.qty + '×' + x.size_ft).join(', ') || 'none';
+    const modeA = ex.mode + (ex.load_type ? ' ' + ex.load_type : ''), modeB = out.mode + (out.load_type ? ' ' + out.load_type : '');
+    if (modeA !== modeB) d.push(`mode ${modeA} → ${modeB}`);
+    if (eq(ex.equipment) !== eq(out.equipment)) d.push(`containers ${eq(ex.equipment)} → ${eq(out.equipment)}`);
+    if ((ex.origin_port || '') !== (out.origin_port || '') || (ex.dest_port || '') !== (out.dest_port || '')) d.push(`ports ${ex.origin_port || '?'} → ${ex.dest_port || '?'} becomes ${out.origin_port || '?'} → ${out.dest_port || '?'}`);
+    if ((ex.goods_ready_date || '') !== (out.goods_ready_date || '')) d.push(`goods ready ${ex.goods_ready_date || '—'} → ${out.goods_ready_date || '—'}`);
+    if ((ex.need_by_date || '') !== (out.need_by_date || '')) d.push(`needed by ${ex.need_by_date || '—'} → ${out.need_by_date || '—'}`);
+    const pk = (ps) => ps.map(p => (p.address && p.address.name) || p.address_id || '?').join(' · ');
+    if (pk(ex.pickups) !== pk(out.pickups)) d.push(`pickups ${pk(ex.pickups) || 'none'} → ${pk(out.pickups) || 'none'}`);
+    if (((ex.delivery && ex.delivery.name) || '') !== (((out.delivery_json && JSON.parse(out.delivery_json)) || {}).name || '')) d.push(`delivery → ${(((out.delivery_json && JSON.parse(out.delivery_json)) || {}).name) || 'none'}`);
+    const n = (v) => Number(v) || 0; const r1 = (v) => Math.round(n(v) * 10) / 10;
+    if (n(ex.units) !== n(out.units)) d.push(`units ${n(ex.units).toLocaleString()} → ${n(out.units).toLocaleString()}`);
+    if (n(ex.cartons) !== n(out.cartons)) d.push(`cartons ${n(ex.cartons)} → ${n(out.cartons)}`);
+    if (r1(ex.weight_kg) !== r1(out.weight_kg)) d.push(`weight ${r1(ex.weight_kg)} → ${r1(out.weight_kg)} kg`);
+    if (r1(ex.cbm) !== r1(out.cbm)) d.push(`volume ${r1(ex.cbm)} → ${r1(out.cbm)} cbm`);
+    return d;
+  }
+  router.put('/:id', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_update'), async (req, res) => {
     try {
       const client = curClient(); const ex = load(client, req.params.id); if (!ex) return res.status(404).json({ error: 'not_found' });
       if (!['draft', 'requested', 'quoted'].includes(ex.status) && !req.bookingsInternal) return res.status(409).json({ error: 'locked', message: `A ${ex.status} booking cannot be edited. Ask VelOzity.` });
       if (ex.status === 'confirmed' && req.bookingsInternal) return res.status(409).json({ error: 'locked', message: 'Confirmed bookings are the plan. Cancel and rebook to change them.' });
       const { out, errs } = readBody(req.body || {}, client); if (errs.length) return res.status(400).json({ error: 'invalid', message: errs.join('; ') });
-      writeBooking(client, ex.id, out); event(client, ex.id, who(req), ex.status, ex.status, 'edited'); const b = load(client, ex.id);
-      res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) });
+      const diff = ['requested', 'quoted'].includes(ex.status) ? freightDiff(ex, out) : [];
+      writeBooking(client, ex.id, out);
+      let notify = null;
+      if (diff.length) {
+        // The freight changed after submission: whatever price was on it no longer applies. Back to Requested,
+        // the old price kept in the history, and the partner and VelOzity asked again with what changed.
+        db.prepare('UPDATE booking SET status = ?, price_amount = NULL, price_note = NULL, quoted_at = NULL, quoted_by = NULL, revised_at = ?, updated_at = ? WHERE id = ?').run('requested', now(), now(), ex.id);
+        event(client, ex.id, who(req), ex.status, 'requested', `changed after submission: ${diff.join('; ')}${ex.price_amount != null ? ` · price USD ${ex.price_amount} withdrawn` : ''}`);
+        notify = await notifyRequested(client, load(client, ex.id), req, diff);
+      } else event(client, ex.id, who(req), ex.status, ex.status, 'edited');
+      const b = load(client, ex.id);
+      res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b), revised: diff.length ? diff : undefined, notify: req.bookingsInternal ? notify : undefined });
     } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
   // ── split: one booking is one mode and one delivery, so the air part, or the second drop, becomes its own booking ──
@@ -528,7 +563,7 @@ module.exports = function mountBookings(deps) {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
     if (!['requested', 'quoted'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot price a ${b.status} booking.` });
     const amt = num(x.price_amount); if (amt == null || amt < 0) return res.status(400).json({ error: 'invalid', message: 'price_amount is required.' });
-    db.prepare('UPDATE booking SET status = ?, price_amount = ?, price_currency = ?, price_note = ?, quoted_at = ?, quoted_by = ?, updated_at = ? WHERE id = ?').run('quoted', amt, 'USD', str(x.price_note) || null, now(), who(req).user, now(), b.id);
+    db.prepare('UPDATE booking SET status = ?, price_amount = ?, price_currency = ?, price_note = ?, quoted_at = ?, quoted_by = ?, revised_at = NULL, updated_at = ? WHERE id = ?').run('quoted', amt, 'USD', str(x.price_note) || null, now(), who(req).user, now(), b.id);
     event(client, b.id, who(req), b.status, 'quoted', `priced ${amt} USD`);
     res.json({ booking: load(client, b.id) });
   });

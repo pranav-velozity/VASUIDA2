@@ -920,6 +920,16 @@ CREATE TABLE IF NOT EXISTS role_alias (
     console.log('[caps] v8 — GRBA on Transit Movements + Receiving with pickup wording; Shipments hub off');
   }
 
+  // v9 — v8 retired the door-to-door hub, which was GRBA's home page; without it a client with no
+  // Week Hub landed on an empty Week Hub frame. Back on for GRBA until the bookings-based home
+  // replaces it. One row, reversible.
+  const capsV9 = db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='caps_v9'`).get();
+  if (!capsV9) {
+    db.prepare(`INSERT INTO client_capability (client_id, capability, enabled) VALUES ('GRBA','freight_d2d',1) ON CONFLICT(client_id, capability) DO UPDATE SET enabled=1`).run();
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta','caps_v9',1)`).run();
+    console.log('[caps] v9 — door-to-door hub back on for GRBA (its home page)');
+  }
+
   ins(`INSERT OR IGNORE INTO role_alias (clerk_role,role) VALUES (?,?)`, [
     ['org:admin_auth','admin'],
     ['org:member','ops'],          // legacy 'member'
