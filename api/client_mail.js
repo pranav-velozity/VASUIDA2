@@ -8,18 +8,53 @@
    that client, the client's own recipients (price ready, summaries, exceptions), the partner
    that collects and moves for them (cost requests, booked-proceed, milestone chases).
 
+   Rules per client (client_rule, key/value): margin_floor_pct, pricing_hours, docs_lead_days,
+   digest (0/1), digest_hour (Sydney). Each has a default; a client row overrides it.
+
    Routes (VelOzity staff only):
-     GET  /mail-settings            every client's row (env fallbacks shown as such)
+     GET  /mail-settings            every client's row (env fallbacks shown as such) + rules
      PUT  /mail-settings/:client    set any of from_addr, internal_to, client_to, partner_to, partner_name
-   Internals: resolve(client, kind) → { from, internal_to, client_to, partner_to, partner_name, source } */
+     PUT  /mail-settings/:client/rules   set any rule by key
+     PUT  /mail-settings/:client/pages   (admins) turn a client's pages on or off — the capabilities behind the menu
+   Internals: resolve(client) → { from, internal_to, client_to, partner_to, partner_name, source }
+              rules(client) → { margin_floor_pct, pricing_hours, docs_lead_days, digest, digest_hour, source } */
 'use strict';
 
-module.exports = function ({ express, db, authenticateRequest, requireInternalOrg, auditLog, writeOpLimiter, parseEmailList }) {
+module.exports = function ({ express, db, authenticateRequest, requireInternalOrg, requireRole, auditLog, writeOpLimiter, parseEmailList }) {
   db.exec(`CREATE TABLE IF NOT EXISTS client_mail (
     client_id TEXT PRIMARY KEY, from_addr TEXT, internal_to TEXT, client_to TEXT, partner_to TEXT, partner_name TEXT,
     updated_by TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS client_rule (client_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, updated_by TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (client_id, key))`);
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
+  // Rules: key → [default, min, max, label, hint]. The margin floor keeps its environment fallback.
+  const RULES = {
+    margin_floor_pct: [() => Number(process.env.BOOKING_MARGIN_FLOOR_PCT) > 0 ? Number(process.env.BOOKING_MARGIN_FLOOR_PCT) : 15, 0, 90, 'Margin floor', 'Quote Review warns before releasing a price below this margin. A lower margin is allowed, flagged.', '%'],
+    pricing_hours:    [() => 24, 1, 168, 'Pricing promise', 'What the client is told: a price within this many hours of booking. The dashboard flags pricing that runs past it.', 'h'],
+    docs_lead_days:   [() => 5, 0, 30, 'Documents lead', 'Days before sailing (or the flight) by which supplier documents must be in; the dashboard and digest raise it from here.', 'days'],
+    digest:           [() => 0, 0, 1, 'Daily digest', 'Each morning when something needs attention, and every Monday regardless: a Pulse note, the exceptions with who moves each, and what is moving. To the client recipients, VelOzity copied.', 'on/off'],
+    digest_hour:      [() => 7, 0, 23, 'Digest hour', 'Sydney time.', 'h'],
+  };
+  function rules(client) {
+    const out = { client_id: client, source: {} }; let rows = []; try { rows = db.prepare('SELECT key, value FROM client_rule WHERE client_id = ?').all(client); } catch (_) {}
+    const set = Object.fromEntries(rows.map(r => [r.key, r.value]));
+    for (const [k, [dflt]] of Object.entries(RULES)) { const v = set[k]; if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))) { out[k] = Number(v); out.source[k] = 'client'; } else { out[k] = dflt(); out.source[k] = k === 'margin_floor_pct' && Number(process.env.BOOKING_MARGIN_FLOOR_PCT) > 0 ? 'env:BOOKING_MARGIN_FLOOR_PCT' : 'default'; } }
+    return out;
+  }
+  // Pages: the capabilities that decide a client's menu, with the words the menu uses. Anything not
+  // listed here (ICONIC's VAS/UID/APO set, SFTP…) stays code-managed and is neither shown nor touched.
+  const PAGES = [
+    ['dashboard', 'Dashboard', 'the door-to-door home: bookings in flight, exceptions, products — also enables Performance'],
+    ['bookings', 'Bookings', 'the client writes the ask; VelOzity prices it'],
+    ['live_map', 'Transit Movements', 'containers and flights on the shared board'],
+    ['receiving_ops', 'Receiving', 'what arrived, by PO'],
+    ['pickup_receiving', 'Pickup wording', 'Receiving reads as Pickups; suppliers as pickup addresses'],
+    ['reports', 'Reports', 'weekly ops overview and transit & delivery tracking (VAS / UID / APO cards stay ICONIC-only)'],
+    ['week_hub', 'Week Hub', 'the weekly plan upload view (ICONIC, EHP)'],
+    ['executive', 'Executive', 'the executive summary page'],
+  ];
+  function pages(client) { let on = []; try { on = db.prepare('SELECT capability FROM client_capability WHERE client_id = ? AND enabled = 1').all(client).map(r => r.capability); } catch (_) {} return PAGES.map(([key, label, hint]) => ({ key, label, hint, on: on.includes(key) })); }
+  const ruleCatalogue = () => Object.entries(RULES).map(([key, [dflt, min, max, label, hint, unit]]) => ({ key, default: dflt(), min, max, label, hint, unit }));
   const list = (v) => (parseEmailList ? parseEmailList(v) : str(v).split(',').map(s => s.trim()).filter(Boolean));
   const okAddr = (a) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a);
 
@@ -49,7 +84,7 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
   router.get('/', authenticateRequest, requireInternalOrg, auditLog('view_mail_settings'), (req, res) => {
     const q = (sql) => { try { return db.prepare(sql).all().map(x => x.client_id); } catch (_) { return []; } };
     const clients = [...new Set([...q("SELECT DISTINCT client_id FROM client_capability WHERE client_id <> '__meta'"), ...q('SELECT DISTINCT client_id FROM booking'), ...q('SELECT client_id FROM client_mail')])].filter(Boolean).sort();
-    res.json({ clients: clients.map(c => ({ ...resolve(c), set: row(c) || null })) });
+    res.json({ clients: clients.map(c => ({ ...resolve(c), set: row(c) || null, rules: rules(c), pages: pages(c) })), rule_catalogue: ruleCatalogue() });
   });
   router.put('/:client', authenticateRequest, requireInternalOrg, writeOpLimiter, auditLog('set_mail_settings'), (req, res) => {
     const client = str(req.params.client).toUpperCase(); if (!/^[A-Z0-9_-]{2,24}$/.test(client)) return res.status(400).json({ error: 'client' });
@@ -69,6 +104,34 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     res.json({ ok: true, ...resolve(client), set: row(client) });
   });
 
-  router._internals = { resolve, row };
+  router.put('/:client/rules', authenticateRequest, requireInternalOrg, writeOpLimiter, auditLog('set_client_rules'), (req, res) => {
+    const client = str(req.params.client).toUpperCase(); if (!/^[A-Z0-9_-]{2,24}$/.test(client)) return res.status(400).json({ error: 'client' });
+    const b = req.body || {}; const errs = []; const ups = [];
+    for (const [k, [, min, max, label]] of Object.entries(RULES)) {
+      if (!(k in b)) continue; const raw = b[k];
+      if (raw === null || raw === '') { ups.push([k, null]); continue; }
+      const v = typeof raw === 'boolean' ? (raw ? 1 : 0) : Number(raw);
+      if (!Number.isFinite(v) || v < min || v > max) { errs.push(`${label}: ${min}–${max}`); continue; }
+      ups.push([k, String(v)]);
+    }
+    if (errs.length) return res.status(400).json({ error: 'invalid', message: errs.join('; ') });
+    if (!ups.length) return res.status(400).json({ error: 'nothing to set' });
+    const by = (req.auth && req.auth.userId) || null; const t = new Date().toISOString();
+    const put = db.prepare(`INSERT INTO client_rule (client_id, key, value, updated_by, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(client_id, key) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by, updated_at=excluded.updated_at`);
+    const del = db.prepare('DELETE FROM client_rule WHERE client_id = ? AND key = ?');
+    db.transaction(() => { for (const [k, v] of ups) v === null ? del.run(client, k) : put.run(client, k, v, by, t); })();
+    res.json({ ok: true, rules: rules(client) });
+  });
+
+  router.put('/:client/pages', authenticateRequest, requireRole ? requireRole(['admin']) : requireInternalOrg, requireInternalOrg, writeOpLimiter, auditLog('set_client_pages'), (req, res) => {
+    const client = str(req.params.client).toUpperCase(); if (!/^[A-Z0-9_-]{2,24}$/.test(client)) return res.status(400).json({ error: 'client' });
+    const b = req.body || {}; const keys = new Set(PAGES.map(p => p[0])); const ups = Object.entries(b).filter(([k]) => keys.has(k)).map(([k, v]) => [k, v === true || v === 1 || v === '1' || v === 'on' ? 1 : 0]);
+    if (!ups.length) return res.status(400).json({ error: 'nothing to set' });
+    const put = db.prepare(`INSERT INTO client_capability (client_id, capability, enabled) VALUES (?,?,?) ON CONFLICT(client_id, capability) DO UPDATE SET enabled=excluded.enabled`);
+    db.transaction(() => { for (const [k, v] of ups) put.run(client, k, v); })();
+    res.json({ ok: true, pages: pages(client) });
+  });
+
+  router._internals = { resolve, row, rules, RULES, pages, PAGES };
   return router;
 };

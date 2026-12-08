@@ -1,0 +1,98 @@
+/* ── Pinpoint: Finance → Clients ──
+   One place for everything that is "about this client" rather than about a week: who mail is from
+   and goes to, the booking lanes the dated plan uses, the rules the bookings flow runs on, and the
+   pages the client's menu shows. VelOzity staff only (the Finance page is admin-gated already);
+   the Pages toggles need an admin.
+
+   Reads  GET /mail-settings (every client, with rules and pages) and GET /bookings/lanes.
+   Writes PUT /mail-settings/:client, /rules, /pages; PUT /bookings/lanes.
+   Mounted by finance_additive.js: window._finClients.render(hostEl). */
+(function () {
+  'use strict';
+  const C = { ink: '#1C1C1E', mute: '#6E6E73', dim: '#AEAEB2', wine: '#990033', line: 'rgba(0,0,0,.08)', lime: '#C8F902', amber: '#F5BD25' };
+  const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
+  async function tok() { try { if (window.Clerk && window.Clerk.session) return await window.Clerk.session.getToken(); } catch (_) {} return null; }
+  async function req(path, opts) {
+    const t = await tok(), o = opts || {}; const headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+    if (t) headers.Authorization = 'Bearer ' + t; if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
+    const r = await fetch(apiBase() + path, { ...o, headers }); const txt = await r.text(); let d = null; try { d = txt ? JSON.parse(txt) : null; } catch (e) { d = txt; }
+    if (!r.ok) { const e = new Error((d && (d.message || d.error)) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+    return d;
+  }
+  let _css = false;
+  function styles() {
+    if (_css) return; _css = true; const s = document.createElement('style'); s.textContent = `
+      .fc{font-family:Inter,-apple-system,sans-serif;color:${C.ink};display:grid;gap:14px;}
+      .fc-card{background:#fff;border:0.5px solid ${C.line};border-radius:12px;padding:16px 18px;}
+      .fc-card h3{margin:0;font-size:13px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;} .fc-card h3 small{font-weight:400;color:${C.dim};font-size:10.5px;}
+      .fc-g{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:12px;} .fc-g.g3{grid-template-columns:repeat(3,1fr);} .fc-g.g2{grid-template-columns:repeat(2,1fr);}
+      .fc-f{display:flex;flex-direction:column;gap:4px;} .fc-f label{font-size:10px;font-weight:600;color:${C.mute};text-transform:uppercase;letter-spacing:.05em;} .fc-f input{height:34px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;padding:0 10px;font:inherit;font-size:12.5px;} .fc-f input:focus{outline:none;border-color:${C.wine};box-shadow:0 0 0 3px rgba(153,0,51,.08);} .fc-f small{font-size:10px;color:${C.dim};} .fc-f .src{color:${C.wine};}
+      .fc-f .hint{font-size:10.5px;color:${C.mute};line-height:1.4;}
+      .fc-btn{font:inherit;font-size:12px;font-weight:600;border-radius:999px;padding:7px 14px;cursor:pointer;border:0.5px solid ${C.ink};background:#fff;color:${C.ink};} .fc-btn.wine{background:${C.wine};border-color:${C.wine};color:#fff;} .fc-btn:disabled{opacity:.5;cursor:default;}
+      .fc-msg{font-size:11.5px;margin-top:10px;color:${C.mute};} .fc-msg.ok{color:#3E6B12;} .fc-msg.err{color:${C.wine};}
+      .fc-tbl{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px;} .fc-tbl th{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:${C.dim};text-align:left;padding:6px 8px;border-bottom:0.5px solid ${C.line};font-weight:600;} .fc-tbl td{padding:6px 8px;border-bottom:0.5px solid rgba(0,0,0,.05);vertical-align:middle;} .fc-tbl input{width:70px;height:30px;border:0.5px solid rgba(0,0,0,.16);border-radius:7px;padding:0 8px;font:inherit;font-size:12px;text-align:right;} .fc-tbl .r{text-align:right;}
+      .fc-pg{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 20px;margin-top:12px;} .fc-pg label{display:flex;gap:10px;align-items:flex-start;font-size:12.5px;cursor:pointer;padding:8px 10px;border-radius:9px;border:0.5px solid ${C.line};} .fc-pg label:hover{background:#FAFAF8;} .fc-pg label.off{color:${C.mute};} .fc-pg label b{display:block;font-size:12.5px;color:${C.ink};} .fc-pg label span{font-size:10.5px;color:${C.mute};line-height:1.4;} .fc-pg input{margin-top:3px;accent-color:${C.wine};}
+      .fc-sw{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;} .fc-sw input{accent-color:${C.wine};width:16px;height:16px;}
+      @media(max-width:1100px){.fc-g,.fc-g.g3{grid-template-columns:repeat(2,1fr);} .fc-pg{grid-template-columns:1fr;}}`;
+    document.head.appendChild(s);
+  }
+
+  let _host = null, _data = null, _lanes = null;
+  const client = () => window.pinpointClient || 'ICONIC';
+  const isAdmin = () => /admin/.test(String(window._pnRoleKey || document.body.getAttribute('data-role') || ''));
+
+  async function render(host) {
+    styles(); _host = host; host.innerHTML = `<div style="padding:24px;color:${C.mute};font-size:12px">Loading…</div>`;
+    try { const [ms, ln] = await Promise.all([req('/mail-settings'), req('/bookings/lanes').catch(() => ({ lanes: [] }))]); _data = ms; _lanes = ln.lanes || []; }
+    catch (e) { host.innerHTML = `<div style="padding:24px;color:${C.wine};font-size:12px">${esc(e.message)}</div>`; return; }
+    paint();
+  }
+  function paint() {
+    const host = _host; const cid = client(); const c = (_data.clients || []).find(x => x.client_id === cid) || { client_id: cid, set: null, source: {}, rules: { source: {} }, pages: [] };
+    const src = (k) => c.source && c.source[k] === 'client' ? 'set for this client' : c.source && c.source[k] && c.source[k].startsWith('env:') ? 'from the environment (' + c.source[k].slice(4) + ')' : 'not set';
+    const cat = _data.rule_catalogue || []; const R = c.rules || { source: {} };
+    const ruleRow = (r) => { const set = R.source && R.source[r.key] === 'client'; const v = R[r.key]; const isSw = r.unit === 'on/off';
+      return `<div class="fc-f"><label>${esc(r.label)}</label>${isSw ? `<label class="fc-sw"><input type="checkbox" data-rule="${esc(r.key)}" ${v ? 'checked' : ''}> ${v ? 'on' : 'off'}</label>` : `<div style="display:flex;gap:6px;align-items:center"><input type="number" data-rule="${esc(r.key)}" min="${r.min}" max="${r.max}" step="1" value="${esc(v == null ? '' : v)}" placeholder="${esc(r.default)}" style="width:90px"><span style="font-size:11px;color:${C.mute}">${esc(r.unit)}</span></div>`}<small class="${set ? 'src' : ''}">${set ? 'set for this client' : R.source && R.source[r.key] && R.source[r.key].startsWith('env:') ? 'from the environment' : 'default ' + esc(r.default) + (isSw ? '' : ' ' + esc(r.unit))}</small><div class="hint">${esc(r.hint)}</div></div>`; };
+    const lanes = _lanes.slice().sort((a, b) => a.mode.localeCompare(b.mode) || a.origin_port.localeCompare(b.origin_port));
+    host.innerHTML = `<div class="fc">
+      <div class="fc-card"><h3>Mail · ${esc(cid)} <small>who booking, document and digest mail is from and goes to for this client. Blank = the environment value shown.</small></h3>
+        <div class="fc-g">
+          <div class="fc-f"><label>Sender</label><input id="fc-from" value="${esc(c.set && c.set.from_addr || '')}" placeholder="${esc(c.from || 'bookings@velozity.au')}"><small class="${c.source && c.source.from === 'client' ? 'src' : ''}">${esc(src('from'))}</small><div class="hint">Must be a Resend-verified address.</div></div>
+          <div class="fc-f"><label>VelOzity inbox</label><input id="fc-int" value="${esc(c.set && c.set.internal_to || '')}" placeholder="${esc(c.internal_to || 'ops@velozity.au')}"><small class="${c.source && c.source.internal_to === 'client' ? 'src' : ''}">${esc(src('internal_to'))}</small><div class="hint">Cost in, document links, digest copy.</div></div>
+          <div class="fc-f"><label>Client recipients</label><input id="fc-cli" value="${esc(c.set && c.set.client_to || '')}" placeholder="${esc(c.client_to || 'buyer@client, planner@client')}"><small class="${c.source && c.source.client_to === 'client' ? 'src' : ''}">${esc(src('client_to'))}</small><div class="hint">Price ready, revisions, the daily digest.</div></div>
+          <div class="fc-f"><label>Partner (collects &amp; moves)</label><input id="fc-par" value="${esc(c.set && c.set.partner_to || '')}" placeholder="${esc(c.partner_to || 'ops@partner')}"><small class="${c.source && c.source.partner_to === 'client' ? 'src' : ''}">${esc(src('partner_to'))}</small><div class="hint">Cost requests, booked — proceed. Never named to the client.</div></div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap"><input id="fc-parname" value="${esc(c.partner_name || '')}" placeholder="partner name, as greeted in mail" style="height:34px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;padding:0 10px;font:inherit;font-size:12.5px;width:260px"><button class="fc-btn wine" id="fc-mail-save">Save mail</button><span id="fc-mail-msg" class="fc-msg" style="margin:0"></span></div>
+      </div>
+      <div class="fc-card"><h3>Rules · ${esc(cid)} <small>what the bookings flow promises and polices for this client. Blank = default.</small></h3>
+        <div class="fc-g g3">${cat.map(ruleRow).join('')}</div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:12px"><button class="fc-btn wine" id="fc-rules-save">Save rules</button><span id="fc-rules-msg" class="fc-msg" style="margin:0"></span></div>
+      </div>
+      <div class="fc-card"><h3>Pages · ${esc(cid)} <small>what this client's menu shows. ${isAdmin() ? 'Changes apply at the client\'s next page load.' : 'Admins can change these.'}</small></h3>
+        <div class="fc-pg">${(c.pages || []).map(p => `<label class="${p.on ? '' : 'off'}"><input type="checkbox" data-page="${esc(p.key)}" ${p.on ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}><div><b>${esc(p.label)}</b><span>${esc(p.hint)}</span></div></label>`).join('')}</div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:12px"><button class="fc-btn wine" id="fc-pages-save" ${isAdmin() ? '' : 'disabled'}>Save pages</button><span id="fc-pages-msg" class="fc-msg" style="margin:0"></span></div>
+      </div>
+      <div class="fc-card"><h3>Lanes <small>port to port transit days the dated plan and the need-by verdict use. Shared across clients — the sea is the same for everyone.</small></h3>
+        <table class="fc-tbl"><thead><tr><th>Mode</th><th>From</th><th>To</th><th class="r">Transit days</th><th>Source</th><th></th></tr></thead><tbody>
+          ${lanes.map(l => `<tr><td>${esc(l.mode)}</td><td>${esc(l.origin_port)}</td><td>${esc(l.dest_port)}</td><td class="r"><input type="number" min="1" max="90" data-lane="${esc(l.mode)}|${esc(l.origin_port)}|${esc(l.dest_port)}" value="${esc(l.transit_days)}"></td><td style="color:${C.mute};font-size:11px">${esc(l.source)}${l.updated_at ? ' · ' + esc(String(l.updated_at).slice(0, 10)) : ''}</td><td class="r"><button class="fc-btn" data-lane-save="${esc(l.mode)}|${esc(l.origin_port)}|${esc(l.dest_port)}" style="padding:4px 10px;font-size:11px">Save</button></td></tr>`).join('') || `<tr><td colspan="6" style="color:${C.dim}">No lanes yet.</td></tr>`}
+          <tr><td><select id="fc-ln-mode" style="height:30px;border:0.5px solid rgba(0,0,0,.16);border-radius:7px;font:inherit;font-size:12px;background:#fff"><option>Sea</option><option>Air</option></select></td><td><input id="fc-ln-o" placeholder="CNYTN" style="width:90px;text-align:left"></td><td><input id="fc-ln-d" placeholder="AUSYD" style="width:90px;text-align:left"></td><td class="r"><input id="fc-ln-days" type="number" min="1" max="90" placeholder="days"></td><td></td><td class="r"><button class="fc-btn" id="fc-ln-add" style="padding:4px 10px;font-size:11px">Add lane</button></td></tr>
+        </tbody></table><div id="fc-lanes-msg" class="fc-msg"></div>
+      </div>
+    </div>`;
+    const msg = (id, text, cls) => { const m = host.querySelector('#' + id); if (m) { m.textContent = text; m.className = 'fc-msg ' + (cls || ''); m.style.margin = '0'; } };
+    const g = (id) => host.querySelector('#' + id);
+    g('fc-mail-save').onclick = async () => { try { await req('/mail-settings/' + cid, { method: 'PUT', body: JSON.stringify({ from_addr: g('fc-from').value, internal_to: g('fc-int').value, client_to: g('fc-cli').value, partner_to: g('fc-par').value, partner_name: g('fc-parname').value }) }); msg('fc-mail-msg', 'Saved.', 'ok'); await render(host); } catch (e) { msg('fc-mail-msg', e.message, 'err'); } };
+    g('fc-rules-save').onclick = async () => { const body = {}; host.querySelectorAll('[data-rule]').forEach(i => { body[i.getAttribute('data-rule')] = i.type === 'checkbox' ? (i.checked ? 1 : 0) : (i.value === '' ? null : Number(i.value)); });
+      try { await req('/mail-settings/' + cid + '/rules', { method: 'PUT', body: JSON.stringify(body) }); msg('fc-rules-msg', 'Saved.', 'ok'); await render(host); } catch (e) { msg('fc-rules-msg', e.message, 'err'); } };
+    host.querySelectorAll('[data-rule][type="checkbox"]').forEach(i => i.addEventListener('change', () => { i.parentNode.lastChild.textContent = i.checked ? ' on' : ' off'; }));
+    host.querySelectorAll('[data-page]').forEach(i => i.addEventListener('change', () => i.closest('label').classList.toggle('off', !i.checked)));
+    g('fc-pages-save').onclick = async () => { const body = {}; host.querySelectorAll('[data-page]').forEach(i => { body[i.getAttribute('data-page')] = i.checked; });
+      try { await req('/mail-settings/' + cid + '/pages', { method: 'PUT', body: JSON.stringify(body) }); msg('fc-pages-msg', 'Saved — the client sees it at their next page load.', 'ok'); await render(host); } catch (e) { msg('fc-pages-msg', e.message, 'err'); } };
+    host.querySelectorAll('[data-lane-save]').forEach(b => b.onclick = async () => { const [mode, o, d] = b.getAttribute('data-lane-save').split('|'); const v = host.querySelector(`[data-lane="${mode}|${o}|${d}"]`).value;
+      try { await req('/bookings/lanes', { method: 'PUT', body: JSON.stringify({ mode, origin_port: o, dest_port: d, transit_days: Number(v) }) }); msg('fc-lanes-msg', `${o} → ${d} (${mode}) saved: ${v} days.`, 'ok'); await render(host); } catch (e) { msg('fc-lanes-msg', e.message, 'err'); } });
+    g('fc-ln-add').onclick = async () => { const o = g('fc-ln-o').value.trim().toUpperCase(), d = g('fc-ln-d').value.trim().toUpperCase(), days = Number(g('fc-ln-days').value); if (!o || !d || !days) return msg('fc-lanes-msg', 'Origin, destination and days, please.', 'err');
+      try { await req('/bookings/lanes', { method: 'PUT', body: JSON.stringify({ mode: g('fc-ln-mode').value, origin_port: o, dest_port: d, transit_days: days }) }); msg('fc-lanes-msg', `${o} → ${d} added.`, 'ok'); await render(host); } catch (e) { msg('fc-lanes-msg', e.message, 'err'); } };
+  }
+  window._finClients = { render };
+})();

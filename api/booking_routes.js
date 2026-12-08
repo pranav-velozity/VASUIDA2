@@ -27,7 +27,7 @@
 const crypto = require('crypto');
 
 module.exports = function mountBookings(deps) {
-  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log, rulesFor, mailFor, consignments, products: PRODUCTS_STATUS, r2 } = deps;
+  const { express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log, rulesFor, mailFor, clientRules, getAnthropic, consignments, products: PRODUCTS_STATUS, r2 } = deps;
   let DOCS = null;   // booking_documents internals, bound once the router below is built
   const router = express.Router();
   const esc = escHtml || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
@@ -356,11 +356,13 @@ module.exports = function mountBookings(deps) {
 
   // ── reference data ──
   const EQUIP = { '20GP': { cbm: 33, kg: 21700, teu: 1 }, '40GP': { cbm: 67, kg: 26500, teu: 2 }, '40HQ': { cbm: 76, kg: 26500, teu: 2 }, '45HQ': { cbm: 86, kg: 26500, teu: 2.25 } };
-  const MARGIN_FLOOR = Number(process.env.BOOKING_MARGIN_FLOOR_PCT) > 0 ? Number(process.env.BOOKING_MARGIN_FLOOR_PCT) : 15;   // below this, Quote Review warns before release
+  // per-client rules (Finance → Clients); environment / defaults when no row
+  const RULE = (client) => { try { if (typeof clientRules === 'function') return clientRules(client); } catch (_) {} return { margin_floor_pct: Number(process.env.BOOKING_MARGIN_FLOOR_PCT) > 0 ? Number(process.env.BOOKING_MARGIN_FLOOR_PCT) : 15, pricing_hours: 24, docs_lead_days: 5, digest: 0, digest_hour: 7 }; };
+  const MARGIN_FLOOR_OF = (client) => RULE(client).margin_floor_pct;   // below this, Quote Review warns before release
   // the client's products and purchase orders (booking_products.js): /products, /pos — before /:id
   const PRODUCTS_ROUTER = require('./booking_products')({ db, authenticateRequest, requireBookings, writeOpLimiter, auditLog, curClient, log, PRODUCT_TYPES, TYPE_LABEL });
   const PRODUCTS = PRODUCTS_ROUTER._internals; router.use(PRODUCTS_ROUTER);
-  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY, margin_floor_pct: MARGIN_FLOOR }));
+  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, margin_floor_pct: MARGIN_FLOOR_OF(curClient()), rules: RULE(curClient()), port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
 
   // ── lanes: readable by anyone who can book (the dates come from them), editable by VelOzity ──
   router.get('/lanes', authenticateRequest, requireBookings, (req, res) => res.json({ lanes: db.prepare('SELECT origin_port, dest_port, mode, transit_days, source, updated_at FROM booking_lane ORDER BY mode, origin_port, dest_port').all() }));
@@ -494,6 +496,9 @@ module.exports = function mountBookings(deps) {
     res.send(pageShell(b.ref, `<div class="card"><h1>Thank you</h1><p class="muted">Your cost for ${esc(b.ref)} is with VelOzity.</p></div>`));
   });
 
+  // the daily digest per client (booking_digest.js): /digest/run (cron or staff), /digest/preview, /digest/status
+  const DIGEST = require('./booking_digest')({ express, db, authenticateRequest, requireInternalOrg: (req, res, next) => orgType(req) === 'internal' ? next() : res.status(403).json({ error: 'internal_only' }), auditLog, writeOpLimiter, log, mail, mailCfg, rules: RULE, dashboardData, appBase, esc, getAnthropic, clients: () => { const q = (sql) => { try { return db.prepare(sql).all().map(x => x.client_id); } catch (_) { return []; } }; return [...new Set([...q('SELECT DISTINCT client_id FROM booking'), ...q('SELECT DISTINCT client_id FROM client_rule')])].filter(Boolean); } });
+  router.use('/digest', DIGEST);
   // documents per supplier (booking_documents.js): /supplier (token pages) and /:id/documents
   const DOCS_ROUTER = require('./booking_documents')({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient });
   DOCS = DOCS_ROUTER._internals; router.use(DOCS_ROUTER);
@@ -547,9 +552,11 @@ module.exports = function mountBookings(deps) {
     const vs = needBy && (deliveredAt || expected) ? dayDiff(needBy, deliveredAt || expected) : null;   // + = late
     return { stages, current: cur, expected_delivery: deliveredAt || expected, need_by: needBy, days_vs_need_by: vs, outlook: deliveredAt ? (vs != null && vs > 0 ? `delivered ${vs}d late` : 'delivered') : vs == null ? 'no need-by date' : vs > 0 ? `${vs}d behind` : vs < 0 ? `${-vs}d early` : 'on the day' };
   }
-  router.get('/dashboard', authenticateRequest, requireBookings, auditLog('view_bookings_dashboard'), (req, res) => {
-    try {
-      const client = curClient(); const t = today();
+  // The dashboard's data, for the page and for the daily digest (booking_digest.js) alike.
+  function dashboardData(client, internal) {
+    const req = { bookingsInternal: !!internal };
+    {
+      const t = today();
       const rows = db.prepare(`SELECT id FROM booking WHERE client_id = ? AND status IN ('requested','quoted','released','confirmed') ORDER BY COALESCE(goods_ready_date, created_at)`).all(client).map(r => load(client, r.id));
       const items = []; const updates = []; const exceptions = [];
       const push = (kind, title, detail, next, owner, b) => exceptions.push({ kind, title, detail, next, owner, booking_id: b.id, ref: b.ref });
@@ -565,12 +572,12 @@ module.exports = function mountBookings(deps) {
         for (const c of cons) for (const [k, v] of Object.entries(c.actual)) if (v) updates.push({ at: v, ref: b.ref, booking_id: b.id, text: `${{ origin_cleared: 'Origin cleared', departed: b.mode === 'Air' ? 'Flown' : 'Sailed', arrived: 'Arrived', dest_cleared: 'Cleared', delivered: 'Delivered' }[k]}${c.reference ? ' · ' + c.reference : ''}`, kind: 'milestone' });
         // exceptions: what is off plan or waiting on somebody, each with who moves it
         if (b.status === 'released') push('decision', 'Price ready to accept', `USD ${Number(b.price_amount || 0).toLocaleString()} · released ${String(b.released_at || '').slice(0, 10)}`, 'Accept the booking so pickups can be arranged', 'client', b);
-        if (['requested', 'quoted'].includes(b.status) && dayDiff(String(b.requested_at || b.created_at || t).slice(0, 10), t) >= 2) push('pricing', 'Pricing taking longer than a day', `requested ${String(b.requested_at || b.created_at || '').slice(0, 10)}`, 'VelOzity is on it — ask if you need it today', 'velozity', b);
+        if (['requested', 'quoted'].includes(b.status)) { const hrs = RULE(client).pricing_hours; const since = (Date.now() - new Date(b.requested_at || b.created_at || t).getTime()) / 36e5; if (since > hrs) push('pricing', `Pricing past the ${hrs}-hour promise`, `requested ${String(b.requested_at || b.created_at || '').slice(0, 16).replace('T', ' ')} · ${Math.floor(since)} h ago`, 'VelOzity is on it — ask if you need it today', 'velozity', b); }
         if (plan.late && b.status !== 'confirmed') push('needby', `Lane misses the need-by date`, `lands ${(plan.stages || []).slice(-1)[0] && (plan.stages || []).slice(-1)[0].date}, needed ${plan.need_by}`, plan.alternative && plan.alternative.makes_it ? `${plan.alternative.mode} would land ${plan.alternative.delivered} — ask VelOzity to switch` : `Goods ready by ${plan.ready_by} would make it`, 'client', b);
         if (tr) {
           const s = tr.stages;
           if (s[0].overdue && !s[0].actual) push('pickup', 'Pickup not recorded', `planned ${s[0].planned}, ${dayDiff(s[0].planned, t)} days ago`, 'VelOzity is chasing the partner for the pickup', 'partner', b);
-          if (b.documents && b.documents.required && !b.documents.complete && !s[2].actual && s[2].planned && dayDiff(t, s[2].planned) <= 5) push('documents', `${b.documents.missing} of ${b.documents.required} documents still missing`, `${s[2].label.toLowerCase()} planned ${s[2].planned}${(b.documents.by_pickup || []).filter(x => x.done < x.required).map(x => ` · ${x.supplier_name || 'pickup'} ${x.done}/${x.required}`).join('')}`, 'The supplier uploads them through the link VelOzity sent — or upload them here', 'client', b);
+          if (b.documents && b.documents.required && !b.documents.complete && !s[2].actual && s[2].planned && dayDiff(t, s[2].planned) <= RULE(client).docs_lead_days) push('documents', `${b.documents.missing} of ${b.documents.required} documents still missing`, `${s[2].label.toLowerCase()} planned ${s[2].planned}${(b.documents.by_pickup || []).filter(x => x.done < x.required).map(x => ` · ${x.supplier_name || 'pickup'} ${x.done}/${x.required}`).join('')}`, 'The supplier uploads them through the link VelOzity sent — or upload them here', 'client', b);
           if (s[0].actual && !cons.length && dayDiff(s[0].actual, t) >= 3) push('container', 'Container not advised', `picked up ${s[0].actual}, no container number yet`, 'VelOzity is chasing the partner for the number', 'partner', b);
           for (const c of cons) if (c.health && c.health.held) push('hold', `Held at the terminal${c.reference ? ' · ' + c.reference : ''}`, c.health.why, 'VelOzity is working the release with the partner', 'velozity', b);
           if (tr.days_vs_need_by != null && tr.days_vs_need_by > 0 && !delivered) push('late', `${tr.days_vs_need_by} day${tr.days_vs_need_by === 1 ? '' : 's'} behind the need-by date`, `expected ${tr.expected_delivery}, needed ${tr.need_by}`, 'VelOzity will confirm the revised delivery day', 'velozity', b);
@@ -597,9 +604,13 @@ module.exports = function mountBookings(deps) {
         top: Object.values(byProduct).sort((a, b2) => b2.units - a.units).slice(0, 10).map(p => ({ ...p, bookings: [...p.bookings] })), products: Object.keys(byProduct).length, late: lateByProduct, reasons };
       updates.sort((a, b2) => String(b2.at).localeCompare(String(a.at)));
       const confirmed = items.filter(i => i.track); const inTransit = confirmed.filter(i => i.track.stages[2].actual && !i.track.stages[5].actual); const behind = confirmed.filter(i => i.track.days_vs_need_by > 0 && !i.track.stages[5].actual);
-      res.json({ today: t, client, items, updates: updates.slice(0, 20), exceptions, products: productLayer,
+      return ({ today: t, client, items, updates: updates.slice(0, 20), exceptions, products: productLayer,
         tiles: { awaiting_price: items.filter(i => i.status === 'requested').length, to_accept: items.filter(i => i.status === 'released').length, in_transit: inTransit.length, behind: behind.length, worst_days: Math.max(0, ...behind.map(i => i.track.days_vs_need_by)), units_in_transit: inTransit.reduce((a, i) => a + (i.units || 0), 0), containers_in_transit: inTransit.reduce((a, i) => a + (i.containers.length || (i.equipment || []).reduce((x, e) => x + (e.qty || 1), 0)), 0), delivered_30d: confirmed.filter(i => i.track.stages[5].actual && dayDiff(i.track.stages[5].actual, t) <= 30).length } });
-    } catch (e) { (log || console).error('[bookings] dashboard', e); res.status(500).json({ error: String(e.message || e) }); }
+    }
+  }
+  router.get('/dashboard', authenticateRequest, requireBookings, auditLog('view_bookings_dashboard'), (req, res) => {
+    try { res.json(dashboardData(curClient(), req.bookingsInternal)); }
+    catch (e) { (log || console).error('[bookings] dashboard', e); res.status(500).json({ error: String(e.message || e) }); }
   });
 
   router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b) }); });
@@ -720,8 +731,8 @@ module.exports = function mountBookings(deps) {
     const margin = b.cost_amount != null && amt > 0 ? Math.round((amt - b.cost_amount) / amt * 1000) / 10 : null;
     const PL = readPriceLines(x, amt); if (PL && PL.error) return res.status(400).json({ error: 'invalid', message: PL.error });
     db.prepare('UPDATE booking SET status = ?, price_amount = ?, price_currency = ?, price_note = ?, price_lines = ?, quoted_at = ?, quoted_by = ?, revised_at = NULL, released_at = NULL, released_by = NULL, updated_at = ? WHERE id = ?').run('quoted', amt, 'USD', str(x.price_note) || null, PL ? JSON.stringify(PL.lines) : null, now(), who(req).user, now(), b.id);
-    event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, 'quoted', `priced ${amt} USD${margin != null ? ` · margin ${margin}%${margin < MARGIN_FLOOR ? ' · below the ' + MARGIN_FLOOR + '% floor' : ''}` : ''}${b.status === 'released' ? ' · re-priced, needs releasing again' : ''}`);
-    res.json({ booking: load(client, b.id), margin_pct: margin, below_floor: margin != null && margin < MARGIN_FLOOR, margin_floor_pct: MARGIN_FLOOR, price_lines: PL ? PL.lines : null });
+    event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, 'quoted', `priced ${amt} USD${margin != null ? ` · margin ${margin}%${margin < MARGIN_FLOOR_OF(client) ? ' · below the ' + MARGIN_FLOOR_OF(client) + '% floor' : ''}` : ''}${b.status === 'released' ? ' · re-priced, needs releasing again' : ''}`);
+    res.json({ booking: load(client, b.id), margin_pct: margin, below_floor: margin != null && margin < MARGIN_FLOOR_OF(client), margin_floor_pct: MARGIN_FLOOR_OF(client), price_lines: PL ? PL.lines : null });
   });
   // ── release: the price goes to the client. Until now only VelOzity could see it. ──
   router.post('/:id/release', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_release'), async (req, res) => {
@@ -781,7 +792,7 @@ module.exports = function mountBookings(deps) {
     res.json({ rows });
   });
 
-  router._internals = { laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
+  router._internals = { dashboardData, RULE, mailCfg, laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
   (log || console).log('[bookings] v1 mounted');
   return router;
 };

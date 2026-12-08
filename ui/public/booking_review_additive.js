@@ -71,15 +71,8 @@
   function mailCard() {
     const client = window.pinpointClient || (_mail && _mail.clients[0] && _mail.clients[0].client_id) || '';
     const c = (_mail && _mail.clients.find(x => x.client_id === client)) || { client_id: client, from: '', internal_to: '', client_to: '', partner_to: '', partner_name: '', source: {} };
-    const src = (k) => c.source && c.source[k] ? (c.source[k] === 'client' ? 'set for this client' : c.source[k] === 'unset' ? 'not set — mail will be skipped' : 'from ' + c.source[k].replace('env:', '')) : '';
-    return `<div class="aqi-card" style="margin-top:18px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap"><div><b style="font-size:12.5px">Mail for ${esc(client || 'this client')}</b><div class="bkr-note">Who booking mail is from and goes to. The sender must be verified in Resend. Blank falls back to the server's environment.</div></div><span id="bkr-mail-msg" class="bkr-note"></span></div>
-      <div class="bkr-mail" style="margin-top:10px">
-        <div><label>Sender</label><input id="bkr-from" value="${esc(c.set && c.set.from_addr || '')}" placeholder="${esc(c.from || 'bookings@velozity.au')}"><small>${esc(src('from'))}</small></div>
-        <div><label>VelOzity inbox</label><input id="bkr-int" value="${esc(c.set && c.set.internal_to || '')}" placeholder="${esc(c.internal_to || 'ops@…')}"><small>${esc(src('internal_to'))}</small></div>
-        <div><label>Client recipients</label><input id="bkr-cli" value="${esc(c.set && c.set.client_to || '')}" placeholder="${esc(c.client_to || 'buyer@client, planner@client')}"><small>${esc(src('client_to'))}</small></div>
-        <div><label>Partner (collects &amp; moves)</label><input id="bkr-par" value="${esc(c.set && c.set.partner_to || '')}" placeholder="${esc(c.partner_to || 'kerry@…')}"><small>${esc(src('partner_to'))}</small></div>
-      </div>
-      <div style="display:flex;gap:10px;align-items:center;margin-top:10px"><input id="bkr-parname" value="${esc(c.partner_name || '')}" placeholder="partner name, as greeted in mail (Kerry Logistics)" style="font:inherit;font-size:12px;border:.5px solid rgba(0,0,0,.18);border-radius:7px;padding:6px 8px;width:320px"><button class="bkr-btn ink" id="bkr-mail-save">Save mail settings</button></div></div>`;
+    const missing = ['from', 'internal_to', 'client_to', 'partner_to'].filter(k => !c[k]);
+    return `<div class="aqi-card" style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b style="font-size:12.5px">Mail for ${esc(client)}</b> <span style="font-size:11px;color:#6E6E73">sender ${esc(c.from || '—')} · VelOzity ${esc(c.internal_to || '—')} · client ${esc(c.client_to || '—')} · partner ${esc(c.partner_name ? c.partner_name + ' ' : '')}${esc(c.partner_to || '—')}</span>${missing.length ? `<div style="font-size:11px;color:#990033;margin-top:4px">${esc(missing.join(', '))} not set — that mail is skipped</div>` : ''}</div><a href="#finance" onclick="event.preventDefault();window.show('#finance');setTimeout(()=>window._finTab&&window._finTab('clients'),300)" style="font-size:11.5px;font-weight:600;color:#990033">Edit in Finance → Clients</a></div>`;
   }
   function render(list) {
     const host = _host; if (!host) return;
@@ -87,7 +80,7 @@
     const awaiting = by(b => b.status === 'requested' && b.cost_amount == null), costed = by(b => b.status === 'requested' && b.cost_amount != null), priced = by(b => b.status === 'quoted'), released = by(b => b.status === 'released'), confirmed = by(b => b.status === 'confirmed').slice(0, 10);
     const sec = (title, rows, stage, empty) => `<h4>${title}${rows.length ? `<b>${rows.length}</b>` : ''}</h4>${rows.length ? rows.map(b => row(b, stage)).join('') : `<div class="aqi-none">${empty}</div>`}`;
     host.innerHTML = `<div class="bkr">
-      <div class="bkr-note" style="margin-bottom:4px">Partner cost → margin → price → release to the client → the client accepts → confirmed and in the plan. Floor ${_floor}% (BOOKING_MARGIN_FLOOR_PCT); a lower margin is allowed, flagged.</div>
+      <div class="bkr-note" style="margin-bottom:4px">Partner cost → margin → price → release to the client → the client accepts → confirmed and in the plan. Floor ${_floor}% for this client (Finance → Clients → Rules); a lower margin is allowed, flagged.</div>
       ${sec('Awaiting partner cost', awaiting, 'open', 'Nothing waiting on the partner.')}
       ${sec('Costed — set the price', costed, 'open', 'Nothing to price.')}
       ${sec('Priced — not yet released', priced, 'open', 'Nothing to release.')}
@@ -108,7 +101,6 @@
     host.querySelectorAll('[data-lines] input').forEach(i => i.addEventListener('input', () => { const box = i.closest('[data-lines]'); const id = box.getAttribute('data-lines'); const total = Number(host.querySelector(`[data-price="${id}"]`).value) || 0; const sum = [...box.querySelectorAll('[data-pl]')].reduce((a, n) => a + (Number(n.value) || 0), 0); const el2 = box.querySelector('.sum'); if (el2) { el2.classList.toggle('bad', Math.abs(sum - total) > 0.5 && sum > 0); if (sum > 0 && Math.abs(sum - total) > 0.5) el2.firstChild.textContent = `lines add to ${sum.toLocaleString()} vs ${total.toLocaleString()} · `; } }));
     host.querySelectorAll('[data-release]').forEach(x => x.onclick = async () => { const id = x.getAttribute('data-release'); const b = list.find(y => y.id === id); if (!confirm(`Release USD ${nf(b.price_amount)} to the client for ${b.ref}? They will be e-mailed to accept.`)) return; try { const r = await req('/bookings/' + id + '/release', { method: 'POST', body: '{}' }); if (r.notify && r.notify.skipped) alert('Released, but the client was not e-mailed: ' + r.notify.reason + '. Set client recipients below.'); reload(); } catch (e) { alert(e.message); } });
     host.querySelectorAll('[data-open]').forEach(x => x.onclick = () => { const id = x.getAttribute('data-open'); const close = el('aqi-close'); if (close) close.click(); if (typeof window.show === 'function') window.show('#bookings/' + id); });
-    const save = el('bkr-mail-save'); if (save) save.onclick = async () => { const client = window.pinpointClient || (_mail && _mail.clients[0] && _mail.clients[0].client_id); if (!client) return alert('Choose a client first.'); const msg = el('bkr-mail-msg'); try { await req('/mail-settings/' + encodeURIComponent(client), { method: 'PUT', body: JSON.stringify({ from_addr: el('bkr-from').value, internal_to: el('bkr-int').value, client_to: el('bkr-cli').value, partner_to: el('bkr-par').value, partner_name: el('bkr-parname').value }) }); if (msg) msg.textContent = 'Saved.'; reload(); } catch (e) { if (msg) { msg.textContent = e.message; msg.className = 'bkr-err'; } } };
   }
   window._bkReview = { load };
 })();

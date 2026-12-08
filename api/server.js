@@ -942,6 +942,16 @@ CREATE TABLE IF NOT EXISTS role_alias (
     console.log('[caps] v10 — Dashboard on for GRBA and VOZ; door-to-door hub retired');
   }
 
+  // v11 — Reports for GRBA: the page shows only the cards the client's capabilities fit (the
+  // VAS / UID / APO cards need vas_ops / apo_generator, which GRBA does not have). From here on
+  // pages are a setting (Finance → Clients → Pages), so this is the last code-managed flip.
+  const capsV11 = db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='caps_v11'`).get();
+  if (!capsV11) {
+    db.prepare(`INSERT INTO client_capability (client_id, capability, enabled) VALUES ('GRBA','reports',1) ON CONFLICT(client_id, capability) DO UPDATE SET enabled=1`).run();
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta','caps_v11',1)`).run();
+    console.log('[caps] v11 — Reports on for GRBA (cards filtered by capability)');
+  }
+
   ins(`INSERT OR IGNORE INTO role_alias (clerk_role,role) VALUES (?,?)`, [
     ['org:admin_auth','admin'],
     ['org:member','ops'],          // legacy 'member'
@@ -20586,9 +20596,9 @@ app.post('/products/status/email', authenticateRequest, requireClientOrInternal,
 // ── Bookings: a client's ask (pickups, delivery, lines), costed by the forwarder through a one-use link,
 // priced and confirmed by VelOzity; confirmation writes the week's plan rows. Capability 'bookings'.
 // Per-client mail settings: who booking / exception / summary mail is from and goes to, per client. VelOzity-only routes.
-const clientMail = require('./client_mail')({ express, db, authenticateRequest, requireInternalOrg, auditLog, writeOpLimiter, parseEmailList });
+const clientMail = require('./client_mail')({ express, db, authenticateRequest, requireInternalOrg, requireRole, auditLog, writeOpLimiter, parseEmailList });
 app.use('/mail-settings', clientMail);
-app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } }));
+app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, clientRules: clientMail._internals.rules, getAnthropic, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } }));
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,
