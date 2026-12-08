@@ -225,9 +225,17 @@
       const on = !focus || j.id === focus; const col = STATE_COL[j.state] || '#fff'; const air = j.mode === 'Air'; const dim = on ? 1 : .35;
       const g = el('g', { class: 'journey', 'data-id': j.id || '', style: 'cursor:pointer' }); const o = j.origin && j.origin.ll, d = j.dest && j.dest.ll;
       const legs = []; for (const p of (j.pickups || [])) if (p.ll && o) legs.push({ kind: 'road', ll: [p.ll, o] }); if (o && d) legs.push({ kind: air ? 'air' : 'sea', ll: air ? airRoute(o, d) : seaRoute(o, d) }); if (d && j.delivery && j.delivery.ll) legs.push({ kind: 'road', ll: [d, j.delivery.ll] });
-      let seaPath = null;
-      for (const leg of legs) { const dd = pathD(leg.ll); el('path', { d: dd, fill: 'none', stroke: 'rgba(0,0,0,.35)', 'stroke-width': leg.kind === 'road' ? 4 : 7, 'stroke-linecap': 'round' }, g);
-        const base = el('path', { d: dd, fill: 'none', stroke: col, opacity: dim, 'stroke-width': leg.kind === 'road' ? 1.3 : (on ? 2.4 : 1.6), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-dasharray': j.state === 'not_accepted' ? '3 6' : j.state === 'booked' ? '6 6' : null }, g); if (leg.kind !== 'road') seaPath = base; }
+      let seaPath = null; const pr0 = j.progress || { leg: 'before', frac: 0 }; const moving = j.state !== 'not_accepted' && pr0.leg !== 'done';   // a booked journey animates its future legs too, like the booking page
+      // which leg the goods are on today: before the port = the road in; depart = the sea/air leg; after arrival = the road out
+      const activeKind = pr0.leg === 'depart' ? 'main' : ['arrive', 'cleared'].includes(pr0.leg) ? 'out' : 'in';
+      legs.forEach((leg, li) => { const dd = pathD(leg.ll); el('path', { d: dd, fill: 'none', stroke: 'rgba(0,0,0,.35)', 'stroke-width': leg.kind === 'road' ? 4 : 7, 'stroke-linecap': 'round' }, g);
+        const kind = leg.kind === 'road' ? (li === legs.length - 1 && legs.length > 1 ? 'out' : 'in') : 'main'; const active = moving && kind === activeKind;
+        const done = moving && ((activeKind === 'main' && kind === 'in') || (activeKind === 'out' && kind !== 'out'));
+        const base = el('path', { d: dd, fill: 'none', stroke: col, opacity: dim, 'stroke-width': leg.kind === 'road' ? 1.3 : (on ? 2.4 : 1.6), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-dasharray': j.state === 'not_accepted' ? '3 6' : done ? null : j.state === 'booked' ? '6 6' : (leg.kind === 'road' ? '3 5' : air ? '5 7' : '8 8'), class: done || !moving ? '' : 'flow' }, g); if (leg.kind !== 'road') seaPath = base;
+        // the beat: dots travelling the leg, as on the booking page — brighter and faster on the leg the goods are on; the focused journey only, so the map stays readable
+        if (on && moving && !done && j.state !== 'late') { /* late never moves: red is the one colour that stays still */ const len = base.getTotalLength ? base.getTotalLength() : 300; const dur = Math.max(2.2, Math.min(9, len / (active ? 70 : 40)));
+          for (const k of [0, 1]) { const dot = el('circle', { r: active ? 4 : 3, fill: active ? col : '#fff', opacity: k ? .55 : .95 }, g); el('animateMotion', { dur: dur + 's', repeatCount: 'indefinite', begin: (k * dur / 2) + 's', path: dd }, dot); } }
+      });
       // where the goods are: on the sea leg at progress.frac, else at the port or the pickup
       const pr = j.progress || { leg: 'before', frac: 0 }; let at = null;
       if (seaPath && pr.leg === 'depart') { const L = seaPath.getTotalLength ? seaPath.getTotalLength() : 0; const q = L ? seaPath.getPointAtLength(L * Math.max(0, Math.min(1, pr.frac))) : null; if (q) at = [q.x, q.y]; }
