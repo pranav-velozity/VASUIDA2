@@ -34,6 +34,7 @@ const { randomUUID } = require('crypto');
 
 module.exports = function mountConsignments(deps) {
   const { express, db, authenticateRequest, requireRole, auditLog, curClient } = deps;
+  const __sc = () => { try { return curClient(); } catch (_) { return null; } };   // tenant clause for week-keyed reads
   // Optional, passed by server.js. Absent, the notify route fails closed rather than open.
   const { requireInternalOrg, sendViaResend } = deps;
   const router = express.Router();
@@ -934,7 +935,7 @@ module.exports = function mountConsignments(deps) {
   function migrateWeek(ws, opts) {
     const client = curClient();
     const dry = !!(opts && opts.dryRun);
-    const rows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ?').all(ws);
+    const rows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
 
     const made = [], skipped = [], lanesSeen = new Map();
     for (const r of rows) {
@@ -1076,7 +1077,7 @@ module.exports = function mountConsignments(deps) {
     // Lane date fields inside the week blob, which is what pre-filled the form.
     const FIELDS = ['packing_list_ready_at', 'origin_customs_cleared_at', 'departed_at',
                     'arrived_at', 'dest_customs_cleared_at', 'eta_fc'];
-    const rows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ?').all(ws);
+    const rows = db.prepare('SELECT facility, data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
     let blobDates = 0;
     const blobPlan = [];
     for (const r of rows) {
@@ -1185,7 +1186,7 @@ module.exports = function mountConsignments(deps) {
     // Non-VAS lanes carry their units in the week blob, not the plan.
     const blobLane = {};
     try {
-      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ?').all(ws)) {
+      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc())) {
         let blob; try { blob = JSON.parse(r.data); } catch (_) { continue; }
         const il = (blob && blob.intl_lanes && typeof blob.intl_lanes === 'object') ? blob.intl_lanes : {};
         for (const [k, v] of Object.entries(il)) if (v && typeof v === 'object') blobLane[k] = Object.assign(blobLane[k] || {}, v);
@@ -1507,7 +1508,7 @@ module.exports = function mountConsignments(deps) {
     // feed can say "delivery scheduled" rather than a generic "confirmed".
     try {
       if (c && c.week_start) {
-        for (const r of db.prepare('SELECT data, updated_at FROM flow_week WHERE week_start = ?').all(c.week_start)) {
+        for (const r of db.prepare('SELECT data, updated_at FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(c.week_start, __sc(), __sc())) {
           let blob; try { blob = JSON.parse(r.data); } catch (_) { continue; }
           const rc = blob && blob.lastmile_receipts && (blob.lastmile_receipts[uid]
                       || (c.reference && Object.values(blob.lastmile_receipts).find(x => x && String(x.container_id || '').trim() === String(c.reference).trim())));
@@ -1644,7 +1645,7 @@ module.exports = function mountConsignments(deps) {
   function laneLatestArrival(ws) {
     const map = {};
     try {
-      const rows = db.prepare('SELECT data FROM flow_week WHERE week_start = ?').all(ws);
+      const rows = db.prepare('SELECT data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc());
       for (const r of rows) {
         let blob; try { blob = JSON.parse(r.data); } catch (_) { continue; }
         const lanes = (blob && blob.intl_lanes && typeof blob.intl_lanes === 'object') ? blob.intl_lanes : {};
@@ -1659,7 +1660,7 @@ module.exports = function mountConsignments(deps) {
   function weekSignoff(ws) {
     const out = { receiving: false, receivingAt: null, vas: false, vasAt: null };
     try {
-      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ?').all(ws)) {
+      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc())) {
         let b; try { b = JSON.parse(r.data); } catch (_) { continue; }
         if (!b || typeof b !== 'object') continue;
         if (b.receivingComplete) { out.receiving = true; out.receivingAt = out.receivingAt || dayOnly(b.receivingAt); }
@@ -1977,8 +1978,8 @@ module.exports = function mountConsignments(deps) {
   function unassignedLanes(client, fromWs, toWs, ctx) {
     const FIELDS = ['packing_list_ready_at', 'origin_customs_cleared_at', 'departed_at', 'arrived_at', 'dest_customs_cleared_at', 'eta_fc'];
     const out = [];
-    const weeks = db.prepare(`SELECT DISTINCT week_start FROM flow_week WHERE week_start >= ? AND week_start <= ?`)
-      .all(fromWs, toWs).map(r => r.week_start);
+    const weeks = db.prepare(`SELECT DISTINCT week_start FROM flow_week WHERE week_start >= ? AND week_start <= ? AND (client_id = ? OR ? IS NULL)`)
+      .all(fromWs, toWs, __sc(), __sc()).map(r => r.week_start);
     for (const ws of weeks) {
       const assigned = new Set(db.prepare('SELECT lane_key FROM consignment_lane WHERE week_start = ? AND client_id = ?')
         .all(ws, client).map(r => r.lane_key));
@@ -1988,7 +1989,7 @@ module.exports = function mountConsignments(deps) {
       const plan = ctx.planByWeek.has(ws) ? ctx.planByWeek.get(ws) : planRowsFor(ws, client);
       ctx.planByWeek.set(ws, plan);
       const seen = new Set();
-      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ?').all(ws)) {
+      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(ws, __sc(), __sc())) {
         let blob; try { blob = JSON.parse(r.data); } catch (_) { continue; }
         const lanes = (blob && blob.intl_lanes && typeof blob.intl_lanes === 'object') ? blob.intl_lanes : {};
         for (const [k, v] of Object.entries(lanes)) {
@@ -2708,7 +2709,7 @@ module.exports = function mountConsignments(deps) {
       if (real) return res.status(409).json({ ok: false, error: 'This movement has recorded milestones; it cannot be removed.' });
       let linked = 0; try { linked = db.prepare('SELECT COUNT(*) n FROM t49_link WHERE consignment_uid = ?').get(uid).n; } catch (_) {}
       if (linked) return res.status(409).json({ ok: false, error: 'This movement is being tracked; it cannot be removed.' });
-      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ?').all(c.week_start)) {
+      for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ? AND (client_id = ? OR ? IS NULL)').all(c.week_start, __sc(), __sc())) {
         try { const b = JSON.parse(r.data); if (b && b.lastmile_receipts && b.lastmile_receipts[uid]) return res.status(409).json({ ok: false, error: 'This movement has a last-mile record; it cannot be removed.' }); } catch (_) {}
       }
       const tx = db.transaction(() => {

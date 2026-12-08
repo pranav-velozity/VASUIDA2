@@ -66,6 +66,11 @@
       /* the page: a third for the ask, two thirds for the journey, which stays put while the ask scrolls */
       .bk-split{display:grid;grid-template-columns:minmax(320px,1fr) 2fr;gap:12px;align-items:stretch;} .bk-split > .l{min-width:0;} .bk-split > .r{min-width:0;} .bk-split > .r > .bk-pin{position:sticky;top:10px;} @media(max-width:1100px){.bk-split{grid-template-columns:1fr;} .bk-split > .r > .bk-pin{position:static;}}
       .bk-split .bk-fact{grid-template-columns:1fr 1fr;} .bk-split .bk-pick .bk-g{grid-template-columns:1fr !important;padding-left:28px;}
+      /* product tiles: what this supplier has shipped before, and open POs — a tap makes a line */
+      .bk-tiles{border:0.5px solid ${C.line};border-radius:10px;padding:10px 12px;margin-bottom:12px;background:#FAFAF8;} .bk-tiles .th{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;} .bk-tiles .th b{font-size:11.5px;} .bk-tiles .th small{color:${C.dim};font-size:10.5px;} .bk-tiles input.q{font:inherit;font-size:11.5px;border:0.5px solid rgba(0,0,0,.18);border-radius:999px;padding:4px 10px;width:200px;background:#fff;}
+      .bk-tiles .tabs{display:flex;gap:4px;margin-bottom:8px;} .bk-tiles .tabs button{font:inherit;font-size:11px;border:0.5px solid rgba(0,0,0,.14);background:#fff;border-radius:999px;padding:3px 10px;cursor:pointer;} .bk-tiles .tabs button.on{background:${C.ink};color:#fff;border-color:${C.ink};}
+      .bk-tile-row{display:flex;flex-wrap:wrap;gap:6px;} .bk-tile{display:inline-flex;flex-direction:column;gap:1px;min-width:130px;max-width:220px;background:#fff;border:0.5px solid rgba(0,0,0,.14);border-radius:9px;padding:6px 10px;cursor:pointer;text-align:left;font:inherit;} .bk-tile:hover{border-color:${C.ink};} .bk-tile.on{border-color:${C.lime};background:#F8FFDA;} .bk-tile b{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .bk-tile small{font-size:10px;color:${C.dim};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .bk-tile.po{border-style:dashed;} .bk-tile.po b{color:${C.wine};}
+      .bk-tiles .sec{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:${C.dim};font-weight:600;margin:8px 0 5px;}
       .bk-lines-pick{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto;border:0.5px solid ${C.line};border-radius:10px;padding:8px 10px;} .bk-lines-pick label{display:flex;gap:8px;align-items:center;font-size:12px;cursor:pointer;} .bk-lines-pick label span{color:${C.mute};font-size:11px;}
       .bk-ov{position:fixed;inset:0;background:rgba(20,8,12,.42);backdrop-filter:blur(1.5px);z-index:9700;display:flex;align-items:center;justify-content:center;padding:20px;} .bk-modal{background:#fff;border-radius:16px;width:min(680px,100%);max-height:92vh;overflow:auto;box-shadow:0 30px 80px rgba(0,0,0,.3);padding:20px 22px;position:relative;} .bk-modal h3{margin:0 0 10px;font-size:16px;font-weight:700;} .bk-modal .x{position:absolute;top:12px;right:12px;width:28px;height:28px;border-radius:8px;border:0.5px solid ${C.line};background:#fff;cursor:pointer;}
       .bk-alist{max-height:260px;overflow:auto;border:0.5px solid ${C.line};border-radius:10px;} .bk-aitem{padding:9px 12px;border-bottom:0.5px solid rgba(0,0,0,.04);cursor:pointer;font-size:12px;display:flex;justify-content:space-between;gap:8px;align-items:center;} .bk-aitem:hover{background:#FAFAF8;} .bk-aitem b{display:block;font-size:12.5px;} .bk-aitem .k{font-size:9.5px;color:${C.dim};text-transform:uppercase;letter-spacing:.06em;}
@@ -176,13 +181,48 @@
       ov.querySelector('[data-go]').onclick = async () => { const ids = [...ov.querySelectorAll('[data-line]:checked')].map(c => c.getAttribute('data-line')); try { const r = await req('/bookings/' + b.id + '/split', { method: 'POST', body: JSON.stringify({ mode, line_ids: ids }) }); closeModal(); window.show('#bookings/' + r.booking.id); } catch (e) { el('bk-split-err').textContent = e.message || 'Could not split'; } }; };
     paint(); document.body.appendChild(ov);
   }
-  S.paintPreview = paintPreview; S.paintDetailCanvas = paintDetailCanvas; S.splitModal = splitModal;
+  // ── purchase orders: upload a spreadsheet, see what it understood, then write it ──
+  function ordersModal() {
+    closeModal(); const ov = document.createElement('div'); ov.className = 'bk-ov'; ov.id = 'bk-ov'; let state = { stage: 'pick', rows: null, name: '', preview: null, err: '', busy: false, open: null, result: null };
+    const fmt = (n) => n == null ? '—' : Number(n).toLocaleString();
+    const paint = () => { ov.innerHTML = `<div class="bk-modal" style="max-width:760px"><button class="x" data-x>${ICON.x}</button><h3>Purchase orders</h3>
+      <div style="font-size:12px;color:${C.mute};margin-bottom:12px">Upload the POs you expect to ship — any spreadsheet with a PO number, supplier, SKU or description, quantity and ready date; column names do not have to match. Each PO then appears as a tile on the booking form, and its lines are tracked through the transit.</div>
+      ${state.stage === 'pick' ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><label class="bk-btn ink" style="cursor:pointer">Choose a file<input type="file" accept=".xlsx,.xls,.csv" data-file style="display:none"></label><span style="font-size:11px;color:${C.dim}">.xlsx or .csv · first sheet · one row per PO × SKU</span></div>
+        ${state.open ? `<div style="margin-top:16px"><div style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:${C.dim};font-weight:600;margin-bottom:6px">Open purchase orders · ${state.open.pos.length}</div>${state.open.pos.length ? `<table class="bk-tbl"><thead><tr><th>PO</th><th>Supplier</th><th>Ready</th><th class="r">Units</th><th class="r">Lines</th></tr></thead><tbody>${state.open.pos.slice(0, 40).map(p => `<tr><td><b>${esc(p.po_number)}</b></td><td>${esc(p.supplier_name || '—')}${p.address_id ? '' : ' <span style="color:' + C.amber + '" title="not in the address book">•</span>'}</td><td>${dmy(p.cargo_ready_date)}</td><td class="r">${fmt(p.units)}</td><td class="r">${p.lines.length}</td></tr>`).join('')}</tbody></table>` : `<div class="bk-empty" style="padding:14px">None open — everything uploaded is on a booking.</div>`}</div>` : ''}`
+      : state.stage === 'preview' ? `<div style="font-size:12px"><b>${esc(state.name)}</b> · ${fmt(state.preview.rows)} rows → <b>${fmt(state.preview.lines.length)}</b> lines on <b>${state.preview.pos}</b> PO${state.preview.pos === 1 ? '' : 's'} · ${fmt(state.preview.units)} units${state.preview.replacing.length ? ` · replaces ${state.preview.replacing.length} PO${state.preview.replacing.length === 1 ? '' : 's'} already uploaded (${esc(state.preview.replacing.slice(0, 4).join(', '))}${state.preview.replacing.length > 4 ? '…' : ''})` : ''}</div>
+        <div style="font-size:11px;color:${C.dim};margin:6px 0 10px">columns read: ${Object.entries(state.preview.columns).map(([k, v]) => `<span style="white-space:nowrap">${esc(k.replace('_', ' '))} ← <b>${esc(v)}</b></span>`).join(' · ')}</div>
+        ${state.preview.problems.length ? `<div class="bk-note${state.preview.problems.some(p => p.level === 'stop') ? ' bad' : ''}" style="margin-bottom:10px">${state.preview.problems.map(p => `<div>${esc(p.message)}</div>`).join('')}</div>` : ''}
+        <div style="max-height:300px;overflow:auto"><table class="bk-tbl"><thead><tr><th>PO</th><th>Supplier</th><th>Ready</th><th>SKU</th><th>Description</th><th class="r">Units</th><th class="r">Ctns</th><th class="r">cbm</th></tr></thead><tbody>${state.preview.lines.slice(0, 200).map(l => `<tr><td><b>${esc(l.po_number)}</b></td><td>${esc(l.supplier_name || '—')}${l.unmatched_supplier ? ' <span style="color:' + C.amber + '" title="not in the address book">•</span>' : ''}</td><td>${dmy(l.cargo_ready_date)}</td><td>${esc(l.sku_code || '')}</td><td>${esc(l.description || '')}</td><td class="r">${fmt(l.units)}</td><td class="r">${fmt(l.cartons)}</td><td class="r">${l.cbm != null ? Number(l.cbm).toFixed(2) : '—'}</td></tr>`).join('')}</tbody></table></div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:12px"><button class="bk-btn wine" data-go ${state.preview.problems.some(p => p.level === 'stop') || state.busy ? 'disabled' : ''}>${state.busy ? 'Uploading…' : 'Upload these'}</button><button class="bk-btn ghost" data-back>Choose another file</button><span style="font-size:11.5px;color:${C.red}">${esc(state.err)}</span></div>`
+      : `<div class="bk-note" style="margin-bottom:10px"><b>Uploaded.</b> ${fmt(state.result.lines)} lines on ${state.result.pos} PO${state.result.pos === 1 ? '' : 's'} · ${fmt(state.result.units)} units · ${state.result.products_learned} product${state.result.products_learned === 1 ? '' : 's'} learned.</div>${state.result.problems.length ? `<div style="font-size:11px;color:${C.mute}">${state.result.problems.map(p => `<div>${esc(p.message)}</div>`).join('')}</div>` : ''}<div style="margin-top:12px;display:flex;gap:8px"><button class="bk-btn ink" data-new>Start a booking from them</button><button class="bk-btn ghost" data-x>Close</button></div>`}
+      ${state.err && state.stage === 'pick' ? `<div style="font-size:11.5px;color:${C.red};margin-top:10px">${esc(state.err)}</div>` : ''}</div>`;
+      ov.querySelectorAll('[data-x]').forEach(x => x.onclick = closeModal); ov.onclick = (e) => { if (e.target === ov) closeModal(); };
+      const fi = ov.querySelector('[data-file]'); if (fi) fi.onchange = async () => { const file = fi.files && fi.files[0]; if (!file) return; state.name = file.name; state.err = '';
+        try { const rows = await readSheet(file); if (!rows.length) throw new Error('No rows found in the first sheet.'); state.rows = rows; state.preview = await req('/bookings/pos/preview', { method: 'POST', body: JSON.stringify({ rows }) }); state.stage = 'preview'; } catch (e) { state.err = e.message || 'Could not read the file'; } paint(); };
+      const back = ov.querySelector('[data-back]'); if (back) back.onclick = () => { state.stage = 'pick'; state.err = ''; paint(); };
+      const go = ov.querySelector('[data-go]'); if (go) go.onclick = async () => { state.busy = true; paint(); try { state.result = await req('/bookings/pos', { method: 'POST', body: JSON.stringify({ rows: state.rows }) }); state.stage = 'done'; cat.byAddr = {}; } catch (e) { state.err = e.message || 'Upload failed'; state.busy = false; } paint(); };
+      const nw = ov.querySelector('[data-new]'); if (nw) nw.onclick = () => { closeModal(); window.show('#bookings/new'); };
+    };
+    paint(); document.body.appendChild(ov); req('/bookings/pos?open=1').then(o => { state.open = o; if (state.stage === 'pick') paint(); }).catch(() => {});
+  }
+  // read the first sheet of an .xlsx/.csv into row objects keyed by header (SheetJS is on the page; csv falls back to a split)
+  function readSheet(file) {
+    return new Promise((resolve, reject) => { const rd = new FileReader();
+      rd.onerror = () => reject(new Error('Could not read the file'));
+      rd.onload = () => { try {
+        if (window.XLSX) { const wb = window.XLSX.read(rd.result, { type: 'array' }); const ws = wb.Sheets[wb.SheetNames[0]]; const rows = window.XLSX.utils.sheet_to_json(ws, { defval: '', raw: false }); return resolve(rows.map(r => { const o = {}; for (const [k, v] of Object.entries(r)) o[String(k).trim()] = v == null ? '' : String(v).trim(); return o; })); }
+        if (/\.csv$/i.test(file.name)) { const text = new TextDecoder().decode(rd.result); const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim()); const split = (l) => l.split(',').map(x => x.trim().replace(/^"|"$/g, '')); const h = split(lines[0]); return resolve(lines.slice(1).map(l => { const c = split(l), o = {}; h.forEach((k, i) => o[k] = c[i] == null ? '' : c[i]); return o; })); }
+        reject(new Error('Spreadsheet reader not available — save as .csv and try again.'));
+      } catch (e) { reject(e); } };
+      rd.readAsArrayBuffer(file); });
+  }
+  S.paintPreview = paintPreview; S.paintDetailCanvas = paintDetailCanvas; S.splitModal = splitModal; S.ordersModal = ordersModal;
 
   // ── paint ──
   function render() {
     const s = section();
     const head = `<div class="bk-head"><div><div class="bk-eyebrow">Bookings</div><div class="bk-h1">Ask once, <em>we move it</em></div><div class="bk-sub">Where to collect, where to deliver, what is in it and when it is ready. VelOzity prices and confirms; from then on it is a plan the whole of Pinpoint tracks.</div></div>
-      <div style="display:flex;gap:8px;align-items:center;">${st.form || st.open ? `<button class="bk-btn ghost" data-act="list">All bookings</button>` : ''}<button class="bk-btn ghost" data-act="addresses">Address book</button><button class="bk-btn wine" data-act="new">${ICON.plus}New booking</button></div></div>
+      <div style="display:flex;gap:8px;align-items:center;">${st.form || st.open ? `<button class="bk-btn ghost" data-act="list">All bookings</button>` : ''}<button class="bk-btn ghost" data-act="addresses">Address book</button><button class="bk-btn ghost" data-act="orders" title="Upload purchase orders so bookings can start from them">Purchase orders</button><button class="bk-btn wine" data-act="new">${ICON.plus}New booking</button></div></div>
       <div class="bk-def"><b>One booking is one movement:</b> one mode (sea or air), one delivery address, one or more pickups, one or more containers. Goods going by both sea and air, or to two delivery addresses, are two bookings.</div>`;
     let body = '';
     if (st.enabled === false) body = `<div class="bk-empty">Bookings are not switched on for this client. Ask VelOzity.</div>`;
@@ -241,6 +281,7 @@
       <div class="bk-card"><label class="bk-f"><span>Anything else</span><textarea data-f="notes" placeholder="fragile, stackable, palletised, documents to collect…">${esc(f.notes)}</textarea></label></div>
       </div><div class="r"><div class="bk-pin"><div class="bk-card"><div class="t">How it shapes up <small>live — the route, the dates we expect, and how full the containers are</small></div><div id="bk-canvas"></div><div id="bk-strip"></div><div id="bk-boxes"></div></div></div></div></div>
       <div class="bk-card"><div class="t">What is in it <small>one line per PO × SKU (or just a description) — units drive the plan; cartons, kg and cbm size the freight</small></div>
+        ${tilesHtml(f)}
         <table class="bk-tbl"><thead><tr><th style="width:90px">PO</th><th style="width:110px">SKU</th><th>Description</th><th style="width:120px">Type</th><th style="width:100px">Brand</th><th style="width:78px" class="r">Units</th><th style="width:70px" class="r">Cartons</th><th style="width:70px" class="r">kg</th><th style="width:70px" class="r">cbm</th>${f.pickups.length > 1 ? '<th style="width:70px">From</th>' : ''}<th style="width:28px"></th></tr></thead><tbody>
           ${f.lines.map((l, i) => `<tr><td><input data-lf="${i}" data-k="po_number" value="${esc(l.po_number)}"></td><td><input data-lf="${i}" data-k="sku_code" value="${esc(l.sku_code)}"></td><td><input data-lf="${i}" data-k="description" value="${esc(l.description)}" placeholder="what it is"></td>
             <td><select data-lf="${i}" data-k="product_type">${types.map(t => `<option value="${t.key}" ${l.product_type === t.key ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select></td><td><input data-lf="${i}" data-k="brand" value="${esc(l.brand)}"></td>
@@ -251,6 +292,39 @@
           <div class="bk-tot"><span><b>${nf(sum('units'))}</b> units</span><span><b>${nf(sum('cartons'))}</b> cartons</span><span><b>${nf(Math.round(sum('weight_kg')))}</b> kg</span><span><b>${sum('cbm').toFixed(2)}</b> cbm</span></div></div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="bk-btn wine" data-act="submit" ${f.saving ? 'disabled' : ''}>${f.saving ? 'Sending…' : 'Submit booking'}</button><button class="bk-btn ghost" data-act="draft" ${f.saving ? 'disabled' : ''}>Save as draft</button><button class="bk-btn ghost" data-act="list">Cancel</button><span style="font-size:11px;color:${C.dim}">Submitting sends this to VelOzity. Your price appears here within 24 hours; nothing moves until you have it.</span></div>`;
+  }
+  // ── product tiles ──
+  // The catalogue is per pickup address: what that supplier has shipped before (packing known) and
+  // its open PO lines. A tap on a product adds a line with the ratios; a tap on a PO adds its lines
+  // with the quantities. Units typed afterwards fill cartons, kg and cbm from the last move.
+  const cat = { byAddr: {}, tab: 0, q: '' };
+  async function loadCatalog(addrId) {
+    if (!addrId || cat.byAddr[addrId]) return cat.byAddr[addrId] || null;
+    try { const [p, o] = await Promise.all([req('/bookings/products?address_id=' + encodeURIComponent(addrId)), req('/bookings/pos?open=1&address_id=' + encodeURIComponent(addrId))]); cat.byAddr[addrId] = { products: p.products || [], pos: o.pos || [] }; } catch (_) { cat.byAddr[addrId] = { products: [], pos: [] }; }
+    return cat.byAddr[addrId];
+  }
+  function tilesHtml(f) {
+    const withAddr = f.pickups.map((p, i) => ({ p, i })).filter(x => x.p.address_id);
+    if (!withAddr.length) return `<div class="bk-tiles"><div class="th"><b>Your products</b><small>choose a pickup address and the products that supplier has shipped before appear here — a tap makes a line</small></div></div>`;
+    if (cat.tab >= withAddr.length) cat.tab = 0; const cur = withAddr[cat.tab]; const c = cat.byAddr[cur.p.address_id];
+    if (!c) { loadCatalog(cur.p.address_id).then(() => { if (st.form && st.form === f) render(); }); return `<div class="bk-tiles"><div class="th"><b>Your products</b><small>loading what ${esc(cur.p.address.name)} has shipped before…</small></div></div>`; }
+    const q = cat.q.toLowerCase(); const onLine = new Set(f.lines.map(l => (l.sku_code || '').toUpperCase() || (l.description || '').toLowerCase()));
+    const prods = c.products.filter(p => !q || [p.sku_code, p.description, p.brand].some(v => v && String(v).toLowerCase().includes(q))).slice(0, 30);
+    const pos = c.pos.filter(p => !q || p.po_number.toLowerCase().includes(q) || p.lines.some(l => [l.sku_code, l.description].some(v => v && String(v).toLowerCase().includes(q))));
+    const tabs = withAddr.length > 1 ? `<div class="tabs">${withAddr.map((x, k) => `<button type="button" data-ctab="${k}" class="${k === cat.tab ? 'on' : ''}">#${x.i + 1} ${esc(x.p.address.name)}</button>`).join('')}</div>` : '';
+    const poTiles = pos.map(p => { const all = p.lines.every(l => onLine.has((l.sku_code || '').toUpperCase() || (l.description || '').toLowerCase())); return `<button type="button" class="bk-tile po${all ? ' on' : ''}" data-po="${esc(p.po_number)}" title="adds every line of this PO with its quantities"><b>PO ${esc(p.po_number)}</b><small>${nf(p.units)} u · ${p.lines.length} line${p.lines.length === 1 ? '' : 's'}${p.cargo_ready_date ? ' · ready ' + dmy(p.cargo_ready_date) : ''}</small></button>`; }).join('');
+    const prodTiles = prods.map(p => { const on = onLine.has((p.sku_code || '').toUpperCase() || (p.description || '').toLowerCase()); return `<button type="button" class="bk-tile${on ? ' on' : ''}" data-prod="${esc(p.id)}" title="${esc(p.type_label || '')}${p.units_per_carton ? ' · ' + p.units_per_carton + ' per carton' : ''}${p.last_moved ? ' · last moved ' + dmy(p.last_moved) : ''}"><b>${esc(p.description || p.sku_code)}</b><small>${esc([p.sku_code, p.brand, p.type_label].filter(Boolean).join(' · '))}${p.units_per_carton ? ' · ' + Math.round(p.units_per_carton) + '/ctn' : ''}</small></button>`; }).join('');
+    return `<div class="bk-tiles"><div class="th"><b>Your products <small>from ${esc(cur.p.address.name)} — tap to add, then type the quantity; cartons, kg and cbm fill from the last move</small></b><input class="q" placeholder="find a product or PO" value="${esc(cat.q)}" data-cq></div>${tabs}
+      ${pos.length ? `<div class="sec">Open purchase orders</div><div class="bk-tile-row">${poTiles}</div>` : ''}
+      ${prods.length ? `<div class="sec">Shipped before</div><div class="bk-tile-row">${prodTiles}</div>` : (c.products.length ? '' : `<div style="font-size:11px;color:${C.dim}">Nothing from this supplier yet — the first booking teaches it. <span data-act="orders" style="color:${C.wine};font-weight:600;cursor:pointer">Upload purchase orders</span> to start from those.</div>`)}</div>`;
+  }
+  const ratioOf = (p) => ({ upc: p.units_per_carton || null, kpc: p.kg_per_carton || null, cpc: p.cbm_per_carton || null, kpu: p.kg_per_unit || null, cpu: p.cbm_per_unit || null });
+  function lineFromProduct(p, pid, units, po) { const l = blankLine(pid); Object.assign(l, { po_number: po || '', sku_code: p.sku_code || '', description: p.description || '', product_type: p.product_type || 'other', brand: p.brand || '', units: units || '', _ratio: ratioOf(p) }); fillFromRatio(l); return l; }
+  function fillFromRatio(l) {
+    const r = l._ratio; if (!r) return; const u = Number(l.units) || 0; if (!u) return;
+    if (!l.cartons && r.upc) l.cartons = String(Math.ceil(u / r.upc)); const c = Number(l.cartons) || 0;
+    if (!l.weight_kg) { const kg = r.kpu ? r.kpu * u : r.kpc && c ? r.kpc * c : null; if (kg) l.weight_kg = String(Math.round(kg * 10) / 10); }
+    if (!l.cbm) { const cbm = r.cpu ? r.cpu * u : r.cpc && c ? r.cpc * c : null; if (cbm) l.cbm = String(Math.round(cbm * 100) / 100); }
   }
   function readForm() {
     const f = st.form; const s = section(); const v = (sel) => { const n = s.querySelector(sel); return n ? n.value : ''; };
@@ -340,7 +414,7 @@
   // ── wiring ──
   function bind() {
     const s = section(); const on = (sel, fn) => s.querySelectorAll(sel).forEach(n => n.onclick = fn);
-    on('[data-act="new"]', () => window.show('#bookings/new')); on('[data-act="list"]', () => window.show('#bookings')); on('[data-act="addresses"]', addressBook);
+    on('[data-act="new"]', () => window.show('#bookings/new')); on('[data-act="list"]', () => window.show('#bookings')); on('[data-act="addresses"]', addressBook); on('[data-act="orders"]', () => { if (st.form) readForm(); ordersModal(); });
     on('[data-open]', (e) => window.show('#bookings/' + e.currentTarget.getAttribute('data-open')));
     if (st.form) {
       const f = st.form;
@@ -350,6 +424,17 @@
       on('[data-act="padd"]', () => { readForm(); f.pickups.push({ id: 'p' + Math.random().toString(36).slice(2, 7), address: null, address_id: null, ready_date: '', ready_note: '', cartons: '', weight_kg: '', cbm: '' }); render(); });
       on('[data-prm]', (e) => { readForm(); const i = Number(e.currentTarget.getAttribute('data-prm')); const gone = f.pickups[i].id; f.pickups.splice(i, 1); f.lines.forEach(l => { if (l.pickup_id === gone) l.pickup_id = f.pickups[0].id; }); render(); });
       on('[data-pick]', (e) => { readForm(); pickAddress(e.currentTarget.getAttribute('data-pick')); });
+      on('[data-ctab]', (e) => { readForm(); cat.tab = Number(e.currentTarget.getAttribute('data-ctab')); render(); });
+      const cq = s.querySelector('[data-cq]'); if (cq) { cq.addEventListener('input', () => { readForm(); cat.q = cq.value; const panel = s.querySelector('.bk-tiles'); if (panel) { const tmp = document.createElement('div'); tmp.innerHTML = tilesHtml(f); panel.replaceWith(tmp.firstElementChild); bindTiles(); const q2 = s.querySelector('[data-cq]'); if (q2) { q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); } } }); }
+      const bindTiles = () => {
+        on('[data-prod]', (e) => { readForm(); const withAddr = f.pickups.filter(p => p.address_id); const pk = withAddr[cat.tab] || f.pickups[0]; const c = cat.byAddr[pk.address_id]; const p = c && c.products.find(x => x.id === e.currentTarget.getAttribute('data-prod')); if (!p) return;
+          if (f.lines.length === 1 && !f.lines[0].description && !f.lines[0].sku_code && !f.lines[0].units) f.lines.length = 0; f.lines.push(lineFromProduct(p, pk.id, '', '')); render(); const last = s.querySelectorAll('[data-lf][data-k="units"]'); const n = last[last.length - 1]; if (n) n.focus(); });
+        on('[data-po]', (e) => { readForm(); const withAddr = f.pickups.filter(p => p.address_id); const pk = withAddr[cat.tab] || f.pickups[0]; const c = cat.byAddr[pk.address_id]; const po = c && c.pos.find(x => x.po_number === e.currentTarget.getAttribute('data-po')); if (!po) return;
+          if (f.lines.length === 1 && !f.lines[0].description && !f.lines[0].sku_code && !f.lines[0].units) f.lines.length = 0;
+          for (const l of po.lines) { const prod = c.products.find(p => (p.sku_code && p.sku_code === l.sku_code) || (!l.sku_code && p.description === l.description)) || {}; const nl = lineFromProduct({ ...prod, sku_code: l.sku_code || prod.sku_code, description: l.description || prod.description, product_type: l.product_type || prod.product_type, brand: l.brand || prod.brand }, pk.id, l.units || '', po.po_number); if (l.cartons) nl.cartons = String(l.cartons); if (l.weight_kg) nl.weight_kg = String(l.weight_kg); if (l.cbm) nl.cbm = String(l.cbm); fillFromRatio(nl); f.lines.push(nl); }
+          if (!pk.ready_date && po.cargo_ready_date) pk.ready_date = po.cargo_ready_date; render(); });
+      }; bindTiles();
+      s.querySelectorAll('[data-lf][data-k="units"]').forEach(n => n.addEventListener('change', () => { readForm(); const l = f.lines[Number(n.getAttribute('data-lf'))]; if (l && l._ratio) { const before = JSON.stringify([l.cartons, l.weight_kg, l.cbm]); fillFromRatio(l); if (JSON.stringify([l.cartons, l.weight_kg, l.cbm]) !== before) setTimeout(render, 0); } }));
       on('[data-act="ladd"]', () => { readForm(); f.lines.push(blankLine(f.pickups[0].id)); render(); }); on('[data-lrm]', (e) => { readForm(); f.lines.splice(Number(e.currentTarget.getAttribute('data-lrm')), 1); if (!f.lines.length) f.lines.push(blankLine(f.pickups[0].id)); render(); });
       on('[data-act="lpaste"]', () => { readForm(); const txt = prompt('Paste rows (tab or comma separated): PO, SKU, description, units, cartons, kg, cbm'); if (!txt) return; const rows = txt.split(/\r?\n/).map(r => r.split(/\t|,/).map(x => x.trim())).filter(r => r.some(Boolean)); if (f.lines.length === 1 && !f.lines[0].po_number && !f.lines[0].sku_code && !f.lines[0].description) f.lines = []; for (const r of rows) f.lines.push({ ...blankLine(f.pickups[0].id), po_number: r[0] || '', sku_code: r[1] || '', description: r[2] || '', units: r[3] || '', cartons: r[4] || '', weight_kg: r[5] || '', cbm: r[6] || '' }); render(); });
       on('[data-act="submit"]', () => save(true)); on('[data-act="draft"]', () => save(false));
