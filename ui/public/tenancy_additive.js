@@ -112,6 +112,9 @@
       else if (n.dataset.ppHidden === '1') { delete n.dataset.ppHidden; n.style.display = ''; }
     }
     window.pinpointIsPartner = (r.org_type === 'partner');
+    // Operations-only partner mode (Kerry on a door-to-door client) needs the client's partner_ops AND bookings capabilities —
+    // a partner on ICONIC keeps the app exactly as before
+    { const c = (r.capabilities && r.capabilities[active]) || []; window.pinpointPartnerOps = window.pinpointIsPartner && c.includes('partner_ops') && c.includes('bookings'); }
     for (const id of NOT_FOR_PARTNERS) {
       const n = document.getElementById(id);
       if (!n) continue;

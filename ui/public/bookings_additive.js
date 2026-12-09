@@ -103,7 +103,7 @@
   }
   function gateNav() {
     const a = el('nav-bookings'); if (!a) return; const caps = window.pinpointCaps; const role = window._pnRoleKey || document.body.getAttribute('data-pn-role') || '';
-    const want = Array.isArray(caps) && caps.includes('bookings') && role !== 'org:supplier_auth' && !window.pinpointIsPartner ? '' : 'none';
+    const want = Array.isArray(caps) && caps.includes('bookings') && role !== 'org:supplier_auth' && !window.pinpointPartnerOps ? '' : 'none';
     if (a.style.display !== want) a.style.display = want;
     // Door-to-door clients collect rather than receive: the Receiving tab is where the forwarder records pickups.
     const rc = el('nav-receiving'); if (rc) { const pick = Array.isArray(caps) && caps.includes('pickup_receiving'); const txt = pick ? 'Pickups' : (rc.dataset.bkLabel || rc.textContent); if (!rc.dataset.bkLabel) rc.dataset.bkLabel = rc.textContent; if (rc.textContent !== txt) rc.textContent = txt; }

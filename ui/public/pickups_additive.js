@@ -31,8 +31,8 @@
   const wk = (ws) => { const d = new Date(ws + 'T00:00:00Z'); const x = new Date(d); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7) + 3); const f = new Date(Date.UTC(x.getUTCFullYear(), 0, 4)); return 'W' + (1 + Math.round(((x - f) / DAY - 3 + ((f.getUTCDay() + 6) % 7)) / 7)); };
   const st = { data: null, err: null, chip: 'open', supplier: '', q: '', isOpen: false, timer: null };
   window._pickups = { state: st };
-  const hasCap = () => !!window.pinpointIsPartner || (Array.isArray(window.pinpointCaps) && window.pinpointCaps.includes('pickup_receiving') && window.pinpointCaps.includes('bookings'));
-  const collectedPath = (bk, pid) => window.pinpointIsPartner ? `/partner/ops/pickups/${bk}/${pid}/collected` : `/bookings/${bk}/pickups/${pid}/collected`;
+  const hasCap = () => !!window.pinpointPartnerOps || (Array.isArray(window.pinpointCaps) && window.pinpointCaps.includes('pickup_receiving') && window.pinpointCaps.includes('bookings'));
+  const collectedPath = (bk, pid) => window.pinpointPartnerOps ? `/partner/ops/pickups/${bk}/${pid}/collected` : `/bookings/${bk}/pickups/${pid}/collected`;
 
   function styles() {
     if (el('pk-css')) return; const s = document.createElement('style'); s.id = 'pk-css';
@@ -72,7 +72,7 @@
   }
   async function open() {
     styles(); section(); st.err = null; if (!st.data) render();
-    try { st.data = await req(window.pinpointIsPartner ? '/partner/ops/pickups' : '/bookings/pickups'); } catch (e) { st.err = e; }
+    try { st.data = await req(window.pinpointPartnerOps ? '/partner/ops/pickups' : '/bookings/pickups'); } catch (e) { st.err = e; }
     render(); clearTimeout(st.timer); if (st.isOpen) st.timer = setTimeout(() => { if (st.isOpen) open(); }, 60000);
   }
 
@@ -92,7 +92,7 @@
   }
   function render() {
     const s = section(); styles(); const d = st.data;
-    const head = `<div class="pk-head"><div><div class="pk-eyebrow">Pickups · ${esc(window.pinpointClient || '')}${window.pinpointIsPartner ? ' · partner view' : ''}</div><h1 class="pk-h1">What we collect, <em>and when</em></h1></div>${window.pinpointIsPartner ? '' : `<button class="pk-btn wine" style="height:36px;padding:0 16px;font-size:12.5px" data-act="new">+ New booking</button>`}</div>`;
+    const head = `<div class="pk-head"><div><div class="pk-eyebrow">Pickups · ${esc(window.pinpointClient || '')}${window.pinpointPartnerOps ? ' · partner view' : ''}</div><h1 class="pk-h1">What we collect, <em>and when</em></h1></div>${window.pinpointPartnerOps ? '' : `<button class="pk-btn wine" style="height:36px;padding:0 16px;font-size:12.5px" data-act="new">+ New booking</button>`}</div>`;
     let body = '';
     if (st.err) body = `<div class="pk-empty">${esc(st.err.status === 404 ? 'Bookings are not switched on for this client.' : st.err.message || 'Could not load')}</div>`;
     else if (!d) body = `<div class="pk-empty">Loading…</div>`;
@@ -121,7 +121,7 @@
     s.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { st.chip = b.getAttribute('data-chip'); render(); });
     const sup = s.querySelector('[data-sup]'); if (sup) sup.onchange = () => { st.supplier = sup.value; render(); };
     const q = s.querySelector('[data-q]'); if (q) q.oninput = () => { st.q = q.value; const at = q.selectionStart; render(); const n = s.querySelector('[data-q]'); n.focus(); try { n.setSelectionRange(at, at); } catch (_) {} };
-    s.querySelectorAll('[data-go]').forEach(a => a.onclick = () => { if (window.pinpointIsPartner) { if (window._ops) window._ops.open(a.getAttribute('data-go')); } else window.show('#bookings/' + a.getAttribute('data-go')); });
+    s.querySelectorAll('[data-go]').forEach(a => a.onclick = () => { if (window.pinpointPartnerOps) { if (window._ops) window._ops.open(a.getAttribute('data-go')); } else window.show('#bookings/' + a.getAttribute('data-go')); });
     s.querySelectorAll('[data-collect]').forEach(b => b.onclick = async () => { const date = prompt(`Collected at ${b.getAttribute('data-sup')} — on which day? (YYYY-MM-DD, blank = today)`, st.data.today); if (date === null) return; const note = prompt('Anything to note? (cartons short, late at the gate…) — optional', ''); if (note === null) return;
       try { await req(collectedPath(b.getAttribute('data-bk'), b.getAttribute('data-collect')), { method: 'POST', body: JSON.stringify({ date: date.trim() || undefined, note }) }); await open(); } catch (e) { alert(e.message); } });
     s.querySelectorAll('[data-clear]').forEach(b => b.onclick = async () => { if (!confirm('Clear this collection?')) return; try { await req(collectedPath(b.getAttribute('data-bk'), b.getAttribute('data-clear')), { method: 'POST', body: JSON.stringify({ clear: true }) }); await open(); } catch (e) { alert(e.message); } });

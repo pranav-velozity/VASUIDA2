@@ -133,7 +133,7 @@
     if (a.style.display !== '') a.style.display = '';
   }
   function injectNav() {
-    if (window.pinpointIsPartner) return;
+    if (window.pinpointPartnerOps) return;
     topNav();
     const page = el('page-reports'); if (!page || el('rp-supplier-performance')) return;
     const anchor = page.querySelector('#rp-week-header'); if (!anchor) return;

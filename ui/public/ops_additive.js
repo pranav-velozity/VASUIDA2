@@ -19,7 +19,7 @@
   const dmy = (s) => { if (!s) return '—'; const d = new Date(String(s).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(s) : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
   const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
   async function tok() { if (window.Clerk?.session) { try { return await window.Clerk.session.getToken(); } catch (e) {} } return null; }
-  const partner = () => !!window.pinpointIsPartner;
+  const partner = () => !!window.pinpointPartnerOps;   // a partner organisation on a client with Operations switched on (tenancy sets it); any other partner is untouched
   const base = () => partner() ? '/partner/ops' : '/bookings';
   const P = { list: () => partner() ? '/partner/ops/bookings' : '/bookings/ops', view: (id) => partner() ? `/partner/ops/bookings/${id}` : `/bookings/${id}/ops`, link: (id) => partner() ? `/partner/ops/bookings/${id}/link` : `/bookings/${id}/ops/link`, milestone: (id) => partner() ? `/partner/ops/bookings/${id}/milestone` : `/bookings/${id}/ops/milestone` };
   async function req(path, opts) {
