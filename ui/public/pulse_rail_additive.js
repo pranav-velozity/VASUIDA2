@@ -1,4 +1,10 @@
-/* ── VelOzity Pinpoint — Pulse rail v11 ──
+/* ── VelOzity Pinpoint — Pulse rail v13 ──
+   v13: Ink, not a colour block, in every layout: the rail's header is the orb, an eyebrow, a serif line
+        and a hairline on white — the dark gradient is gone. Verb tiles sit on one equal grid. Briefing
+        pills (CEO · COO · CFO; Warehouse for a partner) under the headline: tap one and the briefing
+        renders in the rail from GET /pulse/briefing (data only, cached for the day); first visit of
+        the day opens the rail on them. Page awareness for Operations, Pickups, the pricing desk,
+        Reports & Insights and Quote Review, and the page travels with every question.
    v12: Conversational welcome is ink on the page, not a colour block — orb, eyebrow, headline, hairline.
    v11: Conversational is a chat canvas: a centred welcome (orb, briefing, composer, verb chips) until
         the first message, then a chat column that fills the page with the composer docked below.
@@ -57,8 +63,7 @@
     #pr-rail .pr-scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:12px 12px 0;}
     #pr-rail .pr-scroll::-webkit-scrollbar{width:6px} #pr-rail .pr-scroll::-webkit-scrollbar-thumb{background:rgba(0,0,0,.12);border-radius:3px}
     /* briefing surface */
-    .pr-surface{background:radial-gradient(120% 90% at 100% 0%,#5B0020 0%,#2A0612 55%,#17060B 100%);color:#fff;border-radius:18px;padding:14px 16px 12px;position:relative;overflow:hidden;flex:none;}
-    .pr-surface::after{content:'';position:absolute;right:-90px;top:-110px;width:260px;height:260px;border-radius:50%;background:radial-gradient(closest-side,rgba(255,80,130,.28),rgba(255,80,130,0));pointer-events:none}
+    .pr-surface{background:transparent;color:${DARK};border-radius:0;padding:6px 4px 10px;position:relative;flex:none;border-bottom:1px solid rgba(0,0,0,.08);}
     .pr-row{display:flex;align-items:center;gap:10px;position:relative}
     .pr-orb{width:40px;height:40px;border-radius:50%;position:relative;flex:none;cursor:pointer}
     .pr-orb .c{position:absolute;inset:9px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#FF9BBB,#B8003F 55%,#4A0019);box-shadow:0 0 22px rgba(255,90,140,.6),inset -3px -4px 8px rgba(0,0,0,.35),inset 3px 3px 6px rgba(255,255,255,.35);animation:prBreathe 3.2s ease-in-out infinite}
@@ -69,26 +74,45 @@
     @keyframes prBreathe{0%,100%{transform:scale(.92)}50%{transform:scale(1.08)}}
     @keyframes prRipple{0%{transform:scale(.6);opacity:.9}100%{transform:scale(1.35);opacity:0}}
     @media (prefers-reduced-motion:reduce){.pr-orb .c,.pr-orb .r{animation:none}}
-    .pr-eyebrow{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.55);font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .pr-spk{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;color:rgba(255,255,255,.7);cursor:pointer;user-select:none;flex:none}
-    .pr-spk .sw{width:26px;height:15px;border-radius:8px;background:rgba(255,255,255,.2);position:relative;display:inline-block;transition:background .15s}
+    .pr-eyebrow{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:${MID};font-weight:600;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .pr-spk{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;color:${MID};cursor:pointer;user-select:none;flex:none}
+    .pr-spk .sw{width:26px;height:15px;border-radius:8px;background:rgba(0,0,0,.14);position:relative;display:inline-block;transition:background .15s}
     .pr-spk .sw::after{content:'';position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:#fff;transition:left .15s}
-    .pr-spk.on .sw{background:#fff} .pr-spk.on .sw::after{left:13px;background:${BRAND}}
-    .pr-fold{width:24px;height:24px;border-radius:7px;border:.5px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;flex:none}
-    .pr-head{font-family:'Instrument Serif',Georgia,'Times New Roman',serif;font-size:24px;line-height:1.14;letter-spacing:-.01em;margin:10px 0 2px;position:relative;cursor:pointer}
-    .pr-head em{font-style:italic;color:#FF9BBB}
-    .pr-sub{font-size:12px;color:rgba(255,255,255,.62);position:relative;margin-bottom:6px;cursor:pointer}
-    .pr-sig{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:.5px solid rgba(255,255,255,.1);font-size:12.5px;position:relative}
+    .pr-spk.on .sw{background:${BRAND}} .pr-spk.on .sw::after{left:13px;background:#fff}
+    .pr-fold{width:24px;height:24px;border-radius:7px;border:.5px solid rgba(0,0,0,.12);background:#fff;color:${MID};display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;flex:none}
+    .pr-fold svg{stroke:${MID}}
+    .pr-head{font-family:'Instrument Serif',Georgia,'Times New Roman',serif;font-size:24px;line-height:1.14;letter-spacing:-.01em;margin:10px 0 2px;position:relative;cursor:pointer;color:${DARK}}
+    .pr-head em{font-style:italic;color:${BRAND}}
+    .pr-sub{font-size:12px;color:${MID};position:relative;margin-bottom:8px;cursor:pointer}
+    .pr-sig{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:.5px solid rgba(0,0,0,.07);font-size:12.5px;position:relative}
     .pr-sig .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .pr-sig button{height:26px;padding:0 11px;border-radius:8px;border:.5px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;font:600 11px Inter,sans-serif;cursor:pointer;white-space:nowrap}
-    .pr-sig button:hover{background:#fff;color:#5B0020}
+    .pr-sig button{height:26px;padding:0 11px;border-radius:8px;border:.5px solid rgba(0,0,0,.14);background:#fff;color:${DARK};font:600 11px Inter,sans-serif;cursor:pointer;white-space:nowrap}
+    .pr-sig button:hover{border-color:${BRAND};color:${BRAND}}
+    /* briefing pills + the briefing itself */
+    .pr-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;position:relative;margin:2px 0 0}
+    .pr-pill{height:28px;padding:0 13px;border-radius:14px;border:.5px solid rgba(0,0,0,.14);background:#fff;color:${DARK};font:500 12px Inter,sans-serif;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+    .pr-pill:hover{border-color:${BRAND};color:${BRAND}} .pr-pill.on{background:${DARK};border-color:${DARK};color:#fff}
+    .pr-pill.on .d{width:6px;height:6px;border-radius:50%;background:${BRAND}}
+    .pr-pills .x{margin-left:auto;font-size:11px;color:${LIGHT};cursor:pointer;background:none;border:0;padding:0 2px;font-family:inherit} .pr-pills .x:hover{color:${BRAND}}
+    .pr-brief{flex:none;border:.5px solid rgba(0,0,0,.08);border-radius:14px;padding:4px 14px 6px;background:#fff;margin:10px 0 4px;position:relative}
+    .pr-brief .h{display:flex;align-items:baseline;gap:8px;padding:8px 0 4px;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:${MID};font-weight:600}
+    .pr-brief .h b{font-family:'Instrument Serif',Georgia,serif;font-size:17px;letter-spacing:0;text-transform:none;font-weight:400;color:${DARK}}
+    .pr-brief .h small{margin-left:auto;font-weight:500;letter-spacing:0;text-transform:none;color:${LIGHT}} .pr-brief .h small a{color:${MID};cursor:pointer} .pr-brief .h small a:hover{color:${BRAND}}
+    .pr-brief .c{font-size:10.5px;color:${MID};padding:8px 0 2px;border-top:.5px solid rgba(0,0,0,.07);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+    .pr-brief .l{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-top:.5px solid rgba(0,0,0,.07);font-size:12.5px;line-height:1.45}
+    .pr-brief .l:first-of-type,.pr-brief .c + .l{border-top:0}
+    .pr-brief .l .pr-g{width:22px;height:22px;border-radius:7px;margin-top:1px}
+    .pr-brief .l .t{flex:1;min-width:0} .pr-brief .l button{height:24px;padding:0 9px;border-radius:8px;border:.5px solid rgba(0,0,0,.14);background:#fff;color:${DARK};font:600 11px Inter,sans-serif;cursor:pointer;white-space:nowrap;flex:none;margin-top:1px}
+    .pr-brief .l button:hover{border-color:${BRAND};color:${BRAND}}
+    .pr-brief .empty{padding:14px 0 10px;font-size:12.5px;color:${MID};text-align:center}
     /* glass icon tiles */
     .pr-g{width:30px;height:30px;border-radius:9px;flex:none;display:inline-flex;align-items:center;justify-content:center;position:relative;box-shadow:0 4px 10px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 4px rgba(0,0,0,.25)}
     .pr-g::before{content:'';position:absolute;inset:1px;border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 55%);pointer-events:none}
     .pr-g.rose{background:linear-gradient(145deg,#FF7FA6,#B8003F)} .pr-g.amber{background:linear-gradient(145deg,#FFD27A,#D98A00)} .pr-g.sea{background:linear-gradient(145deg,#7FD1FF,#0F6FB0)} .pr-g.mint{background:linear-gradient(145deg,#8FEBC2,#17885A)} .pr-g.ink{background:linear-gradient(145deg,#6B6B75,#1C1C1E)} .pr-g.red{background:linear-gradient(145deg,#FF9A8F,#B42318)}
     .pr-g svg{position:relative}
     /* verbs */
-    .pr-verbs{display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:none}
+    .pr-verbs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:none}
+    #pr-rail:not(.collapsed).pr-w2 .pr-verbs{grid-template-columns:repeat(4,minmax(0,1fr))}
     .pr-verb{display:flex;flex-direction:column;align-items:flex-start;gap:9px;padding:11px 12px;border-radius:14px;border:.5px solid rgba(0,0,0,.08);background:#fff;cursor:pointer;text-align:left;color:${DARK};position:relative;font-family:inherit}
     .pr-verb:hover{border-color:rgba(153,0,51,.4);background:#FFF7F9}
     .pr-verb .pr-g{width:34px;height:34px;border-radius:11px}
@@ -96,7 +120,7 @@
     .pr-verb .n{position:absolute;top:10px;right:10px;min-width:20px;height:20px;border-radius:10px;background:${BRAND};color:#fff;font-size:11px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
     .pr-pin{display:flex;align-items:center;gap:10px;padding:8px 10px;border:.5px solid rgba(153,0,51,.3);background:#FFF7F9;border-radius:12px;font-size:12px;flex:none}
     .pr-pin b{font-weight:600} .pr-pin a{margin-left:auto;font-size:11px;color:${BRAND};cursor:pointer}
-    .pr-minis{display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:none}
+    .pr-minis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:none}
     .pr-spend{display:none;font-size:10.5px;color:${LIGHT};padding:0 2px;flex:none;cursor:default} .pr-spend b{color:${MID};font-weight:600} .pr-spend.show{display:block}
     body.pr-focus .pr-spend{padding:0 10px}
     .pr-mini{display:flex;align-items:center;gap:8px;padding:8px 10px;border:.5px solid rgba(0,0,0,.08);border-radius:12px;font-size:11px;color:${MID};cursor:pointer;background:#fff}
@@ -130,7 +154,7 @@
     body.pr-full #pr-rail{justify-content:flex-start}
     body.pr-full #pr-rail .pr-scroll,body.pr-full #pr-rail #pulse-bar{max-width:min(1800px,90vw);width:100%!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box;align-self:center}
     body.pr-full #pr-rail .pr-scroll{flex:1 1 auto;padding-top:0;gap:14px}
-    body.pr-full .pr-surface{border-radius:0 0 18px 18px;margin:0;padding:12px 20px}
+    body.pr-full .pr-surface{border-radius:0;margin:0;padding:12px 20px}
     body.pr-full .pr-snap{display:none!important}
     body.pr-full #pulse-panel .pulse-chat{min-height:120px;gap:14px!important}
     body.pr-full #pulse-panel .pulse-msg{font-size:14px!important;line-height:1.65!important;max-width:72%!important;padding:14px 18px!important}
@@ -138,19 +162,21 @@
     body.pr-full #pulse-bar #pulse-input-display{height:48px;font-size:13.5px!important;border-radius:14px!important;padding:0 18px!important}
     body.pr-full #pulse-bar #pulse-open-btn{width:48px!important;height:48px!important;border-radius:14px!important}
     body.pr-full .pr-close{display:inline-flex}
-    body.pr-full #pr-rail.pr-empty{justify-content:center}
+    body.pr-full #pr-rail.pr-empty{justify-content:flex-start;overflow-y:auto}   /* centred by auto margins, so a tall briefing scrolls instead of climbing under the header */
+    body.pr-full #pr-rail.pr-empty .pr-scroll{margin-top:auto!important} body.pr-full #pr-rail.pr-empty #pulse-bar{margin-bottom:auto!important}
     body.pr-full #pr-rail.pr-empty .pr-scroll{flex:0 0 auto;max-width:min(1800px,90vw);gap:20px}
     body.pr-full #pr-rail.pr-empty #pulse-bar{max-width:min(1800px,90vw);order:1}
     body.pr-full #pr-rail.pr-empty .pr-surface{flex-direction:column;align-items:center;text-align:center;border-radius:0;padding:clamp(24px,5vh,56px) 0 clamp(18px,3vh,28px);gap:10px;background:transparent;color:${DARK};border-bottom:1px solid rgba(0,0,0,.08);box-shadow:none}
-    body.pr-full #pr-rail.pr-empty .pr-surface::after,body.pr-full #pr-rail.pr-empty .pr-surface::before{display:none}
-    body.pr-full #pr-rail.pr-empty .pr-eyebrow{color:${MID}} body.pr-full #pr-rail.pr-empty .pr-head{color:${DARK};font-weight:600} body.pr-full #pr-rail.pr-empty .pr-head em{color:${BRAND}} body.pr-full #pr-rail.pr-empty .pr-sub{color:${MID}}
-    body.pr-full #pr-rail.pr-empty .pr-spk{color:${MID}} body.pr-full #pr-rail.pr-empty .pr-spk .sw{background:rgba(0,0,0,.14)} body.pr-full #pr-rail.pr-empty .pr-close{border-color:rgba(0,0,0,.14);background:#fff;color:${DARK}}
+    body.pr-full #pr-rail.pr-empty .pr-head{font-weight:400}
+    body.pr-full #pr-rail.pr-empty .pr-pills{order:4;justify-content:center;margin-top:4px} body.pr-full #pr-rail.pr-empty .pr-pills .x{margin-left:0}
+    body.pr-full #pr-rail.pr-empty .pr-brief{order:5;max-width:720px;width:100%;margin:12px auto 0;text-align:left}
+    :is(body.pr-focus,body.pr-full) #pr-rail:not(.pr-empty) .pr-brief{order:7;flex-basis:100%;margin:6px 0 0}
     body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb{width:clamp(58px,7vh,84px);height:clamp(58px,7vh,84px);order:0} body.pr-full #pr-rail.pr-empty .pr-surface .pr-orb .c{inset:22%}
     body.pr-full #pr-rail.pr-empty .pr-eyebrow{max-width:none;order:1} body.pr-full #pr-rail.pr-empty .pr-head{font-size:clamp(32px,4vw,56px);white-space:normal;order:2;line-height:1.08;margin:2px 0 0}
     body.pr-full #pr-rail.pr-empty .pr-sub{display:block;font-size:clamp(14px,1.1vw,18px);max-width:720px;margin:6px auto 0;order:3}
     body.pr-full #pr-rail.pr-empty .pr-verb{padding:10px 18px 10px 10px} body.pr-full #pr-rail.pr-empty .pr-verb b{font-size:13.5px} body.pr-full #pr-rail.pr-empty .pr-verb .pr-g{width:30px;height:30px}
     body.pr-full #pr-rail.pr-empty #pulse-bar #pulse-input-display{height:56px;font-size:15px!important} body.pr-full #pr-rail.pr-empty #pulse-bar #pulse-open-btn{width:56px!important;height:56px!important}
-    body.pr-full #pr-rail.pr-empty .pr-spk{order:4} body.pr-full #pr-rail.pr-empty .pr-close{order:5;position:absolute;top:14px;right:14px}
+    body.pr-full #pr-rail.pr-empty .pr-spk{order:6} body.pr-full #pr-rail.pr-empty .pr-close{order:7;position:absolute;top:14px;right:14px}
     body.pr-full #pr-rail.pr-empty .pr-verbs{justify-content:center} body.pr-full #pr-rail.pr-empty .pr-minis{justify-content:center}
     body.pr-full #pr-rail.pr-empty #pulse-panel .pulse-chat{min-height:0;padding:0!important}
     body.pr-full #pr-rail.pr-empty .pr-spend{text-align:center}
@@ -160,22 +186,24 @@
     .pr-layout button:hover{background:rgba(0,0,0,.05);color:${DARK}} .pr-layout button.on{background:#fff;color:${BRAND};box-shadow:0 1px 3px rgba(0,0,0,.12)}
     .pr-layout svg{width:15px;height:15px;display:block}
     @media(max-width:900px){.pr-layout{display:none!important}}
-    .pr-snap{display:none;border:.5px solid rgba(255,255,255,.22);border-radius:8px;overflow:hidden;font-size:10.5px;flex:none}
-    .pr-snap span{padding:4px 10px;color:rgba(255,255,255,.7);cursor:pointer} .pr-snap span.on{background:#fff;color:#5B0020;font-weight:600}
-    .pr-close{display:none;width:26px;height:26px;border-radius:8px;border:.5px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;cursor:pointer;font-size:13px;flex:none;align-items:center;justify-content:center;padding:0}
+    .pr-snap{display:none;border:.5px solid rgba(0,0,0,.12);border-radius:8px;overflow:hidden;font-size:10.5px;flex:none}
+    .pr-snap span{padding:4px 10px;color:${MID};cursor:pointer} .pr-snap span.on{background:${DARK};color:#fff;font-weight:600}
+    .pr-close{display:none;width:26px;height:26px;border-radius:8px;border:.5px solid rgba(0,0,0,.14);background:#fff;color:${DARK};cursor:pointer;font-size:13px;flex:none;align-items:center;justify-content:center;padding:0}
     :is(body.pr-focus,body.pr-full) .pr-snap{display:inline-flex} :is(body.pr-focus,body.pr-full) .pr-close{display:inline-flex} :is(body.pr-focus,body.pr-full) .pr-fold{display:none}
-    :is(body.pr-focus,body.pr-full) .pr-surface{border-radius:0;padding:10px 20px;margin:-12px -12px 0;flex-direction:row;align-items:center;gap:14px;display:flex}
-    :is(body.pr-focus,body.pr-full) .pr-surface::after{top:-160px}
+    :is(body.pr-focus,body.pr-full) .pr-surface{border-radius:0;padding:10px 20px;margin:0 -12px;flex-direction:row;align-items:center;gap:14px;display:flex;flex-wrap:wrap}
+    :is(body.pr-focus,body.pr-full) #pr-rail:not(.pr-empty) .pr-pills{order:6;flex-basis:100%;padding-top:6px}
     :is(body.pr-focus,body.pr-full) .pr-surface .pr-row{display:contents}
     :is(body.pr-focus,body.pr-full) .pr-surface .pr-orb{width:34px;height:34px;order:0} :is(body.pr-focus,body.pr-full) .pr-surface .pr-orb .c{inset:8px}
     :is(body.pr-focus,body.pr-full) .pr-eyebrow{flex:none;max-width:200px;order:1}
     :is(body.pr-focus,body.pr-full) .pr-head{font-size:19px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;order:2;position:relative}
     :is(body.pr-focus,body.pr-full) .pr-snap{order:3} :is(body.pr-focus,body.pr-full) .pr-spk{order:4} :is(body.pr-focus,body.pr-full) .pr-close{order:5}
-    :is(body.pr-focus,body.pr-full) .pr-sub,:is(body.pr-focus,body.pr-full) [data-sigs]{display:none}
-    :is(body.pr-focus,body.pr-full) .pr-verbs{display:flex;flex-wrap:wrap;gap:8px;padding:0 8px}
+    :is(body.pr-focus,body.pr-full) #pr-rail:not(.pr-empty) .pr-sub,:is(body.pr-focus,body.pr-full) [data-sigs]{display:none}
+    :is(body.pr-focus,body.pr-full) .pr-verbs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:0 8px}
+    :is(body.pr-focus,body.pr-full) .pr-verbs.n3{grid-template-columns:repeat(3,minmax(0,1fr))}
     :is(body.pr-focus,body.pr-full) .pr-verb{flex-direction:row;align-items:center;gap:8px;padding:6px 12px 6px 6px;border-radius:12px}
     :is(body.pr-focus,body.pr-full) .pr-verb .pr-g{width:24px;height:24px;border-radius:7px} :is(body.pr-focus,body.pr-full) .pr-verb small,:is(body.pr-focus,body.pr-full) .pr-verb .n{display:none} :is(body.pr-focus,body.pr-full) .pr-verb b{font-weight:500;font-size:12px}
-    :is(body.pr-focus,body.pr-full) .pr-minis{display:flex;gap:8px;padding:0 8px} :is(body.pr-focus,body.pr-full) .pr-mini{padding:6px 12px 6px 6px;border-radius:12px} :is(body.pr-focus,body.pr-full) .pr-mini b{margin-left:4px}
+    :is(body.pr-focus,body.pr-full) .pr-minis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:0 8px;max-width:420px}
+    body.pr-full #pr-rail.pr-empty .pr-minis{margin:0 auto} :is(body.pr-focus,body.pr-full) .pr-mini{padding:6px 12px 6px 6px;border-radius:12px} :is(body.pr-focus,body.pr-full) .pr-mini b{margin-left:4px}
     :is(body.pr-focus,body.pr-full) .pr-pin{margin:0 8px}
     body.pr-focus #pulse-panel{max-width:760px;width:100%;margin:0 auto!important;padding:0 20px!important;box-sizing:border-box}
     body.pr-focus #pulse-panel .pulse-msg{font-size:14px!important;line-height:1.6!important;max-width:80%!important}
@@ -221,11 +249,18 @@
 
   // ── where are we ──
   function pageKey() {
-    const a = document.querySelector('.pn-nav-item.active'); const id = a ? a.id : '';
-    if (id === 'nav-receiving') return 'receiving'; if (id === 'nav-map') return 'transit'; if (location.hash === '#performance') return 'performance'; if (/^#simulator/.test(location.hash)) return 'simulator'; if (location.hash === '#products') return 'products'; if (location.hash === '#home' || id === 'nav-home') return 'home'; if (/^#bookings/.test(location.hash) || id === 'nav-bookings') return 'bookings';
+    // Quote Review is a full-page overlay over whatever was open; its Bookings tab is the pricing desk.
+    const ov = document.querySelector('.aqi-ov'); if (ov) { const t = ov.querySelector('[data-qtab].on'); return t && t.getAttribute('data-qtab') === 'bookings' ? 'pricing' : 'quotes'; }
+    const a = document.querySelector('.pn-nav-item.active'); const id = a ? a.id : ''; const h = (location.hash || '').split('/')[0];
+    const grouped = !!document.getElementById('nav-ops') && document.getElementById('nav-ops').style.display !== 'none';   // Operations groups Transit + Pickups for bookings clients
+    if (id === 'nav-ops' || (grouped && h === '#map')) return 'ops'; if (h === '#pickups' || (grouped && h === '#receiving')) return 'pickups';
+    if (id === 'nav-insights' || (grouped && h === '#performance')) return 'insights'; if (h === '#reports' || id === 'nav-reports') return 'reports';
+    if (id === 'nav-receiving' || h === '#receiving') return 'receiving'; if (id === 'nav-map' || h === '#map') return 'transit'; if (h === '#performance') return 'performance'; if (/^#simulator/.test(location.hash)) return 'simulator'; if (h === '#products') return 'products'; if (h === '#home' || id === 'nav-home') return 'home'; if (/^#bookings/.test(location.hash) || id === 'nav-bookings') return 'bookings';
     if (id === 'nav-weekhub' || !id) return 'weekhub'; return 'other';
   }
-  const PAGE_LABEL = { weekhub: 'Week Hub', receiving: 'Receiving', transit: 'Transit', performance: 'Supplier performance', simulator: 'Simulator', products: 'Products', home: 'Dashboard', bookings: 'Bookings', other: 'Pinpoint' };
+  const PAGE_LABEL = { weekhub: 'Week Hub', receiving: 'Receiving', transit: 'Transit', performance: 'Supplier performance', simulator: 'Simulator', products: 'Products', home: 'Dashboard', bookings: 'Bookings', ops: 'Operations', pickups: 'Pickups', pricing: 'Pricing desk', insights: 'Reports & Insights', reports: 'Reports', quotes: 'Quote Review', other: 'Pinpoint' };
+  const firstName = () => { try { const u = window.Clerk && window.Clerk.user; const n = u && (u.firstName || (u.fullName || '').split(' ')[0]); return n ? String(n).trim() : ''; } catch (_) { return ''; } };
+  const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
   const weekLabel = () => { const ws = window.state && window.state.weekStart; if (!ws) return ''; const d = new Date(ws + 'T00:00:00Z'); if (isNaN(d)) return ''; const x = new Date(d); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7) + 3); const f = new Date(Date.UTC(x.getUTCFullYear(), 0, 4)); return 'W' + (1 + Math.round(((x - f) / 86400000 - 3 + ((f.getUTCDay() + 6) % 7)) / 7)); };
 
   // ── ask Pulse (same path as typing) ──
@@ -242,7 +277,9 @@
     const ins = R.state.insights || [], page = R.state.page, pin = R.state.pin, wk = weekLabel();
     const pick = (f) => ins.find(f);
     let head = '', sub = '', sigs = [], eyebrow = 'Pulse · ' + PAGE_LABEL[page] + (wk ? ' · ' + wk : '');
-    if (pin && pin.page === 'receiving') {
+    if (R.state.greet && !pin) {
+      const nm = firstName(); head = greeting() + (nm ? ', ' + nm : '') + '.'; sub = 'Pick a briefing, or ask about what is on this page.'; eyebrow = 'Pulse · today' + (wk ? ' · ' + wk : '');
+    } else if (pin && pin.page === 'receiving') {
       head = pin.ids.length + (pin.ids.length === 1 ? ' PO pinned.' : ' POs pinned.'); sub = (pin.supplier ? pin.supplier + ' · ' : '') + 'Ask about them, chase, or move them.'; eyebrow = 'Pulse · Receiving · ' + (pin.supplier || wk);
     } else if (pin && pin.page === 'transit') {
       head = pin.label + '.'; sub = 'Ask why, confirm a milestone, or note something on it.'; eyebrow = 'Pulse · Transit · ' + (pin.week || wk);
@@ -252,6 +289,20 @@
       head = pin.label + '.'; sub = 'Ask where it stands, compare the options, or pick one.'; eyebrow = 'Pulse · Simulator';
     } else if (pin && pin.page === 'products') {
       head = pin.label + '.'; sub = 'Ask when it lands, why it is late, or what to tell the client.'; eyebrow = 'Pulse · Products';
+    } else if (pin && pin.page === 'ops') {
+      head = pin.label + '.'; sub = 'Ask where it is, confirm a stage, or what is still open on it.'; eyebrow = 'Pulse · Operations';
+    } else if (page === 'ops') {
+      head = 'Every confirmed booking, stage by stage.'; sub = 'Ask what is late, what is still open, or where a container is. Open a booking to pin it.';
+    } else if (page === 'pickups') {
+      head = 'Collected on the day, or not.'; sub = 'Ask which pickups are overdue, due this week, or how a supplier collects.';
+    } else if (page === 'pricing') {
+      head = 'Cost in, price out.'; sub = 'Ask what is waiting for a price, what margin a booking carries, or what to tell the client.';
+    } else if (page === 'quotes') {
+      head = 'Quotes under review.'; sub = 'Ask which quotes are waiting, on whom, and what was quoted before.';
+    } else if (page === 'insights') {
+      head = 'What was measured, not promised.'; sub = 'Ask how suppliers collect, how lanes deliver against the promise, and why bookings missed.';
+    } else if (page === 'reports') {
+      head = 'Reports & downloads.'; sub = 'Ask what each report holds, or ask me the question instead of downloading.';
     } else if (page === 'home') {
       head = 'What is moving, and what needs you.'; sub = 'Every booking from the ask to the door. Ask what needs a decision, what lands this week, or why something is late.';
     } else if (page === 'bookings') {
@@ -323,6 +374,47 @@
         V('list', 'What else is on it', 'same movement', () => fire(`What other products are on the same movement as ${what}?`)),
         V('mail', 'Tell the client', 'two lines', () => fire(`Write two lines for the client on ${what}: planned FC date, current FC date, and what we are doing about it.`))];
     }
+    if (pin && pin.page === 'ops') {
+      const ref = pin.label;
+      return [V('search', 'Where is it?', 'stage and reference', () => fire(`Where is ${ref} right now — which stage, which container or AWB, and is it on time for the need-by date?`)),
+        V('list', 'What is open', 'on this booking', () => fire(`What is still open on ${ref} — collection, container, MBL, or a stage to confirm — and who moves it?`)),
+        V('note', 'Add a note', 'on the booking', () => prefill(`Note on ${ref}: `)),
+        V('mail', 'Tell the client', 'two lines', () => fire(`Write two lines for the client on ${ref}: where it is, when it lands, and anything they need to do.`))];
+    }
+    if (page === 'ops') {
+      return [V('hold', "What's late", 'and how late', () => fire('Which confirmed bookings are late or at risk on the Operations board, and by how many days?')),
+        V('list', 'Still open', 'container, MBL, stages', () => fire('What is still open on the Operations board — containers to advise, MBLs to add, collections to record, stages to confirm?')),
+        V('clock', 'Landing this week', 'by booking', () => fire('Which bookings land this week, and are any behind their need-by date?')),
+        V('chart', 'Board in 2 lines', 'for the stand-up', () => fire('Summarise the Operations board in two lines for the stand-up.'))];
+    }
+    if (page === 'pickups') {
+      return [V('warning', 'Overdue', 'nothing recorded', () => fire('Which pickups are overdue — the goods-ready day has passed and no collection is recorded — and who do we chase?')),
+        V('clock', 'Due this week', 'by supplier', () => fire('Which pickups are due this week, by supplier and day?')),
+        V('chart', 'Who collects late', 'last 30 days', () => fire('Which suppliers were collected late in the last 30 days, and by how many days on average?')),
+        V('mail', 'Chase a supplier', 'type the name', () => prefill('Email '))];
+    }
+    if (page === 'pricing') {
+      return [V('list', 'To price', 'waiting on us', () => fire('Which bookings are waiting for a price, how long have they waited, and is the partner cost in?')),
+        V('chart', 'Thinnest margin', 'priced, not released', () => fire('Which priced bookings carry the thinnest margin, and which are under the floor?')),
+        V('clock', 'With the client', 'released, not accepted', () => fire('Which prices are with the client and not yet accepted, and for how long?')),
+        V('mail', 'Nudge the client', 'two lines', () => prefill('Write two lines nudging the client to accept the price on '))];
+    }
+    if (page === 'quotes') {
+      return [V('list', 'Waiting', 'on whom', () => fire('Which air and sea quotes are waiting, and on whom?')),
+        V('chart', 'Quoted before', 'same vendor', () => prefill('What did we quote before for ')),
+        V('clock', 'Expiring', 'this week', () => fire('Which quotes expire this week?'))];
+    }
+    if (page === 'insights') {
+      return [V('chart', 'OTIF trend', 'last 6 months', () => fire('How has on time in full moved over the last six months, and what drove the misses?')),
+        V('truck', 'Lanes vs promise', 'door to door', () => fire('Which lanes deliver against the promised days, and which run over, by how much?')),
+        V('warning', 'Supplier grades', 'who slips', () => fire('Grade the suppliers on collecting on the day — who slips, by how much, and is it improving?')),
+        V('list', 'The misses', 'why each', () => fire('List the bookings that missed their need-by date and why — supplier, carrier, clearance, delivery or plan.'))];
+    }
+    if (page === 'reports') {
+      return [V('list', 'What is in each', 'report', () => fire('What does each report on this page contain, and which should I use for what?')),
+        V('chart', 'Ask instead', 'no download', () => prefill('Instead of the report, tell me ')),
+        V('clock', 'This week', 'in two lines', () => fire('Give me this week in two lines.'))];
+    }
     if (page === 'home') {
       return [V('warning', 'What needs me?', 'decisions & exceptions', () => fire('What on my dashboard needs a decision from me or is off plan, and what is the next step on each?')),
         V('clock', 'Landing this week', 'by product', () => fire('Which bookings and products land this week, and are any behind the need-by date?')),
@@ -385,10 +477,12 @@
             <div class="pr-snap" data-snap><span data-size="rail">Rail</span><span data-size="wide">Wide</span><span data-size="focus">Focus</span></div>
             <label class="pr-spk" data-spk title="Spoken answers"><span class="sw"></span>Spoken</label>
             <button class="pr-close" data-close aria-label="Back to the rail" title="Back to the rail (Esc)">✕</button>
-            <button class="pr-fold" aria-label="Collapse Pulse" title="Collapse"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+            <button class="pr-fold" aria-label="Collapse Pulse" title="Collapse"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${MID}" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
           </div>
           <div class="pr-head" data-head></div>
           <div class="pr-sub" data-sub></div>
+          <div class="pr-pills" data-pills role="group" aria-label="Briefings"></div>
+          <div class="pr-brief" data-brief style="display:none"></div>
           <div data-sigs></div>
         </div>
         <div class="pr-pin" data-pin style="display:none"></div>
@@ -453,7 +547,8 @@
     const pin = R.state.pin, pinEl = rail.querySelector('[data-pin]');
     if (pin) { pinEl.style.display = ''; pinEl.innerHTML = `<span class="pr-g rose" style="width:22px;height:22px;border-radius:7px"></span><span>About <b>${esc(pin.page === 'receiving' ? (pin.ids.length + (pin.ids.length === 1 ? ' PO' : ' POs')) : pin.label)}</b>${pin.supplier ? ' · ' + esc(pin.supplier) : (pin.week ? ' · ' + esc(pin.week) : '')}</span> <a data-unpin>unpin</a>`; pinEl.querySelector('[data-unpin]').onclick = () => setPin(null, true); }
     else pinEl.style.display = 'none';
-    const vs = verbs(); const vEl = rail.querySelector('[data-verbs]');
+    paintPills();
+    const vs = verbs(); const vEl = rail.querySelector('[data-verbs]'); vEl.classList.toggle('n3', vs.length === 3);
     vEl.innerHTML = vs.map((v, i) => `<button class="pr-verb" data-v="${i}"><span class="pr-g ${tone(v.icon)}">${ico(v.icon)}</span><b>${esc(v.b)}</b><small>${esc(v.small)}</small>${v.n ? `<span class="n">${v.n}</span>` : ''}</button>`).join('');
     vEl.querySelectorAll('.pr-verb').forEach(bt => { bt.onclick = () => vs[Number(bt.dataset.v)].run(); });
     // mirrors
@@ -462,6 +557,48 @@
     rail.querySelectorAll('[data-tasks]').forEach(e => { e.textContent = tcount; });
     const mn = (document.querySelector('#pm-strip .pm-n') || {}).textContent || ''; rail.querySelector('[data-meetings]').textContent = mn.trim() || '—';
     rail.querySelector('[data-tasks].badge').style.visibility = tcount === '0' ? 'hidden' : '';
+    window._pulsePage = { key: R.state.page, label: PAGE_LABEL[R.state.page] || 'Pinpoint' };
+  }
+
+  // ── briefings: CEO · COO · CFO (Warehouse for a partner) ──
+  const BRIEF = { kinds: () => (window.pinpointIsPartner === true ? ['warehouse'] : ['ceo', 'coo', 'cfo']), label: { ceo: 'CEO', coo: 'COO', cfo: 'CFO', warehouse: 'Warehouse' }, title: { ceo: 'CEO briefing', coo: 'COO briefing', cfo: 'CFO briefing', warehouse: 'Warehouse briefing' } };
+  function paintPills() {
+    const el = R.el && R.el.querySelector('[data-pills]'); if (!el) return;
+    const kinds = BRIEF.kinds(); const cur = R.state.brief && R.state.brief.kind;
+    el.innerHTML = kinds.map(k => `<button type="button" class="pr-pill${cur === k ? ' on' : ''}" data-kind="${k}" aria-pressed="${cur === k ? 'true' : 'false'}"><span class="d"></span>${BRIEF.label[k]}</button>`).join('') + (cur ? '<button type="button" class="x" data-brief-close title="Close the briefing">close</button>' : '');
+    el.querySelectorAll('.pr-pill').forEach(b => { b.onclick = () => openBrief(b.dataset.kind, b.dataset.kind === cur); });
+    const x = el.querySelector('[data-brief-close]'); if (x) x.onclick = () => closeBrief();
+  }
+  async function fetchBrief(kind, refresh) {
+    const r = await fetch(apiBase() + '/pulse/briefing?kind=' + encodeURIComponent(kind) + (refresh ? '&refresh=1' : ''), { headers: await authHeaders() });
+    if (!r.ok) throw new Error('HTTP ' + r.status); return r.json();
+  }
+  async function openBrief(kind, refresh) {
+    const box = R.el && R.el.querySelector('[data-brief]'); if (!box) return;
+    R.state.brief = { kind, loading: true }; if (R.state.greet) { R.state.greet = false; paint(); } else paintPills();
+    box.style.display = ''; box.innerHTML = `<div class="h"><b>${esc(BRIEF.title[kind])}</b><small>reading…</small></div>`;
+    try { const d = await fetchBrief(kind, refresh); if (!R.state.brief || R.state.brief.kind !== kind) return; R.state.brief = { kind, data: d }; renderBrief(d); try { localStorage.setItem('pulse_brief_kind', kind); } catch (_) {} }
+    catch (e) { box.innerHTML = `<div class="h"><b>${esc(BRIEF.title[kind])}</b></div><div class="empty">Could not read the briefing just now.</div>`; }
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  function closeBrief() { R.state.brief = null; const box = R.el && R.el.querySelector('[data-brief]'); if (box) { box.style.display = 'none'; box.innerHTML = ''; } paintPills(); paint(); }
+  function renderBrief(d) {
+    const box = R.el && R.el.querySelector('[data-brief]'); if (!box) return;
+    const when = d.built_at ? new Date(d.built_at) : null; const hhmm = when ? when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const many = (d.sections || []).length > 1;
+    const lines = (sec) => (sec.lines || []).map((l, i) => `<div class="l"><span class="pr-g ${tone(l.icon)}">${ico(l.icon, 12)}</span><span class="t">${esc(l.text)}</span>${l.ask ? `<button data-q="${esc(l.ask)}">Ask</button>` : ''}</div>`).join('');
+    box.innerHTML = `<div class="h"><b>${esc(d.title || BRIEF.title[d.kind])}</b><small>${hhmm ? 'as of ' + hhmm + ' · ' : ''}<a data-refresh>refresh</a></small></div>` +
+      ((d.sections || []).length ? (d.sections || []).map(sec => (many ? `<div class="c">${esc(sec.name || sec.client)}</div>` : '') + lines(sec)).join('') : '<div class="empty">Nothing to brief yet.</div>');
+    box.querySelectorAll('button[data-q]').forEach(b => { b.onclick = () => fire(b.dataset.q); });
+    const rf = box.querySelector('[data-refresh]'); if (rf) rf.onclick = () => openBrief(d.kind, true);
+  }
+  // First visit of the day: the rail opens on the pills with a greeting. Once per browser per day.
+  function greetIfNew() {
+    const day = new Date().toISOString().slice(0, 10); let seen = null; try { seen = localStorage.getItem('pulse_greet_day'); } catch (_) {}
+    if (seen === day) return false;
+    try { localStorage.setItem('pulse_greet_day', day); } catch (_) {}
+    R.state.greet = true; if (layoutOf() === 'dashboard') applyLayout('half', false); paint();
+    return true;
   }
 
   function setCollapsed(c) {
@@ -493,6 +630,7 @@
     document.body.classList.toggle('pr-full', !R.state.collapsed && R.state.size === 'full'); emptyState();
     const w = R.state.collapsed ? WC : sizeW(R.state.size);
     document.documentElement.style.setProperty('--pr-w', w + 'px');
+    if (R.el) R.el.classList.toggle('pr-w2', !R.state.collapsed && w >= 680);
     paintLayoutToggle();
   }
 
@@ -552,16 +690,20 @@
       setPin({ page: 'transit', label: short, ids: [uid], week: wk }); return;
     }
     if (e.target.closest && e.target.closest('[data-act="panel-close"]') && R.state.pin && R.state.pin.page === 'transit') setPin(null);
+    // Operations board: opening a booking's card pins it; closing the drawer unpins.
+    const oc = e.target.closest && e.target.closest('#page-map .ops-c[data-open]');
+    if (oc && R.state.page === 'ops') { const ref = (oc.querySelector('.ref') || {}).textContent || ''; if (ref.trim()) setPin({ page: 'ops', label: ref.trim(), ids: [oc.getAttribute('data-open')] }); return; }
   }, true);
 
   // ── wiring ──
   function onPage() {
+    if (R.state.pin && R.state.pin.page === 'ops' && !document.getElementById('ops-ov')) setPin(null);   // the drawer closed
     const p = pageKey(); if (p === R.state.page) return;
     R.state.page = p; if (R.state.pin && R.state.pin.page !== p) setPin(null); paint();
   }
   function observe() {
     const nav = document.getElementById('pn-nav-items'); if (nav) new MutationObserver(onPage).observe(nav, { attributes: true, subtree: true, attributeFilter: ['class'] });
-    window.addEventListener('hashchange', () => setTimeout(onPage, 0));
+    window.addEventListener('hashchange', () => setTimeout(onPage, 0)); setInterval(onPage, 1000);
     window.addEventListener('pulse:insights', (e) => { R.state.insights = (e.detail && e.detail.insights) || []; paint(); });
     if (Array.isArray(window._whInsights)) R.state.insights = window._whInsights;
     window.addEventListener('pulse:voice', (e) => { const s = (e.detail || {}).state; R.el && R.el.querySelectorAll('.pr-orb').forEach(o => { o.classList.toggle('listening', s === 'listening' || s === 'hearing'); o.classList.toggle('speaking', s === 'speaking' || s === 'thinking'); }); const d = R.el && R.el.querySelector('[data-voice]'), t = R.el && R.el.querySelector('[data-voice-txt]'); if (d) d.classList.toggle('on', !!s && s !== 'off' && s !== 'error'); if (t) t.textContent = s && s !== 'off' ? (s === 'speaking' ? 'Speaking' : 'Listening') : 'Pulse'; });
@@ -593,7 +735,7 @@
   }
   function scheduleSpend() { clearTimeout(spendTimer); spendTimer = setTimeout(spend, 4000); emptyState(); }
   // Conversational opens as a welcome when nothing has been said yet, and becomes a chat once it has.
-  function emptyState() { if (!R.el) return; const chat = document.getElementById('pulse-chat'); const empty = !chat || !chat.querySelector('.pulse-msg'); R.el.classList.toggle('pr-empty', empty); }
+  function emptyState() { if (!R.el) return; const chat = document.getElementById('pulse-chat'); const empty = !chat || !chat.querySelector('.pulse-msg'); R.el.classList.toggle('pr-empty', empty); if (!empty && R.state.greet) { R.state.greet = false; paint(); } }
   function compactHeader() {
     if (!R.state.ui || R.state.ui.header === false) return;
     document.body.classList.add('pr-hdr');
@@ -624,9 +766,10 @@
     ['pt-strip', 'pm-strip'].forEach(id => { const el = document.getElementById(id); if (el && el.classList.contains('open')) { const h = el.querySelector('.pt-head, .pm-head'); if (h) h.click(); else el.classList.remove('open'); } });
     const bar = document.getElementById('pulse-bar'); R.el.classList.toggle('hidden', !(bar && bar.classList.contains('visible')));
     layout(); paint(); compactHeader(); buildLayoutToggle();
+    setTimeout(greetIfNew, 400);
     spend(); setInterval(spend, 5 * 60 * 1000);
     const chat = document.getElementById('pulse-chat'); if (chat) new MutationObserver(scheduleSpend).observe(chat, { childList: true });
-    console.log('[pulse-rail] v10 on');
+    console.log('[pulse-rail] v13 on');
   }
   function disable() { if (!R.state.on) return; release(); R.state.on = false; document.body.classList.remove('pr-on', 'pr-overlay', 'pr-hdr', 'pr-focus'); if (R.el) R.el.classList.add('hidden'); }
 
@@ -649,6 +792,6 @@
   }
   // ask(q): open the rail on this page with a question ready to send — the dashboard's "Ask" on a tile
   function ask(q) { try { if (!R.state.on) enable(); if (R.state.collapsed) setCollapsed(false); if (R.el) R.el.classList.remove('hidden'); if (layoutOf() === 'dashboard') applyLayout('half', false); } catch (_) {} setTimeout(() => prefill(q), 60); }
-  Object.assign(R, { setCollapsed, setSize, setPin, refresh: paint, page: pageKey, enable, disable, fire, applyLayout, layoutOf, loadPrefs, ask, prefill });
+  Object.assign(R, { setCollapsed, setSize, setPin, refresh: paint, page: pageKey, enable, disable, fire, applyLayout, layoutOf, loadPrefs, ask, prefill, openBrief, closeBrief, greetIfNew });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

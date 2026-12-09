@@ -127,7 +127,10 @@ function authenticateRequest(req, res, next) {
       //
       // PARTNER_GATE=off disables this without a redeploy if it blocks something unforeseen.
       if (t && t.org_type === 'partner' && String(process.env.PARTNER_GATE || '').toLowerCase() !== 'off') {
-        const path = String(req.path || '');
+        // Inside a mounted router (app.use('/uid-labels', …)) req.path is relative — '/week/2026-12-07' —
+        // so the '/uid-labels/' allowance never matched and the warehouse's label calls were refused
+        // even though the page was allowed. baseUrl + path is the path the browser asked for.
+        const path = String((req.baseUrl || '') + (req.path || ''));
         const allowed = PARTNER_ALLOW_EXACT.has(path) || PARTNER_ALLOW_PREFIX.some(p => path.startsWith(p));
         if (!allowed) {
           console.warn(`[tenancy] partner blocked ${req.method} ${path} — ${t.org_name || req.auth.orgId} (would have read ${t.client_ids.join(',') || 'nothing'})`);
@@ -1876,6 +1879,17 @@ app.post('/pulse/chat',
       const page = String(_pin.page || '').slice(0, 40);
       userLines.push('- Looking at' + (page ? ' (' + page + ')' : '') + ': ' + (label || 'a selection') + (ids.length ? ' — ' + ids.join(', ') : '')
         + '. Unless the question names something else, "these", "it", "this one" refer to this selection.');
+    }
+    // Drop 8a: which page the person is on. The rail sends it with every question so "this page",
+    // "what am I looking at" and the choice of tool follow the screen, not a guess.
+    const _page = req.body && req.body.page && typeof req.body.page === 'object' ? req.body.page : null;
+    if (_page && _page.key) {
+      const key = String(_page.key || '').slice(0, 30), label = String(_page.label || '').slice(0, 60);
+      const HINT = { home: 'get_bookings, get_operations, get_pickups for what is moving; the dashboard\'s "needs attention" is the exceptions on those.',
+        bookings: 'get_bookings (status, one ref in full), draft_booking to set one up.', ops: 'get_operations (the board), get_pickups; confirm_milestone / amend_milestone for a stage.', pickups: 'get_pickups first.',
+        pricing: 'get_pricing_queue (VelOzity only) — cost, price and margin never go to a client.', insights: 'get_performance for measured history; get_signals for suppliers and lanes.', duty: 'get_duty.',
+        products: 'get_products.', receiving: 'get_receiving, get_week_status.', transit: 'get_week_status, find_movement, get_movement.', performance: 'get_signals.', simulator: 'get_requests, request_options, pick_option.', weekhub: 'get_week_status, get_alerts.' };
+      userLines.push('- On the ' + (label || key) + ' page' + (HINT[key] ? '. Tools that fit this page: ' + HINT[key] : '') + ' Answer about what is on this page unless asked otherwise.');
     }
     userLines.push('');
     if (_isFulfilmentCtx) {
@@ -12355,6 +12369,8 @@ async function _pulseLookupSender(addr) {
   }
   return null;
 }
+// Drop 8a: CEO / COO / CFO / Warehouse briefings — data only, cached per day, built from the read tools.
+const _pulseBriefing = require('./pulse_briefing')({ app, db, authenticateRequest, pulseTools, tenancyResolve, curClient, today: todayChicagoISO, log: console });
 const _pulseTasks = require('./pulse_tasks')({ app, db, authenticateRequest, requireRole, requireInternalOrg, aiLimiter, curClient, sendViaResend, audit: _pulseAudit, log: console,
   internal: internalAuth, lookupSender: _pulseLookupSender, mondayOf: pulseTools.mondayOf });
 
