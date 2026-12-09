@@ -829,6 +829,11 @@ module.exports = function mountBookings(deps) {
     event(client, b.id, { ...who(req), role: 'internal-cost' }, b.status, b.status, `cost entered: ${num(x.cost_amount)} ${str(x.cost_currency) || 'USD'}`);
     res.json({ booking: load(client, b.id) });
   });
+  // re-send the cost request to the partner (a fresh one-use link); for the pricing desk
+  router.post('/:id/cost-request', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_cost_request'), async (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); if (!['requested', 'quoted'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: 'Only a requested booking can be sent for cost.' });
+    try { const n = await notifyRequested(client, b, req, null); event(client, b.id, who(req), b.status, b.status, 'cost request re-sent to the partner'); res.json({ ok: true, notify: n || null, booking: load(client, b.id) }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+  });
   router.post('/:id/quote', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_quote'), (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
     if (!['requested', 'quoted', 'released'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: `Cannot price a ${b.status} booking.` });
