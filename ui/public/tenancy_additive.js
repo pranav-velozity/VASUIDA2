@@ -164,7 +164,7 @@
   // Modules add their nav items at boot in whatever order their scripts load; this puts the menu in
   // the order the pages are used: Dashboard · Week Hub · Bookings · Pickups/Receiving · Transit
   // Movements · Products · VAS Ops · Executive · Performance · Reports & Downloads · Quote Review · Finance.
-  const NAV_ORDER = ['nav-home', 'nav-weekhub', 'nav-bookings', 'nav-receiving', 'nav-map', 'nav-products', 'nav-vas-dd', 'nav-exec', 'nav-performance', 'nav-reports', 'nav-aqi', 'nav-finance'];
+  const NAV_ORDER = ['nav-home', 'nav-weekhub', 'nav-bookings', 'nav-ops', 'nav-receiving', 'nav-map', 'nav-products', 'nav-vas-dd', 'nav-exec', 'nav-performance', 'nav-reports', 'nav-insights', 'nav-aqi', 'nav-finance'];
   function orderNav() {
     const nav = document.getElementById('pn-nav-items'); if (!nav) return;
     const want = NAV_ORDER.map(id => document.getElementById(id)).filter(n => n && n.parentNode === nav);

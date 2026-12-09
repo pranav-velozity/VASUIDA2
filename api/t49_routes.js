@@ -175,36 +175,37 @@ module.exports = function mountT49(deps) {
   }
 
   // ── Subscribing ──
-  router.post('/subscribe', authenticateRequest, requireRole(['admin', 'supplier']),
-    auditLog('t49_subscribe'), async (req, res) => {
+  // The subscription itself, callable from the route below and from the bookings Operations
+  // card (booking_ops.js). Returns { status, body } exactly as the route would answer.
+  async function subscribe(client, uid, body) {
+    body = body || {};
+    const fail = (status, json) => ({ status, body: json });
     try {
       // The consignment is checked before the credentials: an air movement is never going to
       // be tracked here whatever the key says, and "key not set" would be the wrong reason.
-      const uid = String((req.body && req.body.consignment_uid) || '').trim();
-      const client = curClient();
       const c = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ? AND client_id = ?')
         .get(uid, client);
-      if (!c) return res.status(404).json({ ok: false, error: 'No such consignment.' });
+      if (!c) return fail(404, { ok: false, error: 'No such consignment.' });
       if (c.mode === 'Air') {
         // Terminal49 is ocean only. Saying so is better than a failed request they have to
         // interpret.
-        return res.status(400).json({ ok: false, error: 'air_not_supported',
+        return fail(400, { ok: false, error: 'air_not_supported',
           message: 'Terminal49 tracks ocean freight. Air milestones stay manual.' });
       }
 
       const key = process.env.T49_API_KEY;
-      if (!key) return res.status(503).json({ ok: false, error: 'T49_API_KEY is not set.' });
+      if (!key) return fail(503, { ok: false, error: 'T49_API_KEY is not set.' });
 
       // Master bill first: it covers the whole movement. A container number works too, but it
       // only starts tracking once the carrier has manifested it.
       // LCL: the goods share someone else's box, so there is no container number of ours to follow —
       // the bill (master, else house) is the only handle, and a reference typed in is not one.
       const lcl = String(c.load_type || '').toUpperCase() === 'LCL';
-      const number = lcl ? String(c.mbl || c.hbl || req.body.request_number || '').trim()
-                         : String(c.mbl || req.body.request_number || c.reference || '').trim();
+      const number = lcl ? String(c.mbl || c.hbl || body.request_number || '').trim()
+                         : String(c.mbl || body.request_number || c.reference || '').trim();
       const type = (c.mbl || lcl) ? 'bill_of_lading' : 'container';
       if (!number) {
-        return res.status(400).json({ ok: false, error: 'nothing_to_track',
+        return fail(400, { ok: false, error: 'nothing_to_track',
           message: lcl ? 'Enter the MBL or HBL before subscribing — LCL tracks by the bill.' : 'Enter the MBL or the container number before subscribing.' });
       }
 
@@ -212,7 +213,7 @@ module.exports = function mountT49(deps) {
       // An omitted `scac` is not the same as asking them to infer it: JSON.stringify drops an
       // undefined key, so the first version of this sent neither and was refused for a blank
       // SCAC it never knowingly sent.
-      const scac = String(req.body.scac || c.scac || '').trim().toUpperCase();
+      const scac = String(body.scac || c.scac || '').trim().toUpperCase();
 
       const ask = async (attrs) => {
         const r = await fetch(API + '/tracking_requests', {
@@ -238,7 +239,7 @@ module.exports = function mountT49(deps) {
         const errs = (out.json && out.json.errors) || [];
         const aboutScac = errs.some(e => /scac/i.test(JSON.stringify(e)));
         if (aboutScac) {
-          return res.status(400).json({ ok: false, error: 'scac_required',
+          return fail(400, { ok: false, error: 'scac_required',
             message: 'Terminal49 needs the carrier code (SCAC) for this shipment and could not '
                    + 'work it out from the number. Add it in the consignment details — it is on '
                    + 'the bill of lading, and Evergreen is EGLV, Maersk MAEU, CMA CGM CMDU, ONE ONEY.',
@@ -249,7 +250,7 @@ module.exports = function mountT49(deps) {
       if (!out.ok) {
         const errs = (out.json && out.json.errors) || [];
         // Their message, surfaced in full. A caller who cannot see why it failed has to guess.
-        return res.status(502).json({ ok: false, error: 'terminal49_refused',
+        return fail(502, { ok: false, error: 'terminal49_refused',
           status: out.status,
           message: errs.map(e => e.detail || e.title).filter(Boolean).join('; ')
                    || String(out.text || '').slice(0, 300),
@@ -275,13 +276,19 @@ module.exports = function mountT49(deps) {
                scac: used || null, now: new Date().toISOString() });
 
       // Nothing is tracked yet — the carrier has to find it first, and that arrives by webhook.
-      res.json({ ok: true, state: 'requested', request_type: type, request_number: number,
+      return { status: 200, body: { ok: true, state: 'requested', request_type: type, request_number: number,
         scac: used || '(being inferred)',
-        note: 'Terminal49 is looking for this shipment. Tracking starts when it confirms.' });
+        note: 'Terminal49 is looking for this shipment. Tracking starts when it confirms.' } };
     } catch (e) {
-      res.status(500).json({ ok: false, error: String(e.message || e) });
+      return fail(500, { ok: false, error: String(e.message || e) });
     }
+  }
+  router.post('/subscribe', authenticateRequest, requireRole(['admin', 'supplier']),
+    auditLog('t49_subscribe'), async (req, res) => {
+    const out = await subscribe(curClient(), String((req.body && req.body.consignment_uid) || '').trim(), req.body || {});
+    res.status(out.status).json(out.body);
   });
+  router._internals = Object.assign(router._internals || {}, { subscribe });
 
   // ── Receiving ──
   // Terminal49 signs every delivery: HMAC-SHA256 of the raw body, hex, in

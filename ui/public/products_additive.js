@@ -216,6 +216,7 @@
 
   // ── nav + route ──
   function injectNav() {
+    if (window.pinpointIsPartner) return;
     if (el('nav-products')) return;
     const nav = el('pn-nav-items'); const after = el('nav-map'); if (!nav || !after) return;
     const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-products'; a.href = '#products'; a.textContent = 'Products';
@@ -226,7 +227,7 @@
   function gateNav() {
     const a = el('nav-products'); if (!a) return;
     const role = window._pnRoleKey || document.body.getAttribute('data-pn-role') || '';
-    const map = el('nav-map'); const mapHidden = map && map.style.display === 'none';
+    const map = el('nav-map'); const ops = el('nav-ops'); const mapHidden = map && map.style.display === 'none' && !(ops && ops.style.display !== 'none');   // under the Operations group, Transit Movements hides but Products stays
     const want = (role === 'org:supplier_auth' || mapHidden) ? 'none' : '';
     if (a.style.display !== want) a.style.display = want;   // only touch the DOM on a change: the observer below would otherwise loop
   }

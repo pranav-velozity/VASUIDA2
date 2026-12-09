@@ -48,6 +48,7 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     ['bookings', 'Bookings', 'the client writes the ask; VelOzity prices it'],
     ['live_map', 'Transit Movements', 'containers and flights on the shared board'],
     ['receiving_ops', 'Receiving', 'what arrived, by PO'],
+    ['partner_ops', 'Partner operations', 'the partner (forwarder) organisation serving this client may collect, add containers / AWBs and mark milestones — Operations only, never prices'],
     ['pickup_receiving', 'Pickup wording', 'Receiving reads as Pickups; suppliers as pickup addresses'],
     ['reports', 'Reports', 'weekly ops overview and transit & delivery tracking (VAS / UID / APO cards stay ICONIC-only)'],
     ['week_hub', 'Week Hub', 'the weekly plan upload view (ICONIC, EHP)'],

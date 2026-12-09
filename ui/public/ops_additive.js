@@ -1,0 +1,186 @@
+/* ── VelOzity Pinpoint — Operations (bookings clients and the partner) ──
+   Three things, for a client with capability bookings:
+     1. The menu regrouped: Operations (Pickups · Transit Movements) and Reports & Insights
+        (Reports · Performance), each with a sub-tab strip on its pages; the four single items hide.
+     2. Transit Movements gets a Bookings board on top: every confirmed booking as a card in the five
+        colours — container / MBL or AWB, the six stages, what is still open. A card opens the
+        Operations drawer: the container / AWB form (sea → Terminal49 follows departed / arrived) and
+        the stage checklist with planned vs actual, each markable with a date and note.
+     3. The partner (Kerry): a partner organisation logs in, sees Operations only — Pickups and the
+        Bookings board — through /partner/ops/*. Nothing with a price reaches it.
+   Data: GET /bookings/ops, GET /bookings/:id/ops, POST /bookings/:id/ops/link|milestone (staff);
+         the same under /partner/ops for the partner. Test hook: window._ops. */
+;(function () {
+  'use strict';
+  if (window.__PP_OPS__) return; window.__PP_OPS__ = true;
+  const el = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nf = (n) => n == null ? '—' : Number(n).toLocaleString();
+  const dmy = (s) => { if (!s) return '—'; const d = new Date(String(s).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(s) : d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+  const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
+  async function tok() { if (window.Clerk?.session) { try { return await window.Clerk.session.getToken(); } catch (e) {} } return null; }
+  const partner = () => !!window.pinpointIsPartner;
+  const base = () => partner() ? '/partner/ops' : '/bookings';
+  const P = { list: () => partner() ? '/partner/ops/bookings' : '/bookings/ops', view: (id) => partner() ? `/partner/ops/bookings/${id}` : `/bookings/${id}/ops`, link: (id) => partner() ? `/partner/ops/bookings/${id}/link` : `/bookings/${id}/ops/link`, milestone: (id) => partner() ? `/partner/ops/bookings/${id}/milestone` : `/bookings/${id}/ops/milestone` };
+  async function req(path, opts) {
+    const t = await tok(), o = opts || {}; const headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+    if (t) headers.Authorization = 'Bearer ' + t; if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
+    const r = await fetch(apiBase() + path, { ...o, headers }); let j = null; try { j = await r.json(); } catch (_) {}
+    if (!r.ok) { const e = new Error((j && (j.message || j.error)) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+    return j;
+  }
+  const C = { ink: '#1C1C1E', mute: '#6E6E73', dim: '#8E8E93', line: 'rgba(0,0,0,.08)', wine: '#990033', lime: '#C8F902', amber: '#F5BD25', red: '#E24B4A' };
+  const SC = { booked: { col: '#C7C7CC', soft: '#fff', text: '#1C1C1E', label: 'booked' }, on_time: { col: '#C8F902', soft: '#F3FFC2', text: '#3E6B12', label: 'on time' }, at_risk: { col: '#F5BD25', soft: '#FFF3CF', text: '#7A5A00', label: 'at risk · awaiting' }, late: { col: '#E24B4A', soft: '#FBE1E0', text: '#C0392B', label: 'late' }, delivered: { col: '#C8F902', soft: '#F3FFC2', text: '#3E6B12', label: 'delivered' } };
+  const caps = () => Array.isArray(window.pinpointCaps) ? window.pinpointCaps : null;
+  const grouped = () => { const c = caps(); return !!c && (c.includes('bookings') || partner()); };
+  const st = { list: null, err: null, open: null, ops: null, busy: false, timer: null, chip: 'live', isMap: false };
+  const S = window._ops = { state: st };
+
+  function styles() {
+    if (el('ops-css')) return; const s = document.createElement('style'); s.id = 'ops-css';
+    s.textContent = `
+      .ops-tabs{display:flex;gap:4px;padding:4px;background:#F2F2F4;border-radius:999px;width:max-content;margin:4px 0 14px;position:relative;z-index:1;} .ops-tabs a{font:600 12px Inter,inherit;color:${C.mute};text-decoration:none;padding:6px 14px;border-radius:999px;cursor:pointer;} .ops-tabs a.on{background:#fff;color:${C.ink};box-shadow:0 1px 3px rgba(0,0,0,.08);}
+      #ops-board{margin:0 0 18px;} .ops-eyebrow{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:${C.mute};font-weight:600;} .ops-h1{font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.15;margin:4px 0 14px;} .ops-h1 em{font-style:normal;color:${C.wine};}
+      .ops-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;} .ops-chips{display:flex;gap:5px;flex-wrap:wrap;} .ops-chips button{font:inherit;font-size:11px;border:0.5px solid rgba(0,0,0,.14);background:#fff;border-radius:999px;padding:4px 11px;cursor:pointer;} .ops-chips button.on{background:${C.ink};color:#fff;border-color:${C.ink};}
+      .ops-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;} .t{transition:transform .18s ease,box-shadow .18s ease;} .t:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(0,0,0,.09);}
+      .ops-c{background:#fff;border:0.5px solid ${C.line};border-left:4px solid #C7C7CC;border-radius:12px;padding:12px 14px;cursor:pointer;text-align:left;font:inherit;color:${C.ink};display:flex;flex-direction:column;gap:8px;} .ops-c .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;} .ops-c .ref{font-weight:700;font-size:13px;} .ops-c .pill{font-size:9.5px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap;} .ops-c .route{font-size:12px;color:${C.mute};} .ops-c .route b{color:${C.ink};font-weight:600;} .ops-c .cn{font-size:11.5px;} .ops-c .cn b{font-family:ui-monospace,Menlo,monospace;font-weight:600;} .ops-c .cn .need{color:${C.wine};font-weight:600;}
+      .ops-st{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;} .ops-st div{font-size:8.5px;color:${C.dim};text-align:center;line-height:1.2;} .ops-st i{display:block;height:4px;border-radius:2px;background:#E5E5EA;margin-bottom:3px;} .ops-st i.on{background:${C.lime};} .ops-st i.due{background:${C.amber};} .ops-st i.late{background:${C.red};}
+      .ops-c .open{font-size:10.5px;color:${C.mute};} .ops-c .open b{color:#7A5A00;font-weight:600;}
+      .ops-empty{text-align:center;color:${C.mute};padding:26px 20px;font-size:12.5px;background:#fff;border:0.5px solid ${C.line};border-radius:12px;}
+      .ops-ov{position:fixed;inset:0;background:rgba(28,28,30,.45);z-index:9100;display:flex;justify-content:flex-end;} .ops-dr{width:min(640px,100%);height:100%;background:#fff;overflow:auto;padding:22px 26px 40px;box-shadow:-12px 0 40px rgba(0,0,0,.2);animation:ops-in .22s ease;color:${C.ink};} @keyframes ops-in{from{transform:translateX(30px);opacity:0}to{transform:none;opacity:1}}
+      .ops-dr h2{font-size:20px;font-weight:600;letter-spacing:-.02em;margin:6px 0 2px;} .ops-dr .sec{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:${C.dim};font-weight:600;margin:18px 0 8px;display:flex;justify-content:space-between;align-items:center;}
+      .ops-btn{font:inherit;font-size:11.5px;font-weight:600;border-radius:999px;padding:6px 12px;cursor:pointer;border:0.5px solid ${C.ink};background:#fff;color:${C.ink};} .ops-btn.wine{background:${C.wine};border-color:${C.wine};color:#fff;} .ops-btn.ghost{border-color:rgba(0,0,0,.18);color:${C.mute};} .ops-btn:disabled{opacity:.5;cursor:default;}
+      .ops-f{display:grid;grid-template-columns:1fr 1fr;gap:10px;} .ops-f label{display:block;font-size:9.5px;letter-spacing:.06em;text-transform:uppercase;color:${C.dim};font-weight:600;margin-bottom:3px;} .ops-f input{width:100%;box-sizing:border-box;height:34px;border:0.5px solid rgba(0,0,0,.18);border-radius:8px;padding:0 10px;font:inherit;font-size:13px;} .ops-f input:focus{outline:none;border-color:${C.wine};} .ops-f .w{grid-column:1/-1;}
+      .ops-cn{background:#FAFAF8;border-radius:10px;padding:10px 12px;font-size:12px;display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:8px;} .ops-cn b{font-family:ui-monospace,Menlo,monospace;} .ops-cn small{display:block;color:${C.mute};font-size:10.5px;margin-top:2px;} .ops-trk{font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px;background:#EEF7D9;color:#3E6B12;white-space:nowrap;} .ops-trk.off{background:#F2F2F4;color:${C.mute};} .ops-trk.bad{background:#FBE1E0;color:#C0392B;}
+      .ops-stage{display:grid;grid-template-columns:22px 1fr auto auto;gap:10px;align-items:center;padding:9px 6px;border-bottom:0.5px solid rgba(0,0,0,.06);font-size:12.5px;} .ops-stage .dot{width:14px;height:14px;border-radius:50%;border:1.5px solid ${C.ink};display:flex;align-items:center;justify-content:center;} .ops-stage .dot svg{width:9px;height:9px;stroke:#1C1C1E;fill:none;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;} .ops-stage small{display:block;color:${C.mute};font-size:10.5px;} .ops-stage .d{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;} .ops-stage .d small{text-align:right;} .ops-stage .act{display:flex;gap:6px;}
+      .ops-pk{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:8px 6px;border-bottom:0.5px solid rgba(0,0,0,.06);font-size:12px;} .ops-pk small{display:block;color:${C.mute};font-size:10.5px;}
+      .ops-msg{font-size:11px;color:${C.mute};margin-top:8px;} .ops-msg.err{color:#C0392B;} .ops-msg.ok{color:#3E6B12;}
+      .ops-ev{font-size:11px;color:${C.mute};padding:4px 0;border-bottom:0.5px solid rgba(0,0,0,.05);} .ops-ev b{color:${C.ink};font-weight:500;}
+    `; document.head.appendChild(s);
+  }
+
+  // ── 1. the menu: Operations · Reports & Insights ──
+  const SINGLE = ['nav-receiving', 'nav-map', 'nav-reports', 'nav-performance'];
+  const OPS_HASHES = ['#receiving', '#pickups', '#map'], INS_HASHES = ['#reports', '#performance'];
+  function nav() {
+    const bar = el('pn-nav-items'); if (!bar) return; const on = grouped();
+    let ops = el('nav-ops'), ins = el('nav-insights');
+    if (!on) { if (ops) ops.style.display = 'none'; if (ins) ins.style.display = 'none'; SINGLE.forEach(id => { const n = el(id); if (n && n.dataset.opsHidden) { delete n.dataset.opsHidden; n.style.display = ''; } }); return; }
+    const mk = (id, label, hash) => { const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = id; a.href = hash; a.textContent = label; a.onclick = (e) => { e.preventDefault(); window.show(hash); }; return a; };
+    if (!ops) { ops = mk('nav-ops', 'Operations', '#receiving'); bar.appendChild(ops); }
+    { const after = el('nav-bookings') || el('nav-home'); if (after && after.nextElementSibling !== ops) after.insertAdjacentElement('afterend', ops); }
+    if (!ins) { ins = mk('nav-insights', 'Reports & Insights', '#reports'); const before = el('nav-aqi') || el('nav-finance'); if (before) before.insertAdjacentElement('beforebegin', ins); else bar.appendChild(ins); }
+    const c = caps() || []; const showOps = partner() || c.includes('bookings'); const showIns = !partner() && (c.includes('reports') || c.includes('dashboard'));
+    ops.style.display = showOps ? '' : 'none'; ins.style.display = showIns ? '' : 'none';
+    SINGLE.forEach(id => { const n = el(id); if (n) { n.dataset.opsHidden = '1'; n.style.display = 'none'; } });
+    if (partner()) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => { if (n.id !== 'nav-ops') n.remove(); }); const k = location.hash.split('/')[0]; if (!OPS_HASHES.includes(k) && !st.redirecting) { st.redirecting = true; try { window.show('#receiving'); } finally { st.redirecting = false; } } }
+    const h = location.hash.split('/')[0]; const isOps = OPS_HASHES.includes(h), isIns = INS_HASHES.includes(h);
+    if (isOps || isIns) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => n.classList.remove('active')); (isOps ? ops : ins).classList.add('active'); }
+  }
+  function tabsHtml(kind) {
+    if (!grouped()) return ''; const h = location.hash.split('/')[0];
+    const T = kind === 'ops' ? [['#receiving', 'Pickups'], ['#map', 'Transit Movements']] : [['#reports', 'Reports'], ['#performance', 'Performance']];
+    return `<div class="ops-tabs" data-ops-tabs="${kind}">${T.map(([hash, l]) => `<a data-go="${hash}" class="${h === hash || (hash === '#receiving' && h === '#pickups') ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  }
+  // the strip lives beside the page section (a sibling before it), so a page re-rendering its own
+  // innerHTML never wipes it; every route hides all strips and shows the one that belongs
+  function placeTabs(kind, section) {
+    document.querySelectorAll('[data-ops-tabs]').forEach(b => { b.style.display = 'none'; });
+    if (!section) return; const html = tabsHtml(kind); if (!html) return;
+    let bar = document.querySelector(`[data-ops-tabs="${kind}"]`); const w = document.createElement('div'); w.innerHTML = html; const fresh = w.firstElementChild;
+    if (bar) bar.remove(); section.insertAdjacentElement('beforebegin', fresh); bar = fresh; bar.style.display = '';
+    bar.querySelectorAll('[data-go]').forEach(a => a.onclick = () => window.show(a.getAttribute('data-go')));
+  }
+  S.tabsHtml = tabsHtml; S.nav = nav;
+
+  // ── 2. the Bookings board on Transit Movements ──
+  function stateOf(b) { return SC[b.state] || SC.booked; }
+  function cardHtml(b, today) {
+    const W = stateOf(b); const cn = b.consignments[0]; const air = b.mode === 'Air';
+    const need = !cn ? `<span class="need">${air ? 'AWB needed' : 'container needed'}</span>` : !air && !cn.mbl ? `<b>${esc(cn.reference || '')}</b> · <span class="need">MBL needed</span>` : `<b>${esc(cn.reference || cn.mbl)}</b>${cn.mbl && cn.reference ? ` · ${air ? 'MAWB' : 'MBL'} ${esc(cn.mbl)}` : ''}${cn.tracking ? ` · <span style="color:${cn.tracking === 'tracking' ? '#3E6B12' : C.dim}">${cn.tracking === 'tracking' ? 'tracked' : cn.tracking === 'requested' ? 'tracking requested' : esc(cn.tracking)}</span>` : ''}`;
+    const stages = `<div class="ops-st">${b.stages.map((s, i) => `<div><i class="${s.actual ? 'on' : s.overdue ? (b.state === 'late' ? 'late' : 'due') : ''}"></i>${esc(s.label)}<br>${s.actual ? dmy(s.actual) : s.planned ? '<span style="opacity:.7">' + dmy(s.planned) + '</span>' : ''}</div>`).join('')}</div>`;
+    const open = b.open.length ? `<div class="open">next: <b>${esc(b.open.map(k => ({ collect: 'collect', container: 'add the container', mbl: 'add the MBL', awb: 'add the AWB', gate: air ? 'at the airport' : 'at the port', cleared: 'cleared', delivered: 'delivered' })[k] || k).join(' · '))}</b></div>` : `<div class="open">${b.state === 'delivered' ? 'delivered' : 'nothing to do right now'}</div>`;
+    return `<button class="ops-c t" data-open="${esc(b.id)}" style="border-left-color:${W.col}"><div class="top"><span class="ref">${esc(b.ref)}</span><span class="pill" style="background:${W.soft};color:${W.text};border:0.5px solid ${W.col}">${esc(W.label)}${b.days_vs_need_by != null && b.state === 'late' ? ' · ' + b.days_vs_need_by + ' d' : ''}</span></div>
+      <div class="route"><b>${esc(b.origin && (b.origin.name || b.origin.code) || b.suppliers[0] || '')}</b> → <b>${esc(b.dest && (b.dest.name || b.dest.code) || '')}</b> · ${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment.length ? ' · ' + esc(b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ')) : ''} · ${nf(b.units)} u<br>${esc(b.suppliers.join(' · '))}${b.need_by_date ? ' · needed ' + dmy(b.need_by_date) : ''}</div>
+      <div class="cn">${need}</div>${stages}${open}</button>`;
+  }
+  function boardHtml() {
+    const d = st.list; const who = partner() ? (window.pinpointClient || '') : (window.pinpointClient || '');
+    const head = `<div class="ops-eyebrow">Operations · ${esc(who)}${partner() ? ' · partner view' : ''}</div><h1 class="ops-h1">Confirmed bookings, <em>on the move</em></h1>`;
+    if (st.err) return head + `<div class="ops-empty">${esc(st.err.message || 'Could not load')}</div>`;
+    if (!d) return head + `<div class="ops-empty">Loading…</div>`;
+    const CH = [['live', 'Live'], ['todo', 'Something to add'], ['water', 'On the water'], ['late', 'Late'], ['delivered', 'Delivered'], ['all', 'All']];
+    const rows = d.bookings.filter(b => st.chip === 'all' || (st.chip === 'live' && b.state !== 'delivered') || (st.chip === 'todo' && b.open.length) || (st.chip === 'water' && b.stages[2].actual && !b.stages[5].actual) || (st.chip === 'late' && b.state === 'late') || (st.chip === 'delivered' && b.state === 'delivered'));
+    const bar = `<div class="ops-bar"><div class="ops-chips">${CH.map(([k, l]) => `<button data-chip="${k}" class="${st.chip === k ? 'on' : ''}">${l}</button>`).join('')}</div><span style="font-size:10.5px;color:${C.dim};margin-left:auto">${rows.length} of ${d.bookings.length} · click a booking to add the container, AWB or a milestone</span></div>`;
+    return head + bar + (rows.length ? `<div class="ops-grid">${rows.map(b => cardHtml(b, d.today)).join('')}</div>` : `<div class="ops-empty">${d.bookings.length ? 'Nothing matches.' : 'No confirmed bookings yet — they appear here the moment the client accepts a price.'}</div>`);
+  }
+  function board() {
+    const pg = el('page-map'); if (!pg) return; let host = el('ops-board');
+    if (!host) { host = document.createElement('div'); host.id = 'ops-board'; }
+    if (pg.firstElementChild !== host) pg.prepend(host);
+    host.innerHTML = boardHtml(); wireBoard(host);
+    // the partner has no Transit Movements of its own — the shared board below needs the client's login
+    if (partner()) [...pg.children].forEach(ch => { if (ch !== host) ch.style.display = 'none'; });
+  }
+  function wireBoard(host) {
+    host.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { st.chip = b.getAttribute('data-chip'); board(); });
+    host.querySelectorAll('[data-open]').forEach(b => b.onclick = () => open(b.getAttribute('data-open')));
+  }
+  async function loadBoard() {
+    st.err = null; try { st.list = await req(P.list()); } catch (e) { st.err = e; }
+    board(); clearTimeout(st.timer); if (st.isMap) st.timer = setTimeout(() => { if (st.isMap) loadBoard(); }, 90000);
+  }
+
+  // ── the Operations drawer ──
+  async function open(id) { st.open = id; st.ops = null; drawer(); try { const r = await req(P.view(id)); st.ops = r.ops; } catch (e) { st.ops = { error: e.message }; } drawer(); }
+  function closeDrawer() { const o = el('ops-ov'); if (o) o.remove(); st.open = null; st.ops = null; }
+  const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>';
+  function drawer() {
+    let ov = el('ops-ov'); if (!ov) { ov = document.createElement('div'); ov.className = 'ops-ov'; ov.id = 'ops-ov'; document.body.appendChild(ov); ov.onclick = (e) => { if (e.target === ov) closeDrawer(); }; }
+    const o = st.ops; const canWrite = partner() || !!(st.list && st.list.internal) || !!window.pinpointIsInternal;
+    if (!o) { ov.innerHTML = `<div class="ops-dr"><div style="font-size:12px;color:${C.mute}">Loading…</div></div>`; return; }
+    if (o.error) { ov.innerHTML = `<div class="ops-dr"><button class="ops-btn ghost" data-close>Close</button><div class="ops-msg err" style="margin-top:14px">${esc(o.error)}</div></div>`; ov.querySelector('[data-close]').onclick = closeDrawer; return; }
+    const b = o.booking; const air = b.mode === 'Air'; const cn = o.consignments[0] || null;
+    const refForm = canWrite ? `<form class="ops-f" data-link><div><label>${air ? 'AWB number' : 'Container number'}</label><input name="reference" value="${esc(cn && cn.reference || '')}" placeholder="${air ? '176-12345675' : 'CMAU1234567'}" ${b.load_type === 'LCL' ? '' : 'required'}></div><div><label>${air ? 'MAWB' : 'MBL (bill of lading)'}</label><input name="mbl" value="${esc(cn && cn.mbl || '')}" placeholder="${air ? 'master air waybill' : 'MAEU123456789'}"></div><div><label>${air ? 'Airline' : 'Carrier'}</label><input name="carrier" value="${esc(cn && cn.carrier || '')}" placeholder="${air ? 'Cathay Pacific' : 'Maersk'}"></div><div><label>${air ? 'Flight' : 'Vessel · voyage'}</label><input name="vessel" value="${esc(cn && cn.vessel || '')}" placeholder="${air ? 'CX101 · 14 Jan' : 'MAERSK EDMONTON 452N'}"></div>${air ? '' : `<div><label>Carrier code (SCAC)</label><input name="scac" value="${esc(cn && cn.scac || '')}" placeholder="MAEU · optional" maxlength="4"></div><div><label>Size</label><input name="size_ft" value="${esc(cn && cn.size_ft || (b.equipment[0] && b.equipment[0].size_ft) || '')}" placeholder="40HQ"></div>`}<div class="w" style="display:flex;gap:8px;align-items:center"><button class="ops-btn wine" type="submit">${cn ? 'Update' : 'Save'}${!air && o.tracking_available ? ' and track' : ''}</button><span class="ops-msg" data-link-msg>${air ? 'Air milestones stay with people — the airline is not tracked.' : o.tracking_available ? 'With the MBL or container, Pinpoint follows the carrier: sailed and arrived come in by themselves.' : 'Tracking is not connected yet; sailed and arrived are marked here.'}</span></div></form>` : '';
+    const refs = o.consignments.map(c => `<div class="ops-cn"><div><b>${esc(c.reference || '—')}</b>${c.mbl ? ` · ${air ? 'MAWB' : 'MBL'} <b>${esc(c.mbl)}</b>` : ''}<small>${esc([c.carrier, c.vessel, c.size_ft].filter(Boolean).join(' · ') || 'carrier and vessel to add')}</small></div>${air ? '' : `<span class="ops-trk ${c.tracking ? (c.tracking.state === 'tracking' ? '' : c.tracking.state === 'failed' ? 'bad' : 'off') : 'off'}">${c.tracking ? (c.tracking.state === 'tracking' ? 'tracked by the carrier' : c.tracking.state === 'requested' ? 'tracking requested' : c.tracking.state === 'failed' ? 'tracking failed' + (c.tracking.failed ? ' · ' + esc(c.tracking.failed) : '') : esc(c.tracking.state)) : 'not tracked'}</span>`}</div>`).join('');
+    const SRC = { pickups: 'from the Pickups page', tracking: 'from the carrier', person: 'marked', implied: 'implied by a later stage' };
+    const stages = o.stages.map(s => { const done = !!s.actual; const manual = canWrite && s.manual_key && cn; const tracked = s.source === 'tracking';
+      return `<div class="ops-stage"><span class="dot" style="background:${done ? C.lime : s.overdue ? C.amber : '#fff'}">${done ? CHECK : ''}</span><div>${esc(s.label)}<small>${done ? esc(SRC[s.source] || 'recorded') + (s.by && s.source === 'person' ? ' · ' + esc(s.by) : '') + (s.note ? ' · ' + esc(s.note) : '') : s.overdue ? `planned ${dmy(s.planned)} · overdue` : s.planned ? 'planned ' + dmy(s.planned) : ''}</small></div><div class="d">${done ? dmy(s.actual) : s.planned ? `<span style="color:${C.dim};font-weight:500">${dmy(s.planned)}</span>` : ''}</div><div class="act">${s.key === 'pickup' ? (canWrite && !done ? `<button class="ops-btn ghost" data-go-pickups>Pickups</button>` : '') : manual ? (done && !tracked && s.source === 'person' ? `<button class="ops-btn ghost" data-clear="${esc(s.manual_key)}">undo</button>` : !done ? `<button class="ops-btn${s.state === 'next' ? ' wine' : ''}" data-mark="${esc(s.manual_key)}" data-label="${esc(s.label)}">mark</button>` : '') : ''}</div></div>`; }).join('');
+    const picks = o.pickups.map(p => `<div class="ops-pk"><div>${esc(p.supplier)}<small>${esc(p.city || '')} · goods ready ${dmy(p.ready_date)}</small></div><div style="font-size:11.5px;color:${p.collected_at ? '#3E6B12' : C.mute};font-weight:600">${p.collected_at ? 'collected ' + dmy(p.collected_at) : 'not yet collected'}</div><div>${!p.collected_at && canWrite ? `<button class="ops-btn ghost" data-go-pickups>mark on Pickups</button>` : ''}</div></div>`).join('');
+    ov.innerHTML = `<div class="ops-dr"><div style="display:flex;justify-content:space-between;align-items:center"><span class="ops-eyebrow">Operations · ${esc(b.ref)}</span><div style="display:flex;gap:6px">${!partner() ? `<button class="ops-btn ghost" data-go-booking>Open booking</button>` : ''}<button class="ops-btn ghost" data-close>Close</button></div></div>
+      <h2>${esc(b.origin && (b.origin.name || b.origin.code) || '')} → ${esc(b.dest && (b.dest.name || b.dest.code) || '')}</h2><div style="font-size:12px;color:${C.mute}">${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment.length ? ' · ' + esc(b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ')) : ''} · ${nf(b.units)} u${b.cartons ? ' · ' + nf(b.cartons) + ' ctn' : ''}${b.need_by_date ? ' · needed ' + dmy(b.need_by_date) : ''}${o.expected_delivery ? ' · expected ' + dmy(o.expected_delivery) : ''}${b.delivery ? ' · to ' + esc(b.delivery.name) : ''}</div>
+      <div class="sec">${air ? 'AWB' : 'Container & bill'}</div>${refs}${refForm}
+      <div class="sec">Stages <span style="font-weight:500;letter-spacing:0;text-transform:none">planned · actual</span></div>${stages}
+      <div class="sec">Pickups</div>${picks}
+      <div class="sec">Lines</div><div style="font-size:11.5px;color:${C.mute}">${esc(b.lines.map(l => (l.po_number ? l.po_number + ' · ' : '') + (l.description || l.sku_code) + ' · ' + nf(l.units) + ' u').join('  ·  '))}</div></div>`;
+    ov.querySelector('[data-close]').onclick = closeDrawer;
+    const gb = ov.querySelector('[data-go-booking]'); if (gb) gb.onclick = () => { closeDrawer(); window.show('#bookings/' + b.id); };
+    ov.querySelectorAll('[data-go-pickups]').forEach(x => x.onclick = () => { closeDrawer(); window.show('#receiving'); });
+    const f = ov.querySelector('[data-link]'); if (f) f.onsubmit = async (e) => { e.preventDefault(); if (st.busy) return; st.busy = true; const msg = f.querySelector('[data-link-msg]'); msg.className = 'ops-msg'; msg.textContent = 'saving…'; const body = Object.fromEntries(new FormData(f).entries()); if (cn) body.uid = cn.uid;
+      try { const r = await req(P.link(b.id), { method: 'POST', body: JSON.stringify(body) }); st.ops = r.ops; drawer(); const m2 = ov.querySelector('[data-link-msg]'); if (m2) { m2.className = 'ops-msg ' + (r.tracking && !r.tracking.ok ? 'err' : 'ok'); m2.textContent = r.tracking ? (r.tracking.ok ? 'Saved. ' + (r.tracking.note || 'Tracking requested.') : 'Saved, but tracking could not start: ' + (r.tracking.message || r.tracking.error)) : 'Saved.'; } loadBoard(); }
+      catch (err) { msg.className = 'ops-msg err'; msg.textContent = err.message; } finally { st.busy = false; } };
+    ov.querySelectorAll('[data-mark]').forEach(x => x.onclick = async () => { const stage = x.getAttribute('data-mark'); const date = prompt(`${x.getAttribute('data-label')} — on which day? (YYYY-MM-DD, blank = today)`, (st.list && st.list.today) || new Date().toISOString().slice(0, 10)); if (date === null) return; const note = prompt('Anything to note? — optional', ''); if (note === null) return;
+      try { const r = await req(P.milestone(b.id), { method: 'POST', body: JSON.stringify({ stage, date: date.trim() || undefined, note, uid: cn && cn.uid }) }); st.ops = r.ops; drawer(); loadBoard(); } catch (err) { alert(err.message); } });
+    ov.querySelectorAll('[data-clear]').forEach(x => x.onclick = async () => { if (!confirm('Put this stage back to planned?')) return; try { const r = await req(P.milestone(b.id), { method: 'POST', body: JSON.stringify({ stage: x.getAttribute('data-clear'), clear: true, uid: cn && cn.uid }) }); st.ops = r.ops; drawer(); loadBoard(); } catch (err) { alert(err.message); } });
+  }
+  S.open = open; S.close = closeDrawer; S.board = loadBoard;
+
+  // ── routing: tabs on the pages, the board on Transit Movements, the partner's home ──
+  function wrapRouter() {
+    if (window.__opsRouted) return; window.__opsRouted = true; const orig = window.show;
+    window.show = function (hash) {
+      let h = String(hash || location.hash || '').trim(); if (h.startsWith('#/')) h = '#' + h.slice(2);
+      if (h === '#ops' || h === '#operations') h = '#receiving'; if (h === '#insights') h = '#reports';
+      if (partner() && !OPS_HASHES.includes(h.split('/')[0])) h = '#receiving';
+      const r = typeof orig === 'function' ? orig.call(this, h) : undefined;
+      st.isMap = (h === '#map'); clearTimeout(st.timer);
+      setTimeout(() => { try { nav(); const k = h.split('/')[0]; if (!OPS_HASHES.includes(k) && !INS_HASHES.includes(k)) document.querySelectorAll('[data-ops-tabs]').forEach(b => { b.style.display = 'none'; }); if (OPS_HASHES.includes(k)) placeTabs('ops', el(k === '#map' ? 'page-map' : 'page-pickups')); if (INS_HASHES.includes(k)) placeTabs('ins', el(k === '#reports' ? 'page-reports' : 'page-performance')); if (k === '#map' && grouped()) { board(); loadBoard(); } } catch (e) { console.warn('[ops]', e.message); } }, 60);
+      return r;
+    };
+  }
+  // a strip is only as visible as the page it sits before; other modules route with replaceState, so poll cheaply
+  function tendStrips() { document.querySelectorAll('[data-ops-tabs]').forEach(bar => { const sec = bar.nextElementSibling; const shown = sec && sec.style.display !== 'none' && !sec.classList.contains('hidden'); const k = location.hash.split('/')[0]; const belongs = bar.getAttribute('data-ops-tabs') === 'ops' ? OPS_HASHES.includes(k) : INS_HASHES.includes(k); bar.style.display = shown && belongs ? '' : 'none'; }); }
+  function boot() { styles(); wrapRouter(); nav(); setInterval(nav, 1500); setInterval(tendStrips, 250); if (partner() && !OPS_HASHES.includes(location.hash.split('/')[0])) window.show('#receiving'); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+  window.addEventListener('tenancy:ready', () => { nav(); if (partner() && !OPS_HASHES.includes(location.hash.split('/')[0])) window.show('#receiving'); const k = location.hash.split('/')[0]; if (k === '#map' && grouped()) { board(); loadBoard(); } });
+})();

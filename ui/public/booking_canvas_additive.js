@@ -261,5 +261,15 @@
     return { destroy() { host.innerHTML = ''; } };
   }
 
-  window.BookingCanvas = { draw, drawMany, strip, verdict, boxes, seaRoute, airRoute, styles, STATE_COL };
+  // ── product-category blocks: one palette and one sizing rule for the dashboard and the Products page ──
+  // column widths by units booked, but no block wider than 45% of the row nor narrower than 12%
+  function catCols(cats) { const n = cats.length; if (!n) return []; const total = cats.reduce((a, c) => a + (c.units || 0), 0) || 1; let w = cats.map(c => (c.units || 0) / total * 100); const MAX = n > 1 ? 45 : 100, MIN = Math.min(12, 100 / n);
+    for (let k = 0; k < 6; k++) { let over = 0, under = 0, free = 0; w = w.map(x => { if (x > MAX) { over += x - MAX; return MAX; } if (x < MIN) { under += MIN - x; return MIN; } free += x; return x; }); const delta = over - under; if (!delta || !free) break; w = w.map(x => (x > MIN && x < MAX) ? x + delta * (x / free) : x); }
+    return w.map(x => Math.round(x * 10) / 10); }
+  // fills left to right: late · at risk · on time · booked (hatched) · not accepted (white)
+  const CAT_ORDER = ['late', 'at_risk', 'on_time', 'booked', 'not_accepted']; const CAT_FILL = { late: C.red, at_risk: C.amber, on_time: C.lime, booked: 'repeating-linear-gradient(135deg,#E3E3E6 0 6px,#EBEBED 6px 12px)', not_accepted: 'transparent' };
+  function catFills(c, tag) { let x = 0; const t = tag || 'div'; return CAT_ORDER.map(s => { const u = (c.by_state || {})[s] || 0; if (!u) return ''; const w = u / (c.units || 1) * 100; const h = `<${t} class="fill" style="left:${x}%;width:${w}%;background:${CAT_FILL[s]}${s === 'late' ? ';opacity:.85' : ''}"></${t}>`; x += w; return h; }).join(''); }
+  const catEdge = (worst) => `box-shadow:${worst === 'late' ? `inset 0 0 0 0.5px rgba(226,75,74,.5), inset 0 3px 0 ${C.red}` : worst === 'at_risk' ? `inset 0 0 0 0.5px rgba(245,189,37,.6), inset 0 3px 0 ${C.amber}` : 'none'};${worst === 'not_accepted' ? 'background:#fff;border:1px dashed #C7C7CC' : ''}`;
+  const catLegend = `<span><i style="background:${C.lime}"></i>on time</span><span><i style="background:${C.amber}"></i>at risk · awaiting</span><span><i style="background:${C.red}"></i>late</span><span><i style="background:repeating-linear-gradient(135deg,#E3E3E6 0 2px,#EBEBED 2px 4px)"></i>booked, not moving</span><span><i style="border:1px dashed #9A9AA2"></i>not accepted</span>`;
+  window.BookingCanvas = { draw, drawMany, strip, verdict, boxes, seaRoute, airRoute, styles, STATE_COL, catCols, catFills, catEdge, catLegend, CAT_ORDER };
 })();
