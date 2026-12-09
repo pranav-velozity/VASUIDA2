@@ -127,12 +127,13 @@
   // everyone else reaches it from Reports & Downloads as before.
   function topNav() {
     const caps = window.pinpointCaps; const want = Array.isArray(caps) && caps.includes('dashboard');
-    let a = el('nav-performance');
-    if (!want) { if (a && a.style.display !== 'none') a.style.display = 'none'; return; }
+    let a = el('nav-performance'); const ins = el('nav-insights'); const groupedAway = !!(ins && ins.style.display !== 'none');   // Reports & Insights carries Performance for bookings clients
+    if (!want || groupedAway) { if (a && a.style.display !== 'none') a.style.display = 'none'; return; }
     if (!a) { const after = el('nav-bookings') || el('nav-products') || el('nav-map'); if (!after) return; a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-performance'; a.href = '#performance'; a.textContent = 'Performance'; a.onclick = (e) => { e.preventDefault(); window.show('#performance'); }; after.insertAdjacentElement('afterend', a); }
     if (a.style.display !== '') a.style.display = '';
   }
   function injectNav() {
+    if (window.pinpointIsPartner) return;
     topNav();
     const page = el('page-reports'); if (!page || el('rp-supplier-performance')) return;
     const anchor = page.querySelector('#rp-week-header'); if (!anchor) return;

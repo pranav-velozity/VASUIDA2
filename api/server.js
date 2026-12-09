@@ -12379,14 +12379,15 @@ const consignmentRoutes = require('./consignment_routes')({
   getAnthropic, aiAllowed,
 });
 const _cgInternals = consignmentRoutes._internals || {};
-app.use('/t49', require('./t49_routes')({
+const t49Routes = require('./t49_routes')({
   express, db, authenticateRequest, requireRole, auditLog, curClient,
   refreshPlanned: _cgInternals.refreshPlanned,
   // The estimate history and the ports, kept by the consignments module.
   logEstimate: _cgInternals.logEstimate,
   recordPorts: _cgInternals.recordPorts,
   addViaPort: _cgInternals.addViaPort,
-}));
+});
+app.use('/t49', t49Routes);
 
 // One alert record, read by the map, the exceptions panel and email alike. Derived from the
 // consignments rather than stored, so there is no queue to keep in step with reality.
@@ -20611,7 +20612,10 @@ app.post('/products/status/email', authenticateRequest, requireClientOrInternal,
 // Per-client mail settings: who booking / exception / summary mail is from and goes to, per client. VelOzity-only routes.
 const clientMail = require('./client_mail')({ express, db, authenticateRequest, requireInternalOrg, requireRole, auditLog, writeOpLimiter, parseEmailList });
 app.use('/mail-settings', clientMail);
-app.use('/bookings', require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, clientRules: clientMail._internals.rules, getAnthropic, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } }));
+const bookingRoutes = require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, t49: t49Routes._internals || null, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, clientRules: clientMail._internals.rules, getAnthropic, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } });
+app.use('/bookings', bookingRoutes);
+// the partner door to Operations (Kerry): /partner/ops/* — inside the partner allow-list prefix
+try { bookingRoutes._internals.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter); } catch (e) { console.error('[partner ops] mount', e.message); }
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,

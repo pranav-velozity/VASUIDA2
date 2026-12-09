@@ -692,20 +692,32 @@ module.exports = function mountBookings(deps) {
           documents: docs[p.id] ? { required: docs[p.id].required, done: docs[p.id].done, complete: docs[p.id].required > 0 && docs[p.id].done >= docs[p.id].required } : null, state, need_by_date: b.need_by_date, week_start: b.week_start }); } }
     return out.sort((a, b2) => String(a.ready_date || '9').localeCompare(String(b2.ready_date || '9')) || a.ref.localeCompare(b2.ref));
   }
-  router.get('/pickups', authenticateRequest, requireBookings, auditLog('view_pickups'), (req, res) => {
-    try { const client = curClient(); const t = today(); const rows = pickupRows(client); const wk = (d) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); }; const thisWeek = wk(t);
+  function pickupsPage(client) {
+    const t = today(); const rows = pickupRows(client); const wk = (d) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); return x.toISOString().slice(0, 10); }; const thisWeek = wk(t);
       const conf = rows.filter(r => r.booking_status === 'confirmed'); const done = conf.filter(r => r.collected_at); const last30 = done.filter(r => dayDiff(r.collected_at, t) <= 30);
-      res.json({ today: t, pickups: rows, tiles: { due_this_week: conf.filter(r => !r.collected_at && r.ready_date && wk(r.ready_date) === thisWeek).length, overdue: conf.filter(r => r.state === 'at_risk').length, collected_30d: last30.length, on_the_day_pct: last30.length ? Math.round(last30.filter(r => r.days_vs_ready != null && r.days_vs_ready <= 0).length / last30.length * 100) : null, avg_slip_days: last30.length ? Math.round(last30.reduce((a, r) => a + Math.max(0, r.days_vs_ready || 0), 0) / last30.length * 10) / 10 : null, awaiting_acceptance: rows.filter(r => r.booking_status !== 'confirmed').length },
-        suppliers: [...new Set(rows.map(r => r.supplier))].sort(), internal: !!req.bookingsInternal }); }
+    return { today: t, pickups: rows, tiles: { due_this_week: conf.filter(r => !r.collected_at && r.ready_date && wk(r.ready_date) === thisWeek).length, overdue: conf.filter(r => r.state === 'at_risk').length, collected_30d: last30.length, on_the_day_pct: last30.length ? Math.round(last30.filter(r => r.days_vs_ready != null && r.days_vs_ready <= 0).length / last30.length * 100) : null, avg_slip_days: last30.length ? Math.round(last30.reduce((a, r) => a + Math.max(0, r.days_vs_ready || 0), 0) / last30.length * 10) / 10 : null, awaiting_acceptance: rows.filter(r => r.booking_status !== 'confirmed').length }, suppliers: [...new Set(rows.map(r => r.supplier))].sort() };
+  }
+  pickupRows.page = pickupsPage;
+  router.get('/pickups', authenticateRequest, requireBookings, auditLog('view_pickups'), (req, res) => {
+    try { res.json({ ...pickupsPage(curClient()), internal: !!req.bookingsInternal }); }
     catch (e) { (log || console).error('[bookings] pickups', e); res.status(500).json({ error: String(e.message || e) }); }
   });
-  router.post('/:id/pickups/:pid/collected', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_pickup_collected'), (req, res) => {
-    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const p = b.pickups.find(x => x.id === req.params.pid); if (!p) return res.status(404).json({ error: 'pickup_not_found' }); if (b.status !== 'confirmed') return res.status(409).json({ error: 'wrong_state', message: 'Only a confirmed booking can be collected.' });
-    const x = req.body || {}; const clear = x.collected === false || x.clear === true; const d = clear ? null : (isYmd(str(x.date)) ? str(x.date) : today()); if (!clear && d > today()) return res.status(400).json({ error: 'future', message: 'A collection cannot be in the future.' });
+  function markCollected(client, b, pid, body, w) {
+    const p = b.pickups.find(x => x.id === pid); if (!p) return { status: 404, body: { error: 'pickup_not_found' } }; if (b.status !== 'confirmed') return { status: 409, body: { error: 'wrong_state', message: 'Only a confirmed booking can be collected.' } };
+    const x = body || {}; const clear = x.collected === false || x.clear === true; const d = clear ? null : (isYmd(str(x.date)) ? str(x.date) : today()); if (!clear && d > today()) return { status: 400, body: { error: 'future', message: 'A collection cannot be in the future.' } };
     db.prepare('UPDATE booking_pickup SET picked_up_at = ?, picked_up_note = ? WHERE id = ? AND client_id = ?').run(d, clear ? null : (str(x.note).slice(0, 300) || null), p.id, client);
-    event(client, b.id, who(req), b.status, b.status, clear ? `collection at ${p.address && p.address.name} cleared` : `collected at ${p.address && p.address.name} on ${d}${p.ready_date && d > p.ready_date ? ` (${dayDiff(p.ready_date, d)} d after goods-ready)` : ''}${str(x.note) ? ' · ' + str(x.note).slice(0, 120) : ''}`);
-    res.json({ ok: true, pickup: pickupRows(client).find(r => r.id === p.id) || { id: p.id, collected_at: d }, booking: forClient(load(client, b.id), true) });
+    event(client, b.id, w, b.status, b.status, clear ? `collection at ${p.address && p.address.name} cleared` : `collected at ${p.address && p.address.name} on ${d}${p.ready_date && d > p.ready_date ? ` (${dayDiff(p.ready_date, d)} d after goods-ready)` : ''}${str(x.note) ? ' · ' + str(x.note).slice(0, 120) : ''}`);
+    return { status: 200, body: { ok: true, pickup: pickupRows(client).find(r => r.id === p.id) || { id: p.id, collected_at: d }, booking: forClient(load(client, b.id), true) } };
+  }
+  router.post('/:id/pickups/:pid/collected', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_pickup_collected'), (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const out = markCollected(client, b, req.params.pid, req.body, who(req)); res.status(out.status).json(out.body);
   });
+  // ── Operations: container / AWB, tracking, milestones (booking_ops.js) — staff write, clients read ──
+  const OPS = require('./booking_ops')({ db, log, CI, T49: deps.t49 || null, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), event, today: () => today(), dayDiff: (a, b) => dayDiff(a, b), mondayOf, pickupRows, markCollected });
+  router.get('/ops', authenticateRequest, requireBookings, auditLog('view_ops'), (req, res) => { try { res.json({ bookings: OPS.list(curClient()), today: today(), internal: !!req.bookingsInternal }); } catch (e) { (log || console).error('[bookings] ops', e); res.status(500).json({ error: String(e.message || e) }); } });
+  router.get('/:id/ops', authenticateRequest, requireBookings, (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); try { res.json({ ops: OPS.view(client, b), internal: !!req.bookingsInternal }); } catch (e) { (log || console).error('[bookings] ops view', e); res.status(500).json({ error: String(e.message || e) }); } });
+  router.post('/:id/ops/link', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_ops_link'), async (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); try { const out = await OPS.linkAndTrack(client, b, req.body, who(req)); res.status(out.status).json(out.body); } catch (e) { (log || console).error('[bookings] ops link', e); res.status(500).json({ error: String(e.message || e) }); } });
+  router.post('/:id/ops/milestone', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_ops_milestone'), (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); try { const out = OPS.milestone(client, b, req.body, who(req)); res.status(out.status).json(out.body); } catch (e) { (log || console).error('[bookings] ops milestone', e); res.status(500).json({ error: String(e.message || e) }); } });
   router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); let de = null; try { de = dutyEstimate(client, b); } catch (e) { (log || console).warn('[bookings] duty estimate', e.message); } res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b), duty_estimate: de }); });
 
   router.post('/', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_create'), async (req, res) => {
@@ -885,7 +897,7 @@ module.exports = function mountBookings(deps) {
     res.json({ rows });
   });
 
-  router._internals = { dashboardData, RULE, mailCfg, laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
+  router._internals = { OPS, dashboardData, RULE, mailCfg, laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
   (log || console).log('[bookings] v1 mounted');
   return router;
 };
