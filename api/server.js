@@ -281,8 +281,15 @@ app.use('/shopify/webhooks', (req, res, next) => {
 // webhook endpoint eventually drops legitimate traffic, and a 429 is invisible to us — the
 // request never reaches our code. The HMAC check is the real gate and it is not rate
 // sensitive, so the limiter adds nothing here but a silent failure mode.
+// Pulse's own tool calls are EXEMPT too. Every tool call reaches a route from this server's
+// loopback address with the person's own token, so counting them here put every user's Pulse
+// reads into one shared bucket of 500 per 15 minutes — a briefing is six calls, a chat two or
+// three — and a quiet 429 then broke a tool for everyone. The person's /pulse/chat request was
+// already rate-limited on the way in, and the route they reach still authenticates them.
+const _isLoopback = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 app.use((req, res, next) => {
   if (String(req.path || '').startsWith('/shopify/webhooks/')) return next();
+  if (req.get('x-pulse-tool') === '1' && _isLoopback(req.ip) && !req.get('x-forwarded-for')) return next();
   return apiLimiter(req, res, next);
 });
 
@@ -1810,10 +1817,24 @@ app.post('/pulse/chat',
 
     // Write tools exist only for VelOzity admins (Phase 3, agreed 19 Nov). Everyone else is
     // told plainly that Pulse cannot change things for them, so it never pretends to.
+    const _tenantEarly = (() => { try { return tenancyResolve(req.auth && req.auth.orgId, req.auth && req.auth.orgRole); } catch (_) { return null; } })();
     const _canWrite = (!_persona || _meetingMode) && roleLabel === 'Admin' && (() => { try { const t = tenancyResolve(req.auth && req.auth.orgId, req.auth && req.auth.orgRole); return !t || !t.org_type || t.org_type === 'internal'; } catch (_) { return true; } })();
     const _writeGuide = _canWrite
-      ? 'You can also ACT with the write tools: notes, milestone confirmations, last-mile scheduled/delivered, alert acknowledgements, recording a stated milestone date, creating or changing a container/flight and its lanes, extra UID labels, department label formats, moving a PO between weeks, tasks (create_task / update_task / list_tasks) and email from Pulse\'s own mailbox (send_email — the command is the approval; it holds 60 seconds; say who it went to and the gist). Look the movement up first if you are not sure which one is meant; never guess between two. Some tools run at once and return a receipt — repeat the receipt in one sentence. Others return {proposed:true}: nothing has happened yet; reply with ONE short sentence asking for approval ("Shall I record departure for MSKU… as 16 Oct?") and nothing else. If a tool refuses with needs_confirmation, ask the person for the date rather than inventing one. Never claim something was done unless a tool returned a receipt.'
-      : 'You cannot change anything for this user — for changes, guide them to the screen (e.g. "Confirm that in Transit Movements").';
+      ? 'You can also ACT with the write tools: notes, milestone confirmations, last-mile scheduled/delivered, alert acknowledgements, recording a stated milestone date, creating or changing a container/flight and its lanes, extra UID labels, department label formats, moving a PO between weeks (move_po for one, move_pos for many — one operation, never chunks), the bookings world (add_supplier, add_product, update_booking, approve_booking on the client\'s recorded instruction, cancel_booking, link_container, mark_stage, mark_collected), tasks (create_task / update_task / list_tasks) and email from Pulse\'s own mailbox (send_email — the command is the approval; it holds 60 seconds; say who it went to and the gist). Look the movement up first if you are not sure which one is meant; never guess between two. Some tools run at once and return a receipt — repeat the receipt in one sentence. Others return {proposed:true}: nothing has happened yet; reply with ONE short sentence asking for approval ("Shall I record departure for MSKU… as 16 Oct?") and nothing else. If a tool refuses with needs_confirmation, ask the person for the date rather than inventing one. Never claim something was done unless a tool returned a receipt.'
+      : (() => {
+        // Drop 8b: clients and partners act on their own bookings world through the confirm tier —
+        // add a supplier or product, change / accept / cancel a booking, link a container, mark a stage
+        // or a collection. Everything proposes first and waits for a yes.
+        const canB = !_persona && !_meetingMode && !!(_tenantEarly && ['client', 'partner'].includes(_tenantEarly.org_type));
+        return canB
+          ? 'You can also ACT on the bookings with the write tools you have been given (add_supplier, add_product, update_booking, approve_booking, cancel_booking, link_container, mark_stage, mark_collected). Every one returns {proposed:true}: nothing has happened yet; reply with ONE short sentence asking for approval ("Shall I accept the price on BK-2612-003, USD 2,500?") and nothing else. Never claim something was done unless a tool returned a receipt. Anything else (prices, the plan, invoices) is VelOzity\'s to change — say so and offer to leave a note.'
+          : 'You cannot change anything for this user — for changes, guide them to the screen (e.g. "Confirm that in Transit Movements").';
+      })();
+    // Drop 8b: VelOzity admins get the margin view and a commercial stance: Pulse helps VelOzity price
+    // well and sell more. It never reaches a client's model (the tools do not exist there).
+    const _marginGuide = (_canWrite && roleLabel === 'Admin')
+      ? 'COMMERCIAL STANCE (VelOzity staff only — this never applies when answering a client): when pricing, releasing or discussing a booking\'s cost and price, help VelOzity protect and grow margin. Point out a margin under the floor or thinner than the lane usually earns, suggest where the price can hold, flag cost legs that look high against history, and look for the upsell (a second container, a lane the client has not booked, an air option when a date is tight). Keep the client\'s need-by date and the facts honest — never recommend a slower or costlier option to a client than the one that serves them.'
+      : '';
     const facility = pulseContext?.facility || currentWeek?.facility || '';
     const weeks    = Array.isArray(pulseContext?.weeks) ? pulseContext.weeks : [];
     const currWk   = currentWeek?.week_start || (weeks.length ? weeks[weeks.length-1].week_start : '');
@@ -2034,7 +2055,7 @@ app.post('/pulse/chat',
       timeoutMs: 12000,
     };
     const toolDefs = pulseTools.anthropicTools(toolCtx);
-    const guideText = [staticBlock, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
+    const guideText = [staticBlock, _marginGuide, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
     // Two cache marks: the guide prefix (identical for weeks) and the data picture (identical
     // until a milestone, tracking event or plan changes it — so every tool round of a question,
     // and every question in the same few minutes, reads the transit block from cache instead of
