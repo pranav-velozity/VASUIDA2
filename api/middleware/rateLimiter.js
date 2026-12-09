@@ -18,10 +18,17 @@ const apiLimiter = rateLimit({
   }
 });
 
-// Strict rate limiter for write operations (50 requests per 15 minutes)
+// Strict rate limiter for write operations (default 50 per 15 minutes, RL_WRITE_MAX to change).
+// Keyed by the signed-in user when there is one: every Pulse tool call reaches a route from the
+// server's own loopback address, so keying by IP alone would put every client's and partner's
+// Pulse writes into one shared bucket.
+const { ipKeyGenerator } = rateLimit;
+const byUser = (req) => (req.auth && req.auth.userId) ? 'u:' + req.auth.userId : (typeof ipKeyGenerator === 'function' ? ipKeyGenerator(req.ip || '') : String(req.ip || ''));
 const writeOpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 50,
+  max: Number(process.env.RL_WRITE_MAX) || 50,
+  keyGenerator: byUser,
+  validate: { keyGeneratorIpFallback: false },   // the fallback is the library's own IP key where it exists
   message: { error: 'Too many write operations, please slow down' },
   skip: (req) => {
     const role = req.auth?.orgRole;
