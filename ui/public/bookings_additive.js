@@ -109,7 +109,7 @@
     const rc = el('nav-receiving'); if (rc) { const pick = Array.isArray(caps) && caps.includes('pickup_receiving'); const txt = pick ? 'Pickups' : (rc.dataset.bkLabel || rc.textContent); if (!rc.dataset.bkLabel) rc.dataset.bkLabel = rc.textContent; if (rc.textContent !== txt) rc.textContent = txt; }
   }
   function section() { let s = el('page-bookings'); if (!s) { s = document.createElement('section'); s.id = 'page-bookings'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main'); if (main) main.appendChild(s); } return s; }
-  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-pickups', 'page-shelf'];
+  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-pickups', 'page-shelf', 'page-insights'];
   function wrapRouter() {
     if (window.__bkRouted) return; window.__bkRouted = true; const orig = window.show;
     window.show = function (hash) {

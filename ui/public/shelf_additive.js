@@ -57,7 +57,7 @@
   }
 
   // ── route: #products for a bookings client ──
-  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-home', 'page-pickups'];
+  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-home', 'page-pickups', 'page-insights'];
   function section() { let s = el('page-shelf'); if (!s) { s = document.createElement('section'); s.id = 'page-shelf'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main') || document.body; main.appendChild(s); } return s; }
   function wrapRouter() {
     if (window.__shRouted) return; window.__shRouted = true; const orig = window.show;

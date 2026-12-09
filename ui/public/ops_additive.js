@@ -91,7 +91,7 @@
     if (bar) bar.remove(); section.insertAdjacentElement('beforebegin', fresh); bar = fresh; bar.style.display = '';
     bar.querySelectorAll('[data-go]').forEach(a => a.onclick = () => window.show(a.getAttribute('data-go')));
   }
-  S.tabsHtml = tabsHtml; S.nav = nav;
+  S.tabsHtml = tabsHtml; S.nav = nav; S.placeTabs = placeTabs;
 
   // ── 2. the Bookings board on Transit Movements ──
   function stateOf(b) { return SC[b.state] || SC.booked; }
@@ -179,7 +179,7 @@
       if (partner() && !OPS_HASHES.includes(h.split('/')[0])) h = '#receiving';
       const r = typeof orig === 'function' ? orig.call(this, h) : undefined;
       st.isMap = (h === '#map'); clearTimeout(st.timer);
-      setTimeout(() => { try { nav(); const k = h.split('/')[0]; if (!OPS_HASHES.includes(k) && !INS_HASHES.includes(k)) document.querySelectorAll('[data-ops-tabs]').forEach(b => { b.style.display = 'none'; }); if (OPS_HASHES.includes(k)) placeTabs('ops', el(k === '#map' ? 'page-map' : 'page-pickups')); if (INS_HASHES.includes(k)) placeTabs('ins', el(k === '#reports' ? 'page-reports' : 'page-performance')); if (k === '#map' && grouped()) { board(); loadBoard(); } } catch (e) { console.warn('[ops]', e.message); } }, 60);
+      setTimeout(() => { try { nav(); const k = h.split('/')[0]; if (!OPS_HASHES.includes(k) && !INS_HASHES.includes(k)) document.querySelectorAll('[data-ops-tabs]').forEach(b => { b.style.display = 'none'; }); if (OPS_HASHES.includes(k)) placeTabs('ops', el(k === '#map' ? 'page-map' : 'page-pickups')); if (INS_HASHES.includes(k)) placeTabs('ins', el(k === '#reports' ? 'page-reports' : (el('page-insights') && el('page-insights').style.display !== 'none' ? 'page-insights' : 'page-performance'))); if (k === '#map' && grouped()) { board(); loadBoard(); } } catch (e) { console.warn('[ops]', e.message); } }, 60);
       return r;
     };
   }
