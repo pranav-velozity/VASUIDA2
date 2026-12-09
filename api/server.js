@@ -987,10 +987,14 @@ function tenancyResolve(orgId, clerkRole) {
       // A partner works at a facility for the clients served there — not for VelOzity's own
       // house client, which is linked to every facility so internal staff see everything.
       // Counting the house client made Kerry Shenzhen resolve to two clients and tripped the
-      // "which client?" refusal on every request.
+      // "which client?" refusal on every request. Ordered like the client list, so the first
+      // one (what the menu is drawn from until the warehouse picks a client) is the longest-
+      // standing client at that facility — ICONIC at Kerry Yantian — not whichever row the
+      // index happened to return first.
       out.client_ids = db.prepare(`SELECT DISTINCT cf.client_id FROM client_facility cf
                                      JOIN client c ON c.id = cf.client_id
-                                    WHERE cf.facility_code IN (${ph}) AND c.kind != 'internal' AND c.active = 1`)
+                                    WHERE cf.facility_code IN (${ph}) AND c.kind != 'internal' AND c.active = 1
+                                 ORDER BY c.sort_order, c.id`)
         .all(...out.facility_codes).map(r => r.client_id);
     }
   }
