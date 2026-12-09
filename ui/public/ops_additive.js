@@ -33,14 +33,14 @@
   const SC = { booked: { col: '#C7C7CC', soft: '#fff', text: '#1C1C1E', label: 'booked' }, on_time: { col: '#C8F902', soft: '#F3FFC2', text: '#3E6B12', label: 'on time' }, at_risk: { col: '#F5BD25', soft: '#FFF3CF', text: '#7A5A00', label: 'at risk · awaiting' }, late: { col: '#E24B4A', soft: '#FBE1E0', text: '#C0392B', label: 'late' }, delivered: { col: '#C8F902', soft: '#F3FFC2', text: '#3E6B12', label: 'delivered' } };
   const caps = () => Array.isArray(window.pinpointCaps) ? window.pinpointCaps : null;
   const grouped = () => { const c = caps(); return !!c && (c.includes('bookings') || partner()); };
-  const st = { list: null, err: null, open: null, ops: null, busy: false, timer: null, chip: 'live', isMap: false };
+  const st = { list: null, err: null, open: null, ops: null, busy: false, timer: null, chip: 'live', isMap: false, focus: null };
   const S = window._ops = { state: st };
 
   function styles() {
     if (el('ops-css')) return; const s = document.createElement('style'); s.id = 'ops-css';
     s.textContent = `
       .ops-tabs{display:flex;gap:4px;padding:4px;background:#F2F2F4;border-radius:999px;width:max-content;margin:4px 0 14px;position:relative;z-index:1;} .ops-tabs a{font:600 12px Inter,inherit;color:${C.mute};text-decoration:none;padding:6px 14px;border-radius:999px;cursor:pointer;} .ops-tabs a.on{background:#fff;color:${C.ink};box-shadow:0 1px 3px rgba(0,0,0,.08);}
-      #ops-board{margin:0 0 18px;} .ops-eyebrow{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:${C.mute};font-weight:600;} .ops-h1{font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.15;margin:4px 0 14px;} .ops-h1 em{font-style:normal;color:${C.wine};}
+      #ops-board{margin:0 0 18px;} .ops-mapwrap{position:relative;min-height:420px;border-radius:14px;overflow:hidden;background:#141416;margin-bottom:14px;} #ops-map{position:absolute;inset:0;height:100%!important;border-radius:14px;} .ops-mapwrap .legend{top:auto!important;bottom:12px!important;background:rgba(20,20,22,.7);padding:4px 8px;border-radius:999px;} .ops-c.focus{box-shadow:0 0 0 2px ${C.ink};} .ops-eyebrow{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:${C.mute};font-weight:600;} .ops-h1{font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.15;margin:4px 0 14px;} .ops-h1 em{font-style:normal;color:${C.wine};}
       .ops-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;} .ops-chips{display:flex;gap:5px;flex-wrap:wrap;} .ops-chips button{font:inherit;font-size:11px;border:0.5px solid rgba(0,0,0,.14);background:#fff;border-radius:999px;padding:4px 11px;cursor:pointer;} .ops-chips button.on{background:${C.ink};color:#fff;border-color:${C.ink};}
       .ops-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;} .t{transition:transform .18s ease,box-shadow .18s ease;} .t:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(0,0,0,.09);}
       .ops-c{background:#fff;border:0.5px solid ${C.line};border-left:4px solid #C7C7CC;border-radius:12px;padding:12px 14px;cursor:pointer;text-align:left;font:inherit;color:${C.ink};display:flex;flex-direction:column;gap:8px;} .ops-c .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;} .ops-c .ref{font-weight:700;font-size:13px;} .ops-c .pill{font-size:9.5px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap;} .ops-c .route{font-size:12px;color:${C.mute};} .ops-c .route b{color:${C.ink};font-weight:600;} .ops-c .cn{font-size:11.5px;} .ops-c .cn b{font-family:ui-monospace,Menlo,monospace;font-weight:600;} .ops-c .cn .need{color:${C.wine};font-weight:600;}
@@ -112,19 +112,24 @@
     const CH = [['live', 'Live'], ['todo', 'Something to add'], ['water', 'On the water'], ['late', 'Late'], ['delivered', 'Delivered'], ['all', 'All']];
     const rows = d.bookings.filter(b => st.chip === 'all' || (st.chip === 'live' && b.state !== 'delivered') || (st.chip === 'todo' && b.open.length) || (st.chip === 'water' && b.stages[2].actual && !b.stages[5].actual) || (st.chip === 'late' && b.state === 'late') || (st.chip === 'delivered' && b.state === 'delivered'));
     const bar = `<div class="ops-bar"><div class="ops-chips">${CH.map(([k, l]) => `<button data-chip="${k}" class="${st.chip === k ? 'on' : ''}">${l}</button>`).join('')}</div><span style="font-size:10.5px;color:${C.dim};margin-left:auto">${rows.length} of ${d.bookings.length} · click a booking to add the container, AWB or a milestone</span></div>`;
-    return head + bar + (rows.length ? `<div class="ops-grid">${rows.map(b => cardHtml(b, d.today)).join('')}</div>` : `<div class="ops-empty">${d.bookings.length ? 'Nothing matches.' : 'No confirmed bookings yet — they appear here the moment the client accepts a price.'}</div>`);
+    const map = d.bookings.length ? `<div class="ops-mapwrap t"><div id="ops-map"></div></div>` : '';
+    return head + map + bar + (rows.length ? `<div class="ops-grid">${rows.map(b => cardHtml(b, d.today)).join('')}</div>` : `<div class="ops-empty">${d.bookings.length ? 'Nothing matches.' : 'No confirmed bookings yet — they appear here the moment the client accepts a price.'}</div>`);
   }
+  // the same map as the dashboard and the booking page: every confirmed booking's journey, the focused one on top
+  const ll = (a) => a && Number.isFinite(a.lat) && Number.isFinite(a.lng) && (a.lat || a.lng) ? [a.lng, a.lat] : null;
+  function journeys() { return (st.list.bookings || []).map(b => ({ id: b.id, ref: b.ref, state: b.state === 'delivered' ? 'on_time' : b.state, mode: b.mode, pickups: (b.map_pickups || []).map(p => ({ name: p.name, ll: ll(p), done: !!p.picked_up_at })), delivery: b.map_delivery ? { name: b.map_delivery.name, ll: ll(b.map_delivery) } : null, origin: b.origin, dest: b.dest, progress: b.progress, last_event: b.last_event, caption: b.last_event ? `${b.last_event.label.toLowerCase()} ${dmy(b.last_event.at)}` : b.stages[0] && b.stages[0].planned ? `pickup ${dmy(b.stages[0].planned)}` : '' })); }
+  async function paintMap() { const host = el('ops-map'); if (!host || !window.BookingCanvas || !st.list) return; try { await BookingCanvas.drawMany(host, journeys(), { focus: st.focus, height: (host.parentElement && host.parentElement.clientHeight) || 420, onFocus: (id) => { st.focus = id; document.querySelectorAll('#ops-board .ops-c').forEach(c => c.classList.toggle('focus', c.getAttribute('data-open') === id)); paintMap(); const card = document.querySelector(`#ops-board .ops-c[data-open="${id}"]`); if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, noNote: true }); } catch (e) { console.warn('[ops] map', e.message); } }
   function board() {
     const pg = el('page-map'); if (!pg) return; let host = el('ops-board');
     if (!host) { host = document.createElement('div'); host.id = 'ops-board'; }
     if (pg.firstElementChild !== host) pg.prepend(host);
-    host.innerHTML = boardHtml(); wireBoard(host);
+    host.innerHTML = boardHtml(); wireBoard(host); if (st.list && !st.focus && st.list.bookings.length) st.focus = (st.list.bookings.find(b => b.state === 'late') || st.list.bookings.find(b => b.current > 0 && b.state !== 'delivered') || st.list.bookings[0]).id; paintMap(); if (st.focus) { const c = host.querySelector(`.ops-c[data-open="${st.focus}"]`); if (c) c.classList.add('focus'); }
     // the partner has no Transit Movements of its own — the shared board below needs the client's login
     if (partner()) [...pg.children].forEach(ch => { if (ch !== host) ch.style.display = 'none'; });
   }
   function wireBoard(host) {
     host.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { st.chip = b.getAttribute('data-chip'); board(); });
-    host.querySelectorAll('[data-open]').forEach(b => b.onclick = () => open(b.getAttribute('data-open')));
+    host.querySelectorAll('[data-open]').forEach(b => b.onclick = () => { st.focus = b.getAttribute('data-open'); host.querySelectorAll('.ops-c').forEach(c => c.classList.toggle('focus', c === b)); paintMap(); open(st.focus); });
   }
   async function loadBoard() {
     st.err = null; try { st.list = await req(P.list()); } catch (e) { st.err = e; }
