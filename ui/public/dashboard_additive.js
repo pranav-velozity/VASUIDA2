@@ -89,7 +89,7 @@
   // ── nav + route ──
   const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-pickups', 'page-shelf', 'page-insights'];
   function injectNav() {
-    if (window.pinpointIsPartner) return;   // the partner's menu is Operations only (ops_additive)
+    if (window.pinpointPartnerOps) return;   // the partner's menu is Operations only (ops_additive)
     if (el('nav-home')) { gateNav(); return; } const nav = el('pn-nav-items'); if (!nav) return;
     const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-home'; a.href = '#home'; a.textContent = 'Dashboard'; a.style.display = 'none';
     a.onclick = (e) => { e.preventDefault(); window.show('#home'); }; nav.insertAdjacentElement('afterbegin', a); gateNav();

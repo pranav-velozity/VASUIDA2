@@ -216,7 +216,7 @@
 
   // ── nav + route ──
   function injectNav() {
-    if (window.pinpointIsPartner) return;
+    if (window.pinpointPartnerOps) return;
     if (el('nav-products')) return;
     const nav = el('pn-nav-items'); const after = el('nav-map'); if (!nav || !after) return;
     const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-products'; a.href = '#products'; a.textContent = 'Products';
