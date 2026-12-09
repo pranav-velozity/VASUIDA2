@@ -54,7 +54,7 @@
   }
 
   // ── route: #receiving for a pickup client ──
-  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-home', 'page-shelf'];
+  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-home', 'page-shelf', 'page-insights'];
   function section() { let s = el('page-pickups'); if (!s) { s = document.createElement('section'); s.id = 'page-pickups'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main') || document.body; main.appendChild(s); } return s; }
   function wrapRouter() {
     if (window.__pkRouted) return; window.__pkRouted = true; const orig = window.show;

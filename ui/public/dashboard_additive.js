@@ -87,7 +87,7 @@
   const PM = (title) => `<span class="pm" title="${esc(title || 'Written by Pulse AI')}">Pulse AI</span>`;
 
   // ── nav + route ──
-  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-pickups', 'page-shelf'];
+  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-pickups', 'page-shelf', 'page-insights'];
   function injectNav() {
     if (window.pinpointIsPartner) return;   // the partner's menu is Operations only (ops_additive)
     if (el('nav-home')) { gateNav(); return; } const nav = el('pn-nav-items'); if (!nav) return;
