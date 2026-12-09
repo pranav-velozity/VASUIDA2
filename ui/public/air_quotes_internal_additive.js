@@ -356,6 +356,7 @@
 
   function render() {
     const body = el('aqi-body'); if (!body || !_data) return;
+    if (_qtab && _qtab !== 'air') return;   // the poll and tenancy:ready call load() → render(); never paint the Air queue over another tab
     const all = _data.quotes || [];
     const list = _q ? all.filter(x => aqiMatches(x, _q)) : all;
     const q = list.find(x => x.id === _sel) || list.find(x => x.state === 'pending_review' || x.state === 'costed') || list[0] || null;
@@ -1077,7 +1078,7 @@
       load();
     }, 30000);
     if (location.hash === '#air-quote-review') setTimeout(open, 700);
-    console.log('[air-quote-review] module v19 loaded');
+    console.log('[air-quote-review] module v20 loaded');
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

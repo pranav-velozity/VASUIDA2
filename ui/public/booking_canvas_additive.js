@@ -207,10 +207,12 @@
     if (!host.isConnected) return { destroy() {} };
     const w = host.clientWidth, h = host.clientHeight; if (!w || !h) return { destroy() {} };
     const pts = []; const push = (ll) => { if (ll && Number.isFinite(ll[0]) && Number.isFinite(ll[1])) pts.push(ll); };
-    for (const j of journeys) { (j.pickups || []).forEach(p => push(p.ll)); push(j.origin && j.origin.ll); push(j.dest && j.dest.ll); push(j.delivery && j.delivery.ll); }
+    for (const j of journeys) { (j.pickups || []).forEach(p => push(p.ll)); push(j.origin && j.origin.ll); push(j.dest && j.dest.ll); push(j.delivery && j.delivery.ll);
+      // the sea/air route itself bulges beyond its end points (great circle) — fit to the whole curve so nothing is cut off
+      const o = j.origin && j.origin.ll, d = j.dest && j.dest.ll; if (o && d) (j.mode === 'Air' ? airRoute(o, d) : seaRoute(o, d)).forEach(push); }
     const fit = pts.length >= 2 ? pts : [[96, 31], [158, -41]];
     let rot = 0; const lons = fit.map(p => p[0]); if (Math.max(...lons) - Math.min(...lons) > 180) { const sh = lons.map(l => l < 0 ? l + 360 : l); rot = -(sh.reduce((a, b) => a + b, 0) / sh.length); }
-    const proj = d3.geoMercator().rotate([rot, 0]).fitExtent([[40, 56], [w - 40, h - 52]], { type: 'MultiPoint', coordinates: fit });
+    const proj = d3.geoMercator().rotate([rot, 0]).fitExtent([[70, 84], [w - 70, h - 64]], { type: 'MultiPoint', coordinates: fit });
     const dpr = window.devicePixelRatio || 1; const cv = document.createElement('canvas'); cv.width = w * dpr; cv.height = h * dpr; cv.style.cssText = `width:${w}px;height:${h}px`;
     const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr); ctx.fillStyle = C.sea; ctx.fillRect(0, 0, w, h);
     const gp = d3.geoPath(proj, ctx); ctx.beginPath(); gp(_land); ctx.fillStyle = C.land; ctx.fill(); ctx.strokeStyle = C.landLine; ctx.lineWidth = 1; ctx.stroke();
@@ -222,7 +224,7 @@
     const placed = []; const row = (x, y, hgt) => { let yy = y; for (let g = 0; g < 12; g++) { const hit = placed.find(b => Math.abs(b.x - x) < 170 && yy < b.y + b.h && yy + hgt > b.y); if (!hit) break; yy = hit.y + hit.h + 2; } placed.push({ x, y: yy, h: hgt }); return yy; };
     const seenPort = new Set(), seenDc = new Set();
     for (const j of ordered) {
-      const on = !focus || j.id === focus; const col = STATE_COL[j.state] || '#fff'; const air = j.mode === 'Air'; const dim = on ? 1 : .35;
+      const on = !focus || j.id === focus; const col = STATE_COL[j.state] || '#fff'; const air = j.mode === 'Air'; const dim = 1;   /* every journey fully lit — a command board, not a picker; focus only draws on top and thicker */
       const g = el('g', { class: 'journey', 'data-id': j.id || '', style: 'cursor:pointer' }); const o = j.origin && j.origin.ll, d = j.dest && j.dest.ll;
       const legs = []; for (const p of (j.pickups || [])) if (p.ll && o) legs.push({ kind: 'road', ll: [p.ll, o] }); if (o && d) legs.push({ kind: air ? 'air' : 'sea', ll: air ? airRoute(o, d) : seaRoute(o, d) }); if (d && j.delivery && j.delivery.ll) legs.push({ kind: 'road', ll: [d, j.delivery.ll] });
       let seaPath = null; const pr0 = j.progress || { leg: 'before', frac: 0 }; const moving = j.state !== 'not_accepted' && pr0.leg !== 'done';   // a booked journey animates its future legs too, like the booking page
@@ -234,7 +236,7 @@
         const base = el('path', { d: dd, fill: 'none', stroke: col, opacity: dim, 'stroke-width': leg.kind === 'road' ? 1.3 : (on ? 2.4 : 1.6), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-dasharray': j.state === 'not_accepted' ? '3 6' : done ? null : j.state === 'booked' ? '6 6' : (leg.kind === 'road' ? '3 5' : air ? '5 7' : '8 8'), class: done || !moving ? '' : 'flow' }, g); if (leg.kind !== 'road') seaPath = base;
         // the beat: dots travelling the leg, as on the booking page — every moving journey beats; the focused one is brighter and larger, the rest softer so the map stays readable
         if (moving && !done && j.state !== 'late') { /* late never moves: red is the one colour that stays still */ const len = base.getTotalLength ? base.getTotalLength() : 300; const dur = Math.max(2.2, Math.min(9, len / (active ? 70 : 40)));
-          for (const k of [0, 1]) { const dot = el('circle', { r: (active ? 4 : 3) * (on ? 1 : .7), fill: active ? col : '#fff', opacity: (k ? .55 : .95) * (on ? 1 : .55) }, g); el('animateMotion', { dur: dur + 's', repeatCount: 'indefinite', begin: (k * dur / 2) + 's', path: dd }, dot); } }
+          for (const k of [0, 1]) { const dot = el('circle', { r: (active ? 4 : 3) * (on ? 1 : .85), fill: active ? col : '#fff', opacity: (k ? .55 : .95) * (on ? 1 : .8) }, g); el('animateMotion', { dur: dur + 's', repeatCount: 'indefinite', begin: (k * dur / 2) + 's', path: dd }, dot); } }
       });
       // where the goods are: on the sea leg at progress.frac, else at the port or the pickup
       const pr = j.progress || { leg: 'before', frac: 0 }; let at = null;
