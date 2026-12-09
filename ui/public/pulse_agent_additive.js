@@ -209,7 +209,7 @@
         const resp = await fetch(apiBase + '/pulse/chat', {
           method: 'POST',
           headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
-          body: JSON.stringify({ messages: window._pulseHistory, pulseContext: window._pulseSessionContext || null, currentWeek, style: window._pulseStyle || 'text', user_name: userName(), pin: window._pulsePin || null }),
+          body: JSON.stringify({ messages: window._pulseHistory, pulseContext: window._pulseSessionContext || null, currentWeek, style: window._pulseStyle || 'text', user_name: userName(), pin: window._pulsePin || null, page: window._pulsePage || null }),
         });
         if (loading) loading.remove();
         if (!resp.ok) {

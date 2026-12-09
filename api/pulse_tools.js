@@ -253,7 +253,7 @@ module.exports = function makePulseTools(deps) {
         const worst = items.filter(i => i.status === 'delayed' || (i.status === 'delivered' && i.delivered_late)).sort((x, y) => (y.days_late || 0) - (x.days_late || 0) || y.planned_units - x.planned_units);
         const shown = (a.status || a.q || a.supplier || a.brand || a.department) ? items.slice(0, 40) : worst.slice(0, 25);
         return { from: d.from, to: d.to, weeks: d.weeks, weeks_without_plan: d.weeks_no_plan, cutover_week: d.cutover_week, summary: d.summary, total_lines: d.total_lines, total_units: d.total_units,
-          matched_lines: items.length, lines_shown: shown.length, lines: shown.map(line),
+          matched_lines: items.length, lines_shown: shown.length, has_more: shown.length < items.length, lines: shown.map(line),
           why_late: (d.reasons || []).map(r => ({ reason: r.label, because: r.why, units: r.units, lines: r.lines, days_late_median: r.days_median, movements: r.movements.slice(0, 6), product_types: r.categories.slice(0, 6).map(c => c.category + ' ' + c.units + ' u') })),
           by_brand: (d.groups || []).slice(0, 12).map(g => ({ brand: g.brand, lines: g.lines, units: g.units, delayed_units: g.delayed.units + g.delivered_late.units, on_time_units_pct: g.on_time_units_pct, departments: (g.departments || []).slice(0, 6).map(x => ({ department: x.department, units: x.units, delayed_units: x.delayed.units + x.delivered_late.units })) })) };
       },
@@ -271,7 +271,93 @@ module.exports = function makePulseTools(deps) {
         if (a.ref) { const hit = list.find(b => String(b.ref).toUpperCase() === String(a.ref).toUpperCase()); if (!hit) return { error: `No booking ${a.ref} for this client.` };
           const d = await callRoute(ctx, 'GET', '/bookings/' + hit.id); if (!d.ok) return { error: d.error }; const b = d.data.booking;
           return { ...brief(b), pickups: b.pickups.map(p => ({ where: [p.address && p.address.name, p.address && p.address.city].filter(Boolean).join(', '), ready: p.ready_date, note: p.ready_note || undefined })), delivery: b.delivery, lines: b.lines.slice(0, 40).map(l => ({ po: l.po_number, sku: l.sku_code, description: l.description, type: l.product_type, units: l.units, cartons: l.cartons })), ports: [b.origin_port, b.dest_port].filter(Boolean).join(' -> ') || undefined, notes: b.notes || undefined, price_note: b.price_note || undefined, history: (b.events || []).slice(-6).map(e => `${String(e.at).slice(0, 10)} ${e.to_status}: ${e.detail || ''}`), still_needed: d.data.submit_errors && d.data.submit_errors.length ? d.data.submit_errors : undefined }; }
-        return { bookings: list.slice(0, 30).map(brief), counts: Object.fromEntries(['requested', 'quoted', 'draft', 'confirmed', 'cancelled'].map(k => [k, list.filter(b => b.status === k).length])) };
+        return { count: list.length, has_more: list.length > 30, bookings: list.slice(0, 30).map(brief), counts: Object.fromEntries(['requested', 'quoted', 'draft', 'confirmed', 'cancelled'].map(k => [k, list.filter(b => b.status === k).length])) };
+      },
+    },
+    // ── Drop 8a: the pages added since Pulse learned the dashboard — Operations, Pickups, the pricing
+    //    desk (VelOzity only), Performance and Duty & taxes. Every list carries count / has_more so Pulse
+    //    says "40 of 370" instead of implying it saw everything. ──
+    {
+      name: 'get_operations',
+      description: 'The Operations board for a bookings client: every confirmed booking not long delivered, with its container / bill or AWB (or what is still missing), the six stages (picked up, at port, departed, arrived, cleared, delivered) planned vs actual, the current stage, expected delivery against the need-by date, what is still open (collect, container, mbl, a milestone to confirm) and state (booked / on_time / at_risk / late / delivered). Ask with ref for one booking in full.',
+      input_schema: { type: 'object', properties: { ref: { type: 'string', description: 'optional: one booking (BK-2612-003) in full' }, state: { type: 'string', enum: ['late', 'at_risk', 'on_time', 'booked', 'delivered'], description: 'optional: only this state' }, open_only: { type: 'boolean', description: 'optional: only bookings with something still to do' } } },
+      tier: 'read', roles: ['admin', 'ops', 'client', 'partner'],
+      async run(a, ctx) {
+        const r = await callRoute(ctx, 'GET', ctx.isPartner ? '/partner/ops/bookings' : '/bookings/ops');
+        if (!r.ok) return { error: r.status === 404 || r.status === 403 ? 'Operations is not switched on here.' : r.error };
+        let list = r.data.bookings || [];
+        const row = (b) => ({ ref: b.ref, state: b.state, mode: b.mode, load_type: b.load_type || undefined, suppliers: take(b.suppliers, 4), origin: b.origin, dest: b.dest, units: b.units, need_by: b.need_by_date, expected_delivery: b.expected_delivery, days_vs_need_by: b.days_vs_need_by,
+          references: (b.consignments || []).map(c => c.reference || c.mbl).filter(Boolean), tracking: (b.consignments || []).map(c => c.tracking).filter(Boolean)[0] || undefined,
+          stage: (b.stages || [])[b.current] ? b.stages[b.current].label : 'delivered', last: b.last_event ? b.last_event.label + ' ' + String(b.last_event.at || '').slice(0, 10) : undefined, open: b.open && b.open.length ? b.open : undefined });
+        if (a.ref) { const hit = list.find(b => String(b.ref).toUpperCase() === String(a.ref).toUpperCase()); if (!hit) return { error: `No confirmed booking ${a.ref} on the board.` };
+          return { ...row(hit), stages: (hit.stages || []).map(s => ({ stage: s.label, planned: s.planned || null, actual: s.actual || null, overdue: !!s.overdue, source: s.source || undefined })), consignments: hit.consignments }; }
+        if (a.state) list = list.filter(b => b.state === a.state); if (a.open_only) list = list.filter(b => b.open && b.open.length);
+        const order = { late: 0, at_risk: 1, on_time: 2, booked: 3, delivered: 4 }; list.sort((x, y) => (order[x.state] ?? 9) - (order[y.state] ?? 9) || String(x.need_by_date || '9').localeCompare(String(y.need_by_date || '9')));
+        return { today: r.data.today, count: list.length, has_more: list.length > 30, bookings: take(list, 30).map(row), by_state: Object.fromEntries(Object.keys(order).map(k => [k, list.filter(b => b.state === k).length])) };
+      },
+    },
+    {
+      name: 'get_pickups',
+      description: 'Every collection across live bookings: supplier and city, goods-ready date, collected date (and whether it was on the day, late, still to come or at risk — the day has passed and nothing is recorded), units and cartons, documents complete or not, and the booking it belongs to. Tiles: due this week, overdue, collected in the last 30 days, on-the-day %, average slip.',
+      input_schema: { type: 'object', properties: { state: { type: 'string', enum: ['at_risk', 'booked', 'late', 'on_time', 'not_accepted'], description: 'optional: only this state' }, supplier: { type: 'string', description: 'optional: text match on the supplier' }, ref: { type: 'string', description: 'optional: one booking' } } },
+      tier: 'read', roles: ['admin', 'ops', 'client', 'partner'],
+      async run(a, ctx) {
+        const r = await callRoute(ctx, 'GET', ctx.isPartner ? '/partner/ops/pickups' : '/bookings/pickups');
+        if (!r.ok) return { error: r.status === 404 || r.status === 403 ? 'Pickups are not switched on here.' : r.error };
+        let rows = r.data.pickups || [];
+        if (a.state) rows = rows.filter(p => p.state === a.state); if (a.supplier) { const q = String(a.supplier).toLowerCase(); rows = rows.filter(p => String(p.supplier || '').toLowerCase().includes(q)); } if (a.ref) rows = rows.filter(p => String(p.ref).toUpperCase() === String(a.ref).toUpperCase());
+        const order = { at_risk: 0, late: 1, booked: 2, on_time: 3, not_accepted: 4 }; rows.sort((x, y) => (order[x.state] ?? 9) - (order[y.state] ?? 9) || String(x.ready_date || '9').localeCompare(String(y.ready_date || '9')));
+        return { today: r.data.today, tiles: r.data.tiles, count: rows.length, has_more: rows.length > 40, pickups: take(rows, 40).map(p => ({ ref: p.ref, supplier: p.supplier, city: [p.city, p.country].filter(Boolean).join(', '), state: p.state, ready: p.ready_date, collected: p.collected_at || null, days_vs_ready: p.days_vs_ready, units: p.units, cartons: p.cartons, documents: p.documents ? `${p.documents.done}/${p.documents.required}` : undefined, need_by: p.need_by_date, note: p.ready_note || p.collected_note || undefined })) };
+      },
+    },
+    {
+      name: 'get_pricing_queue',
+      description: 'VelOzity only — the pricing desk: bookings waiting for a price (requested), priced but not yet released, and released and waiting for the client to accept. For each: reference, mode and load, lanes, units, goods-ready and need-by, days waiting, our cost (and the partner) where it is in, the price and margin where set. Never for a client.',
+      input_schema: { type: 'object', properties: { stage: { type: 'string', enum: ['to_price', 'to_release', 'with_client'], description: 'optional: one stage of the desk' } } },
+      tier: 'read', roles: ['admin', 'ops'], internalOnly: true,
+      async run(a, ctx) {
+        const r = await callRoute(ctx, 'GET', '/bookings');
+        if (!r.ok) return { error: r.error };
+        const t = ctx.today || new Date().toISOString().slice(0, 10); const days = (d) => d ? Math.round((new Date(t + 'T00:00:00Z') - new Date(String(d).slice(0, 10) + 'T00:00:00Z')) / 86400000) : null;
+        const stageOf = (b) => b.status === 'requested' ? 'to_price' : b.status === 'quoted' ? 'to_release' : b.status === 'released' ? 'with_client' : null;
+        let list = (r.data.bookings || []).filter(b => stageOf(b)); if (a.stage) list = list.filter(b => stageOf(b) === a.stage);
+        const margin = (b) => b.price_amount != null && b.cost_amount != null && b.price_amount > 0 ? Math.round((b.price_amount - b.cost_amount) / b.price_amount * 1000) / 10 : undefined;
+        list.sort((x, y) => (days(y.created_at) || 0) - (days(x.created_at) || 0));
+        return { today: t, count: list.length, has_more: list.length > 30, by_stage: { to_price: list.filter(b => stageOf(b) === 'to_price').length, to_release: list.filter(b => stageOf(b) === 'to_release').length, with_client: list.filter(b => stageOf(b) === 'with_client').length },
+          bookings: take(list, 30).map(b => ({ ref: b.ref, stage: stageOf(b), mode: b.mode, load_type: b.load_type || undefined, equipment: b.equipment && b.equipment.length ? b.equipment.map(e => e.qty + 'x' + e.size_ft).join(', ') : undefined, units: b.units, cbm: b.cbm, goods_ready: b.goods_ready_date, need_by: b.need_by_date, days_waiting: days(b.created_at), requested: String(b.created_at || '').slice(0, 10),
+            cost_usd: b.cost_amount == null ? undefined : b.cost_amount, partner: b.partner_name || undefined, price_usd: b.price_amount == null ? undefined : b.price_amount, margin_pct: margin(b), released: b.released_at ? String(b.released_at).slice(0, 10) : undefined })) };
+      },
+    },
+    {
+      name: 'get_performance',
+      description: 'Reports & Insights → Performance for a bookings client: what was measured over the last months — delivered bookings and units, on time in full %, door-to-door median days, fill, pickups on the day %, the misses with why (supplier / carrier / clearance / delivery / plan), supplier grades (on-the-day %, slip, documents) and lane results against the promise.',
+      input_schema: { type: 'object', properties: { months: { type: 'integer', description: 'optional: how many months back (default 6, max 12)' }, supplier: { type: 'string', description: 'optional: text match on one supplier' } } },
+      tier: 'read', roles: ['admin', 'ops', 'client'],
+      async run(a, ctx) {
+        const m = Math.max(1, Math.min(12, Number(a.months) || 6));
+        const r = await callRoute(ctx, 'GET', '/bookings/performance?months=' + m);
+        if (!r.ok) return { error: r.status === 404 || r.status === 403 ? 'Performance is not switched on here.' : r.error };
+        const d = r.data; let sup = d.suppliers || []; if (a.supplier) { const q = String(a.supplier).toLowerCase(); sup = sup.filter(s => String(s.supplier || '').toLowerCase().includes(q)); }
+        return { summary: d.summary, months: (d.series || []).map(s => ({ month: s.label, otif_pct: s.otif_pct, delivered_bookings: s.delivered_bookings, delivered_units: s.delivered_units, d2d_median: s.d2d_median, pickups: s.pickups, pickup_on_day_pct: s.pickup_on_day_pct })),
+          misses: { count: (d.misses || []).length, has_more: (d.misses || []).length > 12, items: take(d.misses, 12).map(x => ({ ref: x.ref, delivered: x.delivered, late_days: x.late_days, units: x.units, why: x.why && x.why.kind, detail: x.why && x.why.text })) },
+          suppliers: { count: sup.length, has_more: sup.length > 20, items: take(sup, 20).map(s => ({ supplier: s.supplier, city: s.city, grade: s.grade, pickups: s.pickups, on_the_day_pct: s.on_the_day_pct, avg_slip_days: s.avg_slip_days, worst_slip_days: s.worst_slip_days, documents_complete_pct: s.documents_complete_pct, trend: s.trend })) },
+          lanes: take(d.lanes, 12).map(l => ({ lane: l.origin + ' → ' + l.dest, mode: l.mode, bookings: l.bookings, delivered: l.delivered, on_time_pct: l.on_time_pct, d2d_median: l.d2d_median, promise_days: l.promise_days, vs_promise: l.vs_promise })) };
+      },
+    },
+    {
+      name: 'get_duty',
+      description: 'Duty & taxes on a bookings client\'s live bookings: for each, the duty & taxes estimate on the price (charged at cost on clearance) alongside freight and the pickup-clearance-delivery line, with the HS codes and origins behind it when asked for one booking. Use for "what duty am I paying", "which booking carries the most duty", "is duty estimated on BK-…".',
+      input_schema: { type: 'object', properties: { ref: { type: 'string', description: 'optional: one booking for the line-level estimate' } } },
+      tier: 'read', roles: ['admin', 'ops', 'client'],
+      async run(a, ctx) {
+        const r = await callRoute(ctx, 'GET', '/bookings'); if (!r.ok) return { error: r.error };
+        const live = (r.data.bookings || []).filter(b => ['released', 'confirmed'].includes(b.status) && b.price_amount != null);
+        const lineOf = (b, k) => { let L = b.price_lines_list || b.price_lines; if (typeof L === 'string') { try { L = JSON.parse(L); } catch (_) { L = null; } } L = (L && L.lines) || L; const x = Array.isArray(L) ? L.find(l => l.key === k) : null; return x ? x.amount : undefined; };
+        if (a.ref) { const hit = live.find(b => String(b.ref).toUpperCase() === String(a.ref).toUpperCase()); if (!hit) return { error: `No priced booking ${a.ref}.` };
+          const d = await callRoute(ctx, 'GET', '/bookings/' + hit.id); if (!d.ok) return { error: d.error }; const b = d.data.booking; const est = d.data.duty_estimate || null;
+          return { ref: b.ref, status: b.status, price_usd: b.price_amount, freight_usd: lineOf(b, 'freight'), duty_usd: lineOf(b, 'duty'), other_usd: lineOf(b, 'other'), estimate: est ? { totals: est.totals, currency: est.currency, gst_pct: est.gst_pct, complete: est.complete, missing: take(est.missing, 10), lines: take(est.lines, 20).map(l => ({ line: l.line, sku: l.sku_code, hs: l.hs_code, origin: l.origin, units: l.units, value: l.value, rate_pct: l.rate_pct, agreement: l.agreement || undefined, duty: l.duty })), basis: est.basis } : undefined }; }
+        const rows = live.map(b => ({ ref: b.ref, status: b.status, mode: b.mode, price_usd: b.price_amount, duty_usd: lineOf(b, 'duty'), freight_usd: lineOf(b, 'freight'), need_by: b.need_by_date })).sort((x, y) => (y.duty_usd || 0) - (x.duty_usd || 0));
+        return { count: rows.length, has_more: rows.length > 30, total_duty_usd: Math.round(rows.reduce((s, x) => s + (x.duty_usd || 0), 0)), bookings: take(rows, 30), note: 'Duty & taxes are estimates on the price; they are charged at cost on clearance.' };
       },
     },
     {
