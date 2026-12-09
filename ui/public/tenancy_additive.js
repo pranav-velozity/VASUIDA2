@@ -100,11 +100,6 @@
     const _wasInternal = window.pinpointIsInternal;
     window.pinpointOrgType = r.org_type || null;
     window.pinpointIsInternal = (r.org_type === 'internal');
-    // Tell late-mounting modules the moment identity is known, so they do not sit waiting
-    // on a polling interval to discover they are allowed to render.
-    if (_wasInternal !== window.pinpointIsInternal) {
-      try { window.dispatchEvent(new CustomEvent('tenancy:ready')); } catch (e) {}
-    }
     for (const id of INTERNAL_ONLY) {
       const n = document.getElementById(id);
       if (!n) continue;
@@ -115,6 +110,13 @@
     // Operations-only partner mode (Kerry on a door-to-door client) needs the client's partner_ops AND bookings capabilities —
     // a partner on ICONIC keeps the app exactly as before
     { const c = (r.capabilities && r.capabilities[active]) || []; window.pinpointPartnerOps = window.pinpointIsPartner && c.includes('partner_ops') && c.includes('bookings'); }
+    // Tell late-mounting modules the moment identity is known, so they do not sit waiting
+    // on a polling interval to discover they are allowed to render. Fired only once every
+    // identity flag above is set: it used to fire before pinpointIsPartner, so a module that
+    // gates on "partner" (UID labels for the Kerry warehouse) re-checked too early and stayed hidden.
+    if (_wasInternal !== window.pinpointIsInternal) {
+      try { window.dispatchEvent(new CustomEvent('tenancy:ready')); } catch (e) {}
+    }
     for (const id of NOT_FOR_PARTNERS) {
       const n = document.getElementById(id);
       if (!n) continue;

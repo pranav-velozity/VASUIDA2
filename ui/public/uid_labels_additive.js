@@ -26,7 +26,7 @@
   'use strict';
   if (window.__UID_LABELS_LOADED__) return;
   window.__UID_LABELS_LOADED__ = true;
-  const VERSION = '7';
+  const VERSION = '8';
 
   const INK = '#121212', MUTED = '#6E6E73', LINE = '#E3E3E0', SOFT = '#EFEFEC', BG = '#F4F4F2';
   const BRAND = '#990033', LIME = '#C7EA46', YELLOW = '#F5BD25';
@@ -600,8 +600,10 @@
   };
   // The nav entry follows the page: VelOzity staff and partner warehouses (Kerry); never a client login.
   // staff and partner warehouses, and only while the active client has VAS (UID labels are an ICONIC warehouse tool)
-  function gateNav() { const a = document.getElementById('nav-vas-uidlabels'); if (!a) return; const caps = window.pinpointCaps; const vas = !Array.isArray(caps) || caps.includes('vas_labelling') || caps.includes('vas_ops'); a.style.display = (window.pinpointIsInternal === true || window.pinpointIsPartner === true) && vas ? '' : 'none'; }
-  gateNav(); window.addEventListener('tenancy:ready', gateNav);
+  function gateNav() { const a = document.getElementById('nav-vas-uidlabels'); if (!a) return; const caps = window.pinpointCaps; const vas = !Array.isArray(caps) || caps.includes('vas_labelling') || caps.includes('vas_ops'); const on = (window.pinpointIsInternal === true || window.pinpointIsPartner === true) && vas; a.style.display = on ? '' : 'none'; if (on) { const dd = document.getElementById('nav-vas-dd'); if (dd && dd.style.display === 'none') dd.style.display = ''; } }
+  // Re-checked on a slow tick as well as the event: identity and capabilities arrive asynchronously
+  // and a missed event left the warehouse (a partner login) without its most important page.
+  gateNav(); window.addEventListener('tenancy:ready', gateNav); setInterval(gateNav, 1500);
 
   window.__uidLabels = { reload: () => load(), state: () => S, version: VERSION };
   console.log('[uid-labels] v' + VERSION + ' loaded');
