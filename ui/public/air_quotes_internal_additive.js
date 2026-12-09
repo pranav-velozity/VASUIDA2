@@ -931,8 +931,8 @@
         <div style="display:flex;gap:10px;align-items:center;">
           <div class="aqi-tabs">
             <button data-qtab="bookings">Bookings</button>
-            <button data-qtab="air">Air</button>
-            <button data-qtab="sea">Sea</button>
+            <button data-qtab="air">Air quotes</button>
+            <button data-qtab="sea">Sea quotes</button>
             <button data-qtab="requests">Requests</button>
           </div>
           <button class="aqi-x" id="aqi-close">&times;</button>
@@ -989,6 +989,7 @@
     const usd = (n) => n == null ? '—' : 'USD ' + Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
     body.innerHTML = `
+      <div class="aqi-none" style="padding:0 2px 10px;">Weekly container costs from the partner for the plan weeks. A sea <b>booking</b> (door to door) is priced under the Bookings tab, not here.</div>
       <div class="aqi-tiles" style="grid-template-columns:repeat(4,minmax(0,1fr));">
         <div class="aqi-tile"><div class="aqi-tl">Weeks received</div>
           <div class="aqi-tv">${s.weeks_received || 0}</div>
