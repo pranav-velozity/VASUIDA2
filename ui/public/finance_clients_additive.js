@@ -86,6 +86,17 @@
           <tr><td><select id="fc-ln-mode" style="height:30px;border:0.5px solid rgba(0,0,0,.16);border-radius:7px;font:inherit;font-size:12px;background:#fff"><option>Sea</option><option>Air</option></select></td><td><input id="fc-ln-o" placeholder="CNYTN" style="width:90px;text-align:left"></td><td><input id="fc-ln-d" placeholder="AUSYD" style="width:90px;text-align:left"></td><td class="r"><input id="fc-ln-days" type="number" min="1" max="90" placeholder="days"></td><td></td><td class="r"><button class="fc-btn" id="fc-ln-add" style="padding:4px 10px;font-size:11px">Add lane</button></td></tr>
         </tbody></table><div id="fc-lanes-msg" class="fc-msg"></div>
       </div>
+      ${isAdmin() ? `<div class="fc-card" id="fc-new"><h3>New client <small>stand one up exactly like an existing client: its pages, rules and mail set-up are copied; the Clerk organisation is mapped; the facility link decides which partner can see it. Preview first.</small></h3>
+        <div class="fc-g">
+          <div class="fc-f"><label>Client code</label><input id="fc-n-id" placeholder="SHELFBOT" maxlength="12" style="text-transform:uppercase"><div class="hint">2–12 characters, A–Z 0–9 _. Shown in the client switcher and on every record.</div></div>
+          <div class="fc-f"><label>Name</label><input id="fc-n-name" placeholder="Shelfbot"><div class="hint">As it reads on the page and in mail.</div></div>
+          <div class="fc-f"><label>Clerk organisation id</label><input id="fc-n-org" placeholder="org_…"><div class="hint">Create the organisation in Clerk first; its id is on the organisation's page.</div></div>
+          <div class="fc-f"><label>Like</label><select id="fc-n-from" style="height:34px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;font:inherit;font-size:12.5px;background:#fff"></select><div class="hint">The client whose pages, rules and mail set-up are copied.</div></div>
+        </div>
+        <div class="fc-f" style="margin-top:12px"><label>Facilities</label><div id="fc-n-fac" style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px"></div><div class="hint">A partner organisation linked to a facility sees every client at that facility.</div></div>
+        <div id="fc-n-preview" style="margin-top:12px"></div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:12px"><button class="fc-btn" id="fc-n-preview-btn">Preview</button><button class="fc-btn wine" id="fc-n-create" disabled>Create client</button><span id="fc-n-msg" class="fc-msg" style="margin:0"></span></div>
+      </div>` : ''}
     </div>`;
     const msg = (id, text, cls) => { const m = host.querySelector('#' + id); if (m) { m.textContent = text; m.className = 'fc-msg ' + (cls || ''); m.style.margin = '0'; } };
     if (_flash) { msg(..._flash); _flash = null; }
@@ -104,8 +115,43 @@
     host.querySelectorAll('[data-lane-save]').forEach(b => b.onclick = async () => { const [mode, o, d] = b.getAttribute('data-lane-save').split('|'); const v = host.querySelector(`[data-lane="${mode}|${o}|${d}"]`).value;
       try { await req('/bookings/lanes', { method: 'PUT', body: JSON.stringify({ mode, origin_port: o, dest_port: d, transit_days: Number(v) }) }); _flash = ['fc-lanes-msg', `${o} → ${d} (${mode}) saved: ${v} days.`, 'ok']; await render(host); } catch (e) { msg('fc-lanes-msg', e.message, 'err'); } });
     g('fc-ln-q').oninput = (e) => { _q = e.target.value; const at = e.target.selectionStart; paint(); const n = g('fc-ln-q'); n.focus(); try { n.setSelectionRange(at, at); } catch (_) {} };
+    if (g('fc-new')) wireNew(host, g, msg);
     g('fc-ln-add').onclick = async () => { const o = g('fc-ln-o').value.trim().toUpperCase(), d = g('fc-ln-d').value.trim().toUpperCase(), days = Number(g('fc-ln-days').value); if (!o || !d || !days) return msg('fc-lanes-msg', 'Origin, destination and days, please.', 'err');
       try { await req('/bookings/lanes', { method: 'PUT', body: JSON.stringify({ mode: g('fc-ln-mode').value, origin_port: o, dest_port: d, transit_days: days }) }); _flash = ['fc-lanes-msg', `${o} → ${d} added.`, 'ok']; await render(host); } catch (e) { msg('fc-lanes-msg', e.message, 'err'); } };
+  }
+  // ── New client (admin): template → preview → create, through /ops/provision-client ──
+  let _tpl = null;
+  async function wireNew(host, g, msg) {
+    const from = g('fc-n-from'), fac = g('fc-n-fac'), pv = g('fc-n-preview'), create = g('fc-n-create');
+    const loadTpl = async (name) => { try { _tpl = await req('/ops/provision-client/template?from=' + encodeURIComponent(name || 'GRBA')); } catch (e) { msg('fc-n-msg', e.message, 'err'); return; }
+      if (!from.options.length) from.innerHTML = (_tpl.clients || []).map(c => `<option value="${esc(c.id)}" ${c.id === _tpl.from ? 'selected' : ''}>${esc(c.id)} — ${esc(c.name)}</option>`).join('');
+      fac.innerHTML = (_tpl.all_facilities || []).map(f => `<label class="fc-sw" style="text-transform:none;letter-spacing:0;font-size:12.5px;font-weight:500;color:${C.ink}"><input type="checkbox" data-fac="${esc(f.code)}" ${(_tpl.facilities || []).includes(f.code) ? 'checked' : ''}> ${esc(f.code)} <span style="color:${C.mute};font-weight:400">· ${esc(f.name)}</span></label>`).join('') || `<span style="color:${C.dim}">no facilities</span>`;
+      pv.innerHTML = ''; create.disabled = true; };
+    await loadTpl('GRBA'); if (_tpl && !_tpl.exists && (_tpl.clients || []).length) { from.value = _tpl.clients[0].id; await loadTpl(from.value); }   // no GRBA here: start from the first client
+    from.onchange = () => loadTpl(from.value);
+    const body = () => ({ client_id: g('fc-n-id').value.trim().toUpperCase(), name: g('fc-n-name').value.trim(), clerk_org_id: g('fc-n-org').value.trim(), copy_from: from.value, facilities: [...fac.querySelectorAll('[data-fac]:checked')].map(i => i.getAttribute('data-fac')), sort_order: _tpl && _tpl.next_sort_order });
+    ['fc-n-id', 'fc-n-name', 'fc-n-org'].forEach(id => g(id).addEventListener('input', () => { create.disabled = true; }));
+    g('fc-n-preview-btn').onclick = async () => {
+      msg('fc-n-msg', '', ''); pv.innerHTML = '';
+      try { const p = await req('/ops/provision-client/preview', { method: 'POST', body: JSON.stringify(body()) });
+        const li = (arr) => arr.length ? arr.map(esc).join(', ') : '—';
+        pv.innerHTML = `<div style="border:0.5px solid ${C.line};border-radius:10px;padding:12px 14px;font-size:12px;line-height:1.6">
+          ${p.errs && p.errs.length ? `<div style="color:${C.wine};font-weight:600">${p.errs.map(esc).join('<br>')}</div>` : `<div><b>${esc(p.client_id)}</b> — ${esc(p.name)} · Clerk ${esc(p.org)}${p.already && p.already.client ? ` <span style="color:${C.wine}">(client already exists — nothing is overwritten)</span>` : ''}</div>`}
+          <div><b>Pages &amp; capabilities</b> (from ${esc(p.copy_from || 'the form')}): ${li(p.caps || [])}</div>
+          <div><b>Facilities</b>: ${li(p.facilities || [])}${p.partners_gaining_access && p.partners_gaining_access.length ? ` · <span style="color:#B07000">partner organisations that will see this client: ${li(p.partners_gaining_access)}</span>` : ' · no partner organisation sees this client yet'}</div>
+          ${p.copied ? `<div><b>Rules copied</b>: ${p.copied.rules.length} · <b>Mail</b>: ${p.copied.mail ? 'sender, VelOzity inbox and partner copied — client recipients left blank for you to set' : 'none set on the template, environment values apply'}</div>` : ''}
+        </div>`;
+        create.disabled = !!(p.errs && p.errs.length);
+      } catch (e) { msg('fc-n-msg', e.message, 'err'); }
+    };
+    create.onclick = async () => {
+      create.disabled = true;
+      try { const r = await req('/ops/provision-client', { method: 'POST', body: JSON.stringify({ ...body(), confirm: '1' }) });
+        _flash = ['fc-n-msg', `${r.client_id} created — pick it in the client switcher to set its mail recipients, suppliers and products.`, 'ok'];
+        try { window.dispatchEvent(new CustomEvent('tenancy:refresh')); } catch (_) {}
+        await render(host); const n = host.querySelector('#fc-new'); if (n) n.scrollIntoView({ block: 'nearest' });
+      } catch (e) { msg('fc-n-msg', e.message, 'err'); create.disabled = false; }
+    };
   }
   window._finClients = { render, used: () => _used.slice() };
 })();

@@ -17952,8 +17952,14 @@ function provisionPlan(b) {
   const name = String(b.name || '').trim();
   const org = String(b.clerk_org_id || '').trim();
   const facilities = (Array.isArray(b.facilities) ? b.facilities : []).map(x => String(x).trim()).filter(Boolean);
-  const caps = (Array.isArray(b.capabilities) ? b.capabilities : []).map(x => String(x).trim()).filter(Boolean);
+  // copy_from: "a client exactly like GRBA" — its enabled capabilities (unless capabilities are given),
+  // its rules, and its mail set-up minus the client recipients, which are the new client's own.
+  const copyFrom = String(b.copy_from || '').trim().toUpperCase() || null;
+  const tpl = copyFrom ? db.prepare('SELECT * FROM client WHERE id=?').get(copyFrom) : null;
+  let caps = (Array.isArray(b.capabilities) ? b.capabilities : []).map(x => String(x).trim()).filter(Boolean);
+  if (!caps.length && tpl) caps = db.prepare('SELECT capability FROM client_capability WHERE client_id=? AND enabled=1').all(copyFrom).map(r => r.capability);
   const errs = [];
+  if (copyFrom && !tpl) errs.push('copy_from: no client ' + copyFrom);
   if (!/^[A-Z0-9_]{2,12}$/.test(client_id)) errs.push('client_id must be 2-12 characters, A-Z 0-9 _');
   if (!name) errs.push('name is required');
   if (!/^org_[A-Za-z0-9]+$/.test(org)) errs.push('clerk_org_id must look like org_...');
@@ -17973,10 +17979,24 @@ function provisionPlan(b) {
     db.prepare(`SELECT o.org_name FROM org_facility f JOIN org_map o ON o.clerk_org_id=f.clerk_org_id
                 WHERE f.facility_code=? AND o.org_type='partner' AND o.active=1`).all(f).map(r => r.org_name));
 
-  return { client_id, name, org, facilities, caps, errs,
+  const copied = tpl ? { rules: db.prepare('SELECT key, value FROM client_rule WHERE client_id=?').all(copyFrom), mail: db.prepare('SELECT from_addr, internal_to, partner_to, partner_name FROM client_mail WHERE client_id=?').get(copyFrom) || null } : null;
+  return { client_id, name, org, facilities, caps, errs, copy_from: copyFrom, copied,
            already: { client: !!existingClient, org: !!existingOrg, client_mapped_to_another_org: !!(orgTaken && orgTaken.clerk_org_id !== org) },
            partners_gaining_access: [...new Set(partnersAffected)] };
 }
+// What the form starts from: the template's facilities and capabilities, the facilities on offer,
+// and the clients that can serve as a template. Read only.
+app.get('/ops/provision-client/template', authenticateRequest, requireRole(['admin']), requireInternalOrg, (req, res) => {
+  try {
+    const from = String(req.query.from || 'GRBA').toUpperCase();
+    const caps = db.prepare('SELECT capability FROM client_capability WHERE client_id=? AND enabled=1').all(from).map(r => r.capability);
+    const facs = db.prepare('SELECT facility_code FROM client_facility WHERE client_id=?').all(from).map(r => r.facility_code);
+    res.json({ from, exists: !!db.prepare('SELECT 1 x FROM client WHERE id=?').get(from), capabilities: caps, facilities: facs,
+      all_facilities: db.prepare('SELECT code, name, country FROM facility ORDER BY code').all(),
+      clients: db.prepare("SELECT id, name FROM client WHERE kind='client' AND active=1 ORDER BY sort_order, id").all(),
+      next_sort_order: (db.prepare("SELECT MAX(sort_order) m FROM client WHERE kind='client'").get().m || 80) + 10 });
+  } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+});
 
 app.post('/ops/provision-client/preview', authenticateRequest, requireRole(['admin']), requireInternalOrg, (req, res) => {
   try {
@@ -18003,6 +18023,10 @@ app.post('/ops/provision-client', authenticateRequest, requireRole(['admin']), r
         db.prepare(`INSERT OR IGNORE INTO client_facility (client_id,facility_code) VALUES (?,?)`).run(p.client_id, f);
       for (const c of p.caps)
         db.prepare(`INSERT OR IGNORE INTO client_capability (client_id,capability,enabled) VALUES (?,?,1)`).run(p.client_id, c);
+      if (p.copied) {
+        for (const r of p.copied.rules) db.prepare(`INSERT OR IGNORE INTO client_rule (client_id, key, value, updated_by) VALUES (?,?,?,?)`).run(p.client_id, r.key, r.value, 'provision:' + p.copy_from);
+        const m = p.copied.mail; if (m) db.prepare(`INSERT OR IGNORE INTO client_mail (client_id, from_addr, internal_to, client_to, partner_to, partner_name, updated_by) VALUES (?,?,?,NULL,?,?,?)`).run(p.client_id, m.from_addr, m.internal_to, m.partner_to, m.partner_name, 'provision:' + p.copy_from);
+      }
     })();
 
     console.warn(`[provision] ${p.client_id} (${p.name}) -> org ${p.org}, facilities ${p.facilities.join(',')}, caps ${p.caps.join(',')}`);
@@ -18010,7 +18034,8 @@ app.post('/ops/provision-client', authenticateRequest, requireRole(['admin']), r
     res.json({ ok: true, client_id: p.client_id,
       resolves_to: t.client_ids, capabilities: t.capabilities,
       partners_gaining_access: p.partners_gaining_access,
-      next: 'Users in that Clerk org can sign in now. Re-run /ops/tenancy-audit to confirm.' });
+      copied_from: p.copy_from || null,
+      next: 'Users in that Clerk org can sign in now. Set the client recipients under Finance → Clients → Mail, then add their suppliers and products.' });
   } catch (e) {
     console.error('[POST /ops/provision-client]', e);
     res.status(500).json({ error: String(e.message || e) });

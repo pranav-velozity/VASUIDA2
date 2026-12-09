@@ -277,6 +277,8 @@
     });
   }
 
+  // A newly provisioned client should appear in the switcher without a reload (Finance → Clients → New client).
+  window.addEventListener('tenancy:refresh', () => { load().catch(() => {}); });
   async function load() {
     const base = apiBase(); if (!base) return;
     const t = await token(); if (!t) return;
