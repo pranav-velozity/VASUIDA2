@@ -17,7 +17,7 @@
                                client, when the client has capability partner_ops. Nothing in the
                                partner shape carries a price, cost or margin. */
 'use strict';
-module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignments, track, pickedUp, event, today, dayDiff, mondayOf, pickupRows, markCollected }) {
+module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignments, track, pickedUp, event, today, dayDiff, mondayOf, pickupRows, markCollected, coordsOf, progressOf }) {
   const str = (v) => (v == null ? '' : String(v)).trim();
   const isYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
   const crypto = require('crypto');
@@ -59,7 +59,10 @@ module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignmen
     const t = today(); const out = [];
     for (const r of db.prepare(`SELECT id FROM booking WHERE client_id = ? AND status = 'confirmed' ORDER BY COALESCE(goods_ready_date, created_at)`).all(client)) { const b = load(client, r.id); const v = view(client, b, opts); const dl = v.stages[5] && v.stages[5].actual; if (dl && dayDiff(dl, t) > 14) continue;
       const cur = v.stages.findIndex(s => !s.actual); const late = v.days_vs_need_by != null && v.days_vs_need_by > 0 && !dl;
-      out.push({ id: b.id, ref: b.ref, mode: b.mode, load_type: b.load_type, equipment: b.equipment || [], suppliers: v.pickups.map(p => p.supplier), origin: v.booking.origin, dest: v.booking.dest, need_by_date: b.need_by_date, goods_ready_date: b.goods_ready_date, week_start: b.week_start, units: b.units, consignments: v.consignments.map(c => ({ uid: c.uid, reference: c.reference, mbl: c.mbl, tracking: c.tracking && c.tracking.state })), stages: v.stages.map(s => ({ key: s.key, label: s.label, planned: s.planned, actual: s.actual, overdue: s.overdue, source: s.source })), current: cur < 0 ? 6 : cur, expected_delivery: v.expected_delivery, days_vs_need_by: v.days_vs_need_by, open: v.open, state: dl ? 'delivered' : late ? 'late' : v.stages.some(s => s.overdue) ? 'at_risk' : cur > 0 ? 'on_time' : 'booked' }); }
+      // for the map: pickup and delivery coordinates, progress along the journey, the last movement
+      const tr = { stages: v.stages, current: cur < 0 ? 6 : cur }; const lastDone = v.stages.filter(s => s.actual).slice(-1)[0] || null; const geo = (a) => { try { return coordsOf ? coordsOf(client, a) : { lat: null, lng: null }; } catch (_) { return { lat: null, lng: null }; } };
+      out.push({ id: b.id, ref: b.ref, mode: b.mode, load_type: b.load_type, equipment: b.equipment || [], suppliers: v.pickups.map(p => p.supplier), origin: v.booking.origin, dest: v.booking.dest,
+        map_pickups: (b.pickups || []).map(p => ({ name: p.address && p.address.name, picked_up_at: p.picked_up_at || null, ...geo(p.address) })), map_delivery: b.delivery ? { name: b.delivery.name, ...geo(b.delivery) } : null, progress: progressOf ? progressOf({ track: tr }, t) : null, last_event: lastDone ? { key: lastDone.key, label: lastDone.label, at: lastDone.actual } : null, need_by_date: b.need_by_date, goods_ready_date: b.goods_ready_date, week_start: b.week_start, units: b.units, consignments: v.consignments.map(c => ({ uid: c.uid, reference: c.reference, mbl: c.mbl, tracking: c.tracking && c.tracking.state })), stages: v.stages.map(s => ({ key: s.key, label: s.label, planned: s.planned, actual: s.actual, overdue: s.overdue, source: s.source })), current: cur < 0 ? 6 : cur, expected_delivery: v.expected_delivery, days_vs_need_by: v.days_vs_need_by, open: v.open, state: dl ? 'delivered' : late ? 'late' : v.stages.some(s => s.overdue) ? 'at_risk' : cur > 0 ? 'on_time' : 'booked' }); }
     return out;
   }
 
