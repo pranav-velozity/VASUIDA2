@@ -57,6 +57,8 @@ module.exports = function makePulseTools(deps) {
   }
   const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : v));
   const take = (arr, n) => (Array.isArray(arr) ? arr.slice(0, n) : []);
+  // move_pos: the plan fingerprint seen at proposal time, checked again at the yes (a plan save replaces the week).
+  const _moveFp = new Map(); setInterval(() => { const cut = Date.now() - 30 * 60 * 1000; for (const [k, v] of _moveFp) if (v.at < cut) _moveFp.delete(k); }, 5 * 60 * 1000).unref();
 
   // Call one of Pinpoint's own routes as the caller. Bearer token and client header travel
   // with the request so identity, role and tenancy are exactly the user's.
@@ -267,7 +269,7 @@ module.exports = function makePulseTools(deps) {
         const r = await callRoute(ctx, 'GET', '/bookings' + (a.status ? '?status=' + encodeURIComponent(a.status) : ''));
         if (!r.ok) return { error: r.error === 'not_found' ? 'Bookings are not switched on for this client.' : r.error };
         const list = r.data.bookings || [];
-        const brief = (b) => ({ ref: b.ref, status: b.status, mode: b.mode, load_type: b.load_type || undefined, equipment: b.equipment && b.equipment.length ? b.equipment.map(e => e.qty + 'x' + e.size_ft).join(', ') : undefined, goods_ready: b.goods_ready_date, need_by: b.need_by_date, week: b.week_start || undefined, pickups: b.pickups_n, lines: b.lines_n, units: b.units, cartons: b.cartons, cbm: b.cbm, deliver_to: b.delivery ? [b.delivery.name, b.delivery.city].filter(Boolean).join(', ') : undefined, price_usd: b.price_amount == null ? undefined : b.price_amount, cost_usd: b.cost_amount == null ? undefined : b.cost_amount });
+        const brief = (b) => ({ ref: b.ref, status: b.status, mode: b.mode, load_type: b.load_type || undefined, equipment: b.equipment && b.equipment.length ? b.equipment.map(e => e.qty + 'x' + e.size_ft).join(', ') : undefined, goods_ready: b.goods_ready_date, need_by: b.need_by_date, week: b.week_start || undefined, pickups: b.pickups_n, lines: b.lines_n, units: b.units, cartons: b.cartons, cbm: b.cbm, deliver_to: b.delivery ? [b.delivery.name, b.delivery.city].filter(Boolean).join(', ') : undefined, price_usd: b.price_amount == null ? undefined : b.price_amount, cost_usd: roleKey(ctx) === 'admin' && b.cost_amount != null ? b.cost_amount : undefined });
         if (a.ref) { const hit = list.find(b => String(b.ref).toUpperCase() === String(a.ref).toUpperCase()); if (!hit) return { error: `No booking ${a.ref} for this client.` };
           const d = await callRoute(ctx, 'GET', '/bookings/' + hit.id); if (!d.ok) return { error: d.error }; const b = d.data.booking;
           return { ...brief(b), pickups: b.pickups.map(p => ({ where: [p.address && p.address.name, p.address && p.address.city].filter(Boolean).join(', '), ready: p.ready_date, note: p.ready_note || undefined })), delivery: b.delivery, lines: b.lines.slice(0, 40).map(l => ({ po: l.po_number, sku: l.sku_code, description: l.description, type: l.product_type, units: l.units, cartons: l.cartons })), ports: [b.origin_port, b.dest_port].filter(Boolean).join(' -> ') || undefined, notes: b.notes || undefined, price_note: b.price_note || undefined, history: (b.events || []).slice(-6).map(e => `${String(e.at).slice(0, 10)} ${e.to_status}: ${e.detail || ''}`), still_needed: d.data.submit_errors && d.data.submit_errors.length ? d.data.submit_errors : undefined }; }
@@ -314,7 +316,7 @@ module.exports = function makePulseTools(deps) {
       name: 'get_pricing_queue',
       description: 'VelOzity only — the pricing desk: bookings waiting for a price (requested), priced but not yet released, and released and waiting for the client to accept. For each: reference, mode and load, lanes, units, goods-ready and need-by, days waiting, our cost (and the partner) where it is in, the price and margin where set. Never for a client.',
       input_schema: { type: 'object', properties: { stage: { type: 'string', enum: ['to_price', 'to_release', 'with_client'], description: 'optional: one stage of the desk' } } },
-      tier: 'read', roles: ['admin', 'ops'], internalOnly: true,
+      tier: 'read', roles: ['admin'], internalOnly: true,
       async run(a, ctx) {
         const r = await callRoute(ctx, 'GET', '/bookings');
         if (!r.ok) return { error: r.error };
@@ -929,6 +931,238 @@ module.exports = function makePulseTools(deps) {
         const rb = await callRoute(ctx, 'PUT', `/plan/weeks/${rec.to}${rec.facility}`, rec.planB); if (!rb.ok) return { error: rb.error };
         return { ok: true, receipt: `PO ${rec.po} is back in ${isoWeek(rec.from)}` };
       },
+    },
+    // ── Drop 8b: Pulse acts on the bookings world — every one proposes, waits for a yes, writes once, and can be undone where the route allows ──
+    {
+      name: 'move_pos',
+      description: 'Move MANY purchase orders between plan weeks in ONE operation: all POs in a week, all POs of a supplier (or a lane: supplier + ticket), or a named list. Reads both weeks once, writes the destination once and the origin once — never in chunks, because a plan save replaces the whole week. POs with receiving already recorded are skipped and named. Refuses to write if either week changed between the proposal and the yes. Use this, not move_po, whenever more than one PO moves.',
+      input_schema: { type: 'object', properties: { from_week: { type: 'string', description: 'YYYY-MM-DD Monday, "W50", "this week"' }, to_week: { type: 'string', description: 'YYYY-MM-DD Monday, "W51", "next week"' },
+        pos: { type: 'array', items: { type: 'string' }, description: 'optional: only these PO numbers' }, supplier: { type: 'string', description: 'optional: only this supplier (exact name)' }, ticket: { type: 'string', description: 'optional: only this Zendesk ticket / lane' }, all: { type: 'boolean', description: 'true: every PO in from_week (needs no pos/supplier)' } }, required: ['from_week', 'to_week'] },
+      tier: 'confirm', roles: ['admin'], write: true,
+      summary: (a, pre) => pre ? `Move ${pre.moving.length} PO${pre.moving.length === 1 ? '' : 's'} (${pre.suppliers} supplier${pre.suppliers === 1 ? '' : 's'}, ${pre.units.toLocaleString('en-US')} units) from ${pre.fromIso} to ${pre.toIso}${pre.skipped.length ? `; ${pre.skipped.length} skipped — already receiving` : ''}` : `Move POs from ${a.from_week} to ${a.to_week}`,
+      async prepare(a, ctx) {
+        const from = resolveWeek(a.from_week, ctx), to = resolveWeek(a.to_week, ctx); if (!from || !to) return { error: 'could not read the weeks' }; if (from === to) return { error: 'the weeks are the same' };
+        const [pa, pb, rr] = await Promise.all([callRoute(ctx, 'GET', `/plan/weeks/${from}`), callRoute(ctx, 'GET', `/plan/weeks/${to}`), callRoute(ctx, 'GET', `/receiving?weekStart=${from}`)]);
+        if (!pa.ok || !pb.ok) return { error: pa.error || pb.error };
+        const planA = Array.isArray(pa.data) ? pa.data : [], planB = Array.isArray(pb.data) ? pb.data : [];
+        const PO = (x) => String(x.po_number || '').trim().toUpperCase(); const want = new Set((a.pos || []).map(x => String(x).trim().toUpperCase()).filter(Boolean));
+        const sup = String(a.supplier || '').trim().toLowerCase(), tk = String(a.ticket || '').trim();
+        if (!want.size && !sup && !tk && !a.all) return { error: 'say which POs: a list, a supplier, a ticket, or all' };
+        const pick = (x) => (want.size ? want.has(PO(x)) : true) && (sup ? String(x.supplier_name || x.supplier || '').trim().toLowerCase() === sup : true) && (tk ? String(x.zendesk_ticket || '').trim() === tk : true);
+        const rec = new Set((rr.ok ? (Array.isArray(rr.data) ? rr.data : (rr.data.rows || [])) : []).filter(x => (Number(x.cartons_received) || 0) > 0).map(PO));
+        const inB = new Set(planB.map(PO)); const rowsAll = planA.filter(pick); const pos = [...new Set(rowsAll.map(PO))];
+        if (!pos.length) return { error: `nothing in ${isoWeek(from)} matches` };
+        const skipped = pos.filter(p => rec.has(p) || inB.has(p)); const moving = pos.filter(p => !skipped.includes(p));
+        if (!moving.length) return { error: `every matching PO is already receiving in ${isoWeek(from)} or already in ${isoWeek(to)}: ${skipped.join(', ')}` };
+        const notFound = [...want].filter(p => !pos.includes(p));
+        const rows = rowsAll.filter(x => moving.includes(PO(x)));
+        const fp = JSON.stringify([planA.map(PO).sort(), planB.map(PO).sort(), planA.length, planB.length]);
+        _moveFp.set(`${ctx.client}|${from}|${to}`, { fp, at: Date.now() });
+        return { from, to, fromIso: isoWeek(from), toIso: isoWeek(to), planA, planB, rows, moving, skipped, notFound, units: rows.reduce((s, x) => s + (Number(x.target_qty) || 0), 0), suppliers: new Set(rows.map(x => String(x.supplier_name || x.supplier || '').trim())).size, fp };
+      },
+      async run(a, ctx) {
+        const first = _moveFp.get(`${ctx.client}|${resolveWeek(a.from_week, ctx)}|${resolveWeek(a.to_week, ctx)}`);
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        if (first && first.fp !== pre.fp) return { error: `the plan changed between the proposal and your yes (${pre.fromIso} or ${pre.toIso} was edited); ask again so you see the current list` };
+        const facility = (() => { const f = String(((pre.rows[0] || {}).facility_name || (pre.rows[0] || {}).facility || '')).trim(); return f ? `?facility=${encodeURIComponent(f)}` : ''; })();
+        const PO = (x) => String(x.po_number || '').trim().toUpperCase(); const mv = new Set(pre.moving);
+        const rb = await callRoute(ctx, 'PUT', `/plan/weeks/${pre.to}${facility}`, pre.planB.concat(pre.rows)); if (!rb.ok) return { error: `could not add to ${pre.toIso}: ${rb.error} — nothing moved` };
+        const ra = await callRoute(ctx, 'PUT', `/plan/weeks/${pre.from}${facility}`, pre.planA.filter(x => !mv.has(PO(x))));
+        if (!ra.ok) { await callRoute(ctx, 'PUT', `/plan/weeks/${pre.to}${facility}`, pre.planB); return { error: `could not clear ${pre.fromIso}: ${ra.error} (destination restored, nothing moved)` }; }
+        _moveFp.delete(`${ctx.client}|${pre.from}|${pre.to}`);
+        return { ok: true, receipt: `Moved ${pre.moving.length} PO${pre.moving.length === 1 ? '' : 's'} (${pre.suppliers} supplier${pre.suppliers === 1 ? '' : 's'}, ${pre.units.toLocaleString('en-US')} units) from ${pre.fromIso} to ${pre.toIso}${pre.skipped.length ? `; skipped ${pre.skipped.length} already receiving or already there: ${pre.skipped.slice(0, 8).join(', ')}${pre.skipped.length > 8 ? '…' : ''}` : ''}${pre.notFound.length ? `; not in ${pre.fromIso}: ${pre.notFound.slice(0, 8).join(', ')}` : ''}`,
+          moved: pre.moving, skipped: pre.skipped, undo: { kind: 'move_pos', from: pre.from, to: pre.to, planA: pre.planA, planB: pre.planB, facility, n: pre.moving.length } };
+      },
+      async undo(rec, ctx) {
+        const ra = await callRoute(ctx, 'PUT', `/plan/weeks/${rec.from}${rec.facility}`, rec.planA); if (!ra.ok) return { error: ra.error };
+        const rb = await callRoute(ctx, 'PUT', `/plan/weeks/${rec.to}${rec.facility}`, rec.planB); if (!rb.ok) return { error: rb.error };
+        return { ok: true, receipt: `${rec.n} PO${rec.n === 1 ? '' : 's'} back in ${isoWeek(rec.from)}` };
+      },
+    },
+    {
+      name: 'add_supplier',
+      description: 'Add a supplier (a pickup address) to a bookings client\'s address book: name, address, country, contact name / e-mail / phone, hours note. The e-mail is what the document link is sent to. Refuses if a supplier of that name already exists.',
+      input_schema: { type: 'object', properties: { name: { type: 'string' }, company: { type: 'string' }, line1: { type: 'string' }, line2: { type: 'string' }, city: { type: 'string' }, state: { type: 'string' }, postcode: { type: 'string' }, country: { type: 'string' }, contact_name: { type: 'string' }, contact_email: { type: 'string' }, contact_phone: { type: 'string' }, hours_note: { type: 'string' } }, required: ['name', 'country'] },
+      tier: 'confirm', roles: ['admin', 'ops', 'client'], write: true,
+      summary: (a) => `Add supplier ${a.name}${a.city ? ', ' + a.city : ''}${a.country ? ', ' + a.country : ''}${a.contact_email ? ' (' + a.contact_email + ')' : ''} to the address book`,
+      async prepare(a, ctx) {
+        const ad = await callRoute(ctx, 'GET', '/bookings/addresses'); if (!ad.ok) return { error: ad.error === 'not_found' ? 'Bookings are not switched on for this client.' : ad.error };
+        const k = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); const dup = (ad.data.addresses || []).find(x => ['pickup', 'both'].includes(x.kind) && k(x.name) === k(a.name));
+        if (dup) return { error: `${dup.name} is already in the address book${dup.city ? ' (' + dup.city + ')' : ''}` };
+        if (a.contact_email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(a.contact_email))) return { error: 'that e-mail does not look right' };
+        return { ok: true };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const body = { kind: 'pickup', name: a.name, company: a.company || null, line1: a.line1 || null, line2: a.line2 || null, city: a.city || null, state: a.state || null, postcode: a.postcode || null, country: a.country, contact_name: a.contact_name || null, contact_email: a.contact_email || null, contact_phone: a.contact_phone || null, hours_note: a.hours_note || null };
+        const r = await callRoute(ctx, 'POST', '/bookings/addresses', body); if (!r.ok) return { error: r.error };
+        const x = r.data.address || {};
+        return { ok: true, receipt: `${x.name} added as a supplier${x.city ? ' in ' + x.city : ''}${x.contact_email ? ', documents go to ' + x.contact_email : ' — no e-mail yet, so the document link cannot be sent until one is added'}`, id: x.id, undo: { kind: 'add_supplier', id: x.id, name: x.name } };
+      },
+      async undo(rec, ctx) { const r = await callRoute(ctx, 'DELETE', '/bookings/addresses/' + rec.id); if (!r.ok) return { error: r.error }; return { ok: true, receipt: `${rec.name} removed from the address book` }; },
+    },
+    {
+      name: 'add_product',
+      description: 'Add a product to a bookings client\'s catalogue: SKU and/or description (one of them is required — a line with neither is not a product), product type, brand, supplier (must be in the address book), HS code and unit value for duty, units per carton and carton kg / cbm for the plan. Updates the product if the same SKU already exists for that supplier.',
+      input_schema: { type: 'object', properties: { sku: { type: 'string' }, description: { type: 'string' }, product_type: { type: 'string' }, brand: { type: 'string' }, supplier: { type: 'string', description: 'supplier name as in the address book' }, hs_code: { type: 'string' }, unit_value: { type: 'number' }, currency: { type: 'string' }, units_per_carton: { type: 'number' }, kg_per_carton: { type: 'number' }, cbm_per_carton: { type: 'number' } } },
+      tier: 'confirm', roles: ['admin', 'ops', 'client'], write: true,
+      summary: (a) => `Add product ${[a.sku, a.description].filter(Boolean).join(' — ')}${a.supplier ? ' from ' + a.supplier : ''} to the catalogue`,
+      async prepare(a, ctx) {
+        if (!String(a.sku || '').trim() && !String(a.description || '').trim()) return { error: 'a product needs a SKU or a description' };
+        if (a.supplier) { const ad = await callRoute(ctx, 'GET', '/bookings/addresses'); if (!ad.ok) return { error: ad.error }; const k = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (!(ad.data.addresses || []).some(x => ['pickup', 'both'].includes(x.kind) && (k(x.name) === k(a.supplier) || k(x.company) === k(a.supplier)))) return { error: `supplier "${a.supplier}" is not in the address book — add the supplier first` }; }
+        return { ok: true };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const row = { 'sku': a.sku || '', 'description': a.description || '', 'product type': a.product_type || '', 'brand': a.brand || '', 'supplier': a.supplier || '', 'hs code': a.hs_code || '', 'unit value': a.unit_value != null ? String(a.unit_value) : '', 'currency': a.currency || '', 'units per carton': a.units_per_carton != null ? String(a.units_per_carton) : '', 'kg per carton': a.kg_per_carton != null ? String(a.kg_per_carton) : '', 'cbm per carton': a.cbm_per_carton != null ? String(a.cbm_per_carton) : '' };
+        const r = await callRoute(ctx, 'POST', '/bookings/products/import', { rows: [row] }); if (!r.ok) return { error: r.error };
+        const l = (r.data.lines || [])[0] || {}; const warn = (r.data.problems || []).filter(p => p.level === 'warn').map(p => p.message);
+        return { ok: true, receipt: `${[l.sku_code, l.description].filter(Boolean).join(' — ')} in the catalogue${l.supplier ? ' from ' + l.supplier : ''} (${l.product_type || 'other'})${warn.length ? ' · ' + warn.join('; ') : ''}`, product: l };
+      },
+    },
+    {
+      name: 'update_booking',
+      description: 'Change a booking that is not yet confirmed (draft / requested / released): the need-by date, the goods-ready date of a pickup, units on a line (by SKU, description or PO), add a line, remove a line, mode (Sea / Air) or load type, notes. Lines and dates that change the freight on a submitted booking withdraw its price and send it back for pricing — say so. Confirmed bookings cannot be edited; cancel and rebook.',
+      input_schema: { type: 'object', properties: { ref: { type: 'string' }, need_by: { type: 'string', description: 'YYYY-MM-DD' }, ready_date: { type: 'string', description: 'YYYY-MM-DD for the pickup (the only one, or the one named in ready_supplier)' }, ready_supplier: { type: 'string' },
+        set_units: { type: 'array', items: { type: 'object', properties: { line: { type: 'string', description: 'SKU, description or PO of the line' }, units: { type: 'number' } }, required: ['line', 'units'] } },
+        add_lines: { type: 'array', items: { type: 'object', properties: { sku: { type: 'string' }, description: { type: 'string' }, units: { type: 'number' }, po: { type: 'string' } } } },
+        remove_lines: { type: 'array', items: { type: 'string' }, description: 'SKU, description or PO of lines to remove' },
+        mode: { type: 'string', enum: ['Sea', 'Air'] }, load_type: { type: 'string', enum: ['FCL', 'LCL'] }, notes: { type: 'string' } }, required: ['ref'] },
+      tier: 'confirm', roles: ['admin', 'ops', 'client'], write: true,
+      summary: (a, pre) => `Change ${String(a.ref || '').toUpperCase()}: ${pre && pre.changes ? pre.changes.join('; ') : 'edit'}`,
+      async prepare(a, ctx) {
+        const list = await callRoute(ctx, 'GET', '/bookings'); if (!list.ok) return { error: list.error };
+        const hit = (list.data.bookings || []).find(b => String(b.ref).toUpperCase() === String(a.ref || '').toUpperCase()); if (!hit) return { error: `No booking ${a.ref}.` };
+        const d = await callRoute(ctx, 'GET', '/bookings/' + hit.id); if (!d.ok) return { error: d.error }; const b = d.data.booking;
+        if (!['draft', 'requested', 'quoted', 'released'].includes(b.status)) return { error: `${b.ref} is ${b.status} and cannot be edited here${b.status === 'confirmed' ? ' — cancel and rebook to change it' : ''}` };
+        const k = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); const changes = [];
+        const pickups = (b.pickups || []).map(p => ({ id: p.id, address_id: p.address && p.address.id || p.address_id, _name: p.address && p.address.name, ready_date: p.ready_date, ready_note: p.ready_note, cartons: p.cartons, weight_kg: p.weight_kg, cbm: p.cbm }));
+        let lines = (b.lines || []).map(l => ({ pickup_id: l.pickup_id || (pickups[0] || {}).id, po_number: l.po_number, sku_code: l.sku_code, description: l.description, product_type: l.product_type, brand: l.brand, style: l.style, units: l.units, cartons: l.cartons, weight_kg: l.weight_kg, cbm: l.cbm, length_cm: l.length_cm, width_cm: l.width_cm, height_cm: l.height_cm }));
+        const match = (q) => { const kk = k(q); return lines.find(l => k(l.sku_code) === kk || k(l.po_number) === kk || k(l.description) === kk) || lines.find(l => kk && (k(l.description).includes(kk) || k(l.sku_code).includes(kk))) || null; };
+        for (const s of (a.set_units || [])) { const l = match(s.line); if (!l) return { error: `no line "${s.line}" on ${b.ref}` }; const u = Math.round(Number(s.units) || 0); if (u <= 0) return { error: 'units must be above zero; use remove_lines to drop a line' }; changes.push(`${l.sku_code || l.description}: ${l.units} → ${u} units`); l.units = u; }
+        for (const q of (a.remove_lines || [])) { const l = match(q); if (!l) return { error: `no line "${q}" on ${b.ref}` }; lines = lines.filter(x => x !== l); changes.push(`remove ${l.sku_code || l.description}`); }
+        for (const n of (a.add_lines || [])) { if (!n.sku && !n.description) return { error: 'a new line needs a SKU or a description' }; if (!(Number(n.units) > 0)) return { error: `units for ${n.sku || n.description}` }; lines.push({ pickup_id: (pickups[0] || {}).id, po_number: n.po || null, sku_code: n.sku || null, description: n.description || null, product_type: 'other', units: Math.round(Number(n.units)) }); changes.push(`add ${n.units} × ${n.sku || n.description}`); }
+        if (!lines.length) return { error: 'a booking needs at least one line' };
+        let need_by = b.need_by_date; if (a.need_by) { if (!ymdOk(a.need_by)) return { error: 'need_by must be YYYY-MM-DD' }; changes.push(`need-by ${b.need_by_date || '—'} → ${a.need_by}`); need_by = a.need_by; }
+        if (a.ready_date) { if (!ymdOk(a.ready_date)) return { error: 'ready_date must be YYYY-MM-DD' }; const p = a.ready_supplier ? pickups.find(x => k(x._name) === k(a.ready_supplier) || k(x._name).includes(k(a.ready_supplier))) : (pickups.length === 1 ? pickups[0] : null); if (!p) return { error: pickups.length > 1 ? 'say which pickup (ready_supplier)' : 'no pickup on the booking' }; changes.push(`${p._name} ready ${p.ready_date || '—'} → ${a.ready_date}`); p.ready_date = a.ready_date; }
+        const mode = a.mode || b.mode; if (a.mode && a.mode !== b.mode) changes.push(`${b.mode} → ${a.mode}`); const load = mode === 'Sea' ? (a.load_type || b.load_type || 'FCL') : null; if (a.load_type && a.load_type !== b.load_type) changes.push(`${b.load_type || '—'} → ${a.load_type}`);
+        if (a.notes != null) changes.push('notes');
+        if (!changes.length) return { error: 'nothing to change — say what should be different' };
+        const body = { mode, load_type: load, equipment: mode === 'Sea' && load === 'FCL' ? (b.equipment && b.equipment.length ? b.equipment : [{ size_ft: '40HQ', qty: 1 }]) : [], need_by_date: need_by, delivery_date: b.delivery_date || null, origin_port: b.origin_port || null, dest_port: b.dest_port || null, notes: a.notes != null ? a.notes : (b.notes || null),
+          delivery_address_id: b.delivery && b.delivery.id || b.delivery_address_id || null, delivery: !(b.delivery && b.delivery.id) && b.delivery ? b.delivery : undefined, pickups: pickups.map(p => ({ id: p.id, address_id: p.address_id, ready_date: p.ready_date, ready_note: p.ready_note, cartons: p.cartons, weight_kg: p.weight_kg, cbm: p.cbm })), lines };
+        return { id: b.id, ref: b.ref, status: b.status, changes, body, priced: b.price_amount != null };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const r = await callRoute(ctx, 'PUT', '/bookings/' + pre.id, pre.body); if (!r.ok) return { error: r.error };
+        const b = r.data.booking; const rev = r.data.revised;
+        return { ok: true, receipt: `${pre.ref} changed — ${pre.changes.join('; ')}${rev && rev.length ? ` · the freight changed, so the price is withdrawn and VelOzity is pricing it again` : ''}${(r.data.submit_errors || []).length ? ' · still needed: ' + r.data.submit_errors.join(', ') : ''}`, status: b.status, revised: rev || undefined };
+      },
+    },
+    {
+      name: 'approve_booking',
+      description: 'Accept the released price on a booking (the client\'s yes): the booking becomes confirmed, its lines go into the plan week, and the pickups are booked with the partner. Only a booking whose price has been released can be accepted. VelOzity staff may accept on the client\'s recorded instruction.',
+      input_schema: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] },
+      tier: 'confirm', roles: ['admin', 'client'], write: true,
+      summary: (a, pre) => pre ? `Accept the price on ${pre.ref}: USD ${Number(pre.price || 0).toLocaleString('en-US')}${pre.need_by ? ', needed by ' + pre.need_by : ''} — it becomes confirmed and goes into the plan` : `Accept the price on ${String(a.ref || '').toUpperCase()}`,
+      async prepare(a, ctx) {
+        const list = await callRoute(ctx, 'GET', '/bookings'); if (!list.ok) return { error: list.error };
+        const hit = (list.data.bookings || []).find(b => String(b.ref).toUpperCase() === String(a.ref || '').toUpperCase()); if (!hit) return { error: `No booking ${a.ref}.` };
+        if (hit.status !== 'released') return { error: hit.status === 'confirmed' ? `${hit.ref} is already confirmed` : `${hit.ref} has no released price to accept yet (it is ${hit.status})` };
+        return { id: hit.id, ref: hit.ref, price: hit.price_amount, need_by: hit.need_by_date, units: hit.units };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const r = await callRoute(ctx, 'POST', '/bookings/' + pre.id + '/accept', {}); if (!r.ok) return { error: r.error };
+        const b = r.data.booking; const n = (r.data.plan_rows || []).length;
+        return { ok: true, receipt: `${pre.ref} confirmed at USD ${Number(pre.price || 0).toLocaleString('en-US')} — ${n} line${n === 1 ? '' : 's'} in the ${r.data.week_start ? isoWeek(r.data.week_start) + ' ' : ''}plan, pickups booked`, status: b.status, week: r.data.week_start };
+      },
+    },
+    {
+      name: 'cancel_booking',
+      description: 'Cancel a booking with a reason. A client can cancel its own draft, requested or released booking; a confirmed booking (in the plan, pickups booked) can only be cancelled by VelOzity, and its plan rows are removed.',
+      input_schema: { type: 'object', properties: { ref: { type: 'string' }, reason: { type: 'string' } }, required: ['ref', 'reason'] },
+      tier: 'confirm', roles: ['admin', 'ops', 'client'], write: true,
+      summary: (a, pre) => `Cancel ${pre ? pre.ref : String(a.ref || '').toUpperCase()}${pre ? ` (${pre.status}${pre.units ? ', ' + pre.units.toLocaleString('en-US') + ' units' : ''})` : ''} — ${a.reason}`,
+      async prepare(a, ctx) {
+        if (!String(a.reason || '').trim()) return { error: 'a reason is required' };
+        const list = await callRoute(ctx, 'GET', '/bookings'); if (!list.ok) return { error: list.error };
+        const hit = (list.data.bookings || []).find(b => String(b.ref).toUpperCase() === String(a.ref || '').toUpperCase()); if (!hit) return { error: `No booking ${a.ref}.` };
+        if (hit.status === 'cancelled') return { error: `${hit.ref} is already cancelled` };
+        if (hit.status === 'confirmed' && !ctx.isInternal) return { error: `${hit.ref} is confirmed and being worked — ask VelOzity to cancel it` };
+        return { id: hit.id, ref: hit.ref, status: hit.status, units: hit.units };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const r = await callRoute(ctx, 'POST', '/bookings/' + pre.id + '/cancel', { reason: String(a.reason).slice(0, 300) }); if (!r.ok) return { error: r.error };
+        return { ok: true, receipt: `${pre.ref} cancelled — ${a.reason}${pre.status === 'confirmed' ? ' · plan rows removed' : ''}` };
+      },
+    },
+    {
+      name: 'link_container',
+      description: 'Put the container number (four letters + seven digits) and/or the MBL on a confirmed sea booking, or the AWB on a confirmed air booking, so tracking and the stages can run. VelOzity and the partner (Operations) may do this; a client may not.',
+      input_schema: { type: 'object', properties: { ref: { type: 'string' }, reference: { type: 'string', description: 'container number or AWB' }, mbl: { type: 'string' }, hbl: { type: 'string' }, carrier: { type: 'string' }, vessel: { type: 'string' }, size_ft: { type: 'string', enum: ['20', '40', '45'] } }, required: ['ref'] },
+      tier: 'confirm', roles: ['admin', 'ops', 'partner'], write: true,
+      summary: (a, pre) => `Put ${[a.reference && (pre && pre.air ? 'AWB ' : 'container ') + String(a.reference).toUpperCase(), a.mbl && 'MBL ' + String(a.mbl).toUpperCase(), a.hbl && 'HBL ' + String(a.hbl).toUpperCase()].filter(Boolean).join(', ') || 'the reference'} on ${pre ? pre.ref : String(a.ref || '').toUpperCase()}${pre && !pre.air ? ' and start tracking' : ''}`,
+      async prepare(a, ctx) {
+        if (!a.reference && !a.mbl) return { error: 'give the container number / AWB or the MBL' };
+        const r = await callRoute(ctx, 'GET', ctx.isPartner ? '/partner/ops/bookings' : '/bookings/ops'); if (!r.ok) return { error: r.error };
+        const hit = (r.data.bookings || []).find(b => String(b.ref).toUpperCase() === String(a.ref || '').toUpperCase()); if (!hit) return { error: `No confirmed booking ${a.ref} on the Operations board.` };
+        const air = hit.mode === 'Air'; const ref = String(a.reference || '').toUpperCase().replace(/\s+/g, '');
+        if (ref && !air && String(hit.load_type).toUpperCase() !== 'LCL' && !/^[A-Z]{4}\d{7}$/.test(ref)) return { error: 'a container number is four letters and seven digits, e.g. CMAU1234567' };
+        return { id: hit.id, ref: hit.ref, air, existing: (hit.consignments || []).map(c => c.reference || c.mbl).filter(Boolean) };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const body = { reference: a.reference || null, mbl: a.mbl || null, hbl: a.hbl || null, carrier: a.carrier || null, vessel: a.vessel || null, size_ft: a.size_ft || null };
+        const r = await callRoute(ctx, 'POST', ctx.isPartner ? `/partner/ops/bookings/${pre.id}/link` : `/bookings/${pre.id}/ops/link`, body); if (!r.ok) return { error: r.error };
+        const tr = r.data.tracking; const trk = tr ? (tr.status === 200 ? ' · tracking requested from the carrier' : ' · tracking not started (' + (tr.error || tr.message || 'carrier did not accept it') + ')') : '';
+        return { ok: true, receipt: `${pre.ref}: ${[a.reference && (pre.air ? 'AWB ' : 'container ') + String(a.reference).toUpperCase(), a.mbl && 'MBL ' + String(a.mbl).toUpperCase()].filter(Boolean).join(', ')} linked${trk}` };
+      },
+    },
+    {
+      name: 'mark_stage',
+      description: 'Mark a stage on a confirmed booking as done on a date (VelOzity or the partner): origin cleared, departed, arrived, destination cleared, delivered (fc_receipt). The booking needs its container / AWB first. Use when tracking has not seen it or the partner says so.',
+      input_schema: { type: 'object', properties: { ref: { type: 'string' }, stage: { type: 'string', enum: ['origin_cleared', 'departed', 'arrived', 'dest_cleared', 'fc_receipt'] }, date: { type: 'string', description: 'YYYY-MM-DD (today if omitted)' }, note: { type: 'string' } }, required: ['ref', 'stage'] },
+      tier: 'confirm', roles: ['admin', 'ops', 'partner'], write: true,
+      summary: (a, pre) => `Mark ${pre ? pre.ref : String(a.ref || '').toUpperCase()} ${({ origin_cleared: 'cleared at origin', departed: 'departed', arrived: 'arrived', dest_cleared: 'cleared at destination', fc_receipt: 'delivered' })[a.stage] || a.stage} on ${a.date || 'today'}`,
+      async prepare(a, ctx) {
+        if (a.date && !ymdOk(a.date)) return { error: 'date must be YYYY-MM-DD' }; if (a.date && a.date > ctx.today) return { error: 'a stage cannot be in the future' };
+        const r = await callRoute(ctx, 'GET', ctx.isPartner ? '/partner/ops/bookings' : '/bookings/ops'); if (!r.ok) return { error: r.error };
+        const hit = (r.data.bookings || []).find(b => String(b.ref).toUpperCase() === String(a.ref || '').toUpperCase()); if (!hit) return { error: `No confirmed booking ${a.ref} on the Operations board.` };
+        if (!(hit.consignments || []).length) return { error: `${hit.ref} has no ${hit.mode === 'Air' ? 'AWB' : 'container'} yet — link it first` };
+        return { id: hit.id, ref: hit.ref };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const r = await callRoute(ctx, 'POST', ctx.isPartner ? `/partner/ops/bookings/${pre.id}/milestone` : `/bookings/${pre.id}/ops/milestone`, { stage: a.stage, date: a.date || ctx.today, note: a.note || null }); if (!r.ok) return { error: r.error };
+        return { ok: true, receipt: `${pre.ref} ${a.stage.replace('_', ' ')} on ${a.date || ctx.today}${a.note ? ' — ' + a.note : ''}`, undo: { kind: 'mark_stage', id: pre.id, ref: pre.ref, stage: a.stage } };
+      },
+      async undo(rec, ctx) { const r = await callRoute(ctx, 'POST', ctx.isPartner ? `/partner/ops/bookings/${rec.id}/milestone` : `/bookings/${rec.id}/ops/milestone`, { stage: rec.stage, clear: true }); if (!r.ok) return { error: r.error }; return { ok: true, receipt: `${rec.ref} ${rec.stage.replace('_', ' ')} cleared` }; },
+    },
+    {
+      name: 'mark_collected',
+      description: 'Record that a pickup on a confirmed booking was collected on a date (VelOzity or the partner). The pickup is named by its supplier.',
+      input_schema: { type: 'object', properties: { ref: { type: 'string' }, supplier: { type: 'string', description: 'which pickup; optional when the booking has one' }, date: { type: 'string', description: 'YYYY-MM-DD (today if omitted)' }, note: { type: 'string' } }, required: ['ref'] },
+      tier: 'confirm', roles: ['admin', 'ops', 'partner'], write: true,
+      summary: (a, pre) => `Record ${pre ? pre.ref + ' collected at ' + pre.supplier : String(a.ref || '').toUpperCase() + ' collected'} on ${a.date || 'today'}`,
+      async prepare(a, ctx) {
+        if (a.date && !ymdOk(a.date)) return { error: 'date must be YYYY-MM-DD' };
+        const r = await callRoute(ctx, 'GET', ctx.isPartner ? '/partner/ops/pickups' : '/bookings/pickups'); if (!r.ok) return { error: r.error };
+        const k = (x) => String(x || '').toLowerCase(); let rows = (r.data.pickups || []).filter(p => String(p.ref).toUpperCase() === String(a.ref || '').toUpperCase() && p.booking_status === 'confirmed');
+        if (!rows.length) return { error: `No confirmed booking ${a.ref} with pickups.` }; if (a.supplier) rows = rows.filter(p => k(p.supplier).includes(k(a.supplier)));
+        if (rows.length !== 1) return { error: rows.length ? `say which pickup: ${rows.map(p => p.supplier).join(', ')}` : `no pickup at "${a.supplier}" on ${a.ref}` };
+        const p = rows[0]; if (p.collected_at) return { error: `${p.supplier} on ${p.ref} is already recorded as collected on ${p.collected_at}` };
+        return { id: p.booking_id, pid: p.id, ref: p.ref, supplier: p.supplier, ready: p.ready_date };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const r = await callRoute(ctx, 'POST', ctx.isPartner ? `/partner/ops/pickups/${pre.id}/${pre.pid}/collected` : `/bookings/${pre.id}/pickups/${pre.pid}/collected`, { date: a.date || ctx.today, note: a.note || null }); if (!r.ok) return { error: r.error };
+        const d = a.date || ctx.today; const late = pre.ready && d > pre.ready;
+        return { ok: true, receipt: `${pre.ref} collected at ${pre.supplier} on ${d}${late ? ' (after the goods-ready date ' + pre.ready + ')' : ''}`, undo: { kind: 'mark_collected', id: pre.id, pid: pre.pid, ref: pre.ref, supplier: pre.supplier } };
+      },
+      async undo(rec, ctx) { const r = await callRoute(ctx, 'POST', ctx.isPartner ? `/partner/ops/pickups/${rec.id}/${rec.pid}/collected` : `/bookings/${rec.id}/pickups/${rec.pid}/collected`, { clear: true }); if (!r.ok) return { error: r.error }; return { ok: true, receipt: `${rec.ref}: collection at ${rec.supplier} cleared` }; },
     },
     // ── Phase 3c: Pulse as an actor — tasks and its own mailbox ──
     {
