@@ -325,10 +325,21 @@ module.exports = function mountBookings(deps) {
   // Absolute, or the one-use link in the partner mail is relative and Outlook cannot open it.
   const apiBase = (req) => String(process.env.PUBLIC_API_URL || (req ? `${String(req.get('x-forwarded-proto') || req.protocol).split(',')[0]}://${req.get('host')}` : '')).replace(/\/+$/, '');
   const appBase = () => String(process.env.PUBLIC_APP_URL || '').replace(/\/+$/, '');
-  async function mail(to, subject, html, text, client) {
-    const list = parseEmailList(to); const from = fromAddr(client); if (!list.length || !from) return { skipped: true, reason: !from ? 'no sender configured' : 'no recipients' };
+  async function mail(to, subject, html, text, client, slot) {
+    const list = parseEmailList(to); const from = fromAddr(client);
+    if (!list.length || !from) { const r = { skipped: true, reason: !from ? 'no sender configured' : 'no recipients' }; if (slot && list.length === 0 && from) await tellUnset(client, slot, subject); return r; }
     try { const r = await sendViaResend({ from, to: list, subject, html, text }); return { id: r.id, to: list }; }
     catch (e) { (log || console).error('[bookings:mail]', subject, e.message); return { error: String(e.message || e) }; }
+  }
+  // A client or partner mail with nowhere to go is not silently dropped: VelOzity's inbox for that
+  // client hears what was not sent and where to fix it. Never falls back to another client's people.
+  async function tellUnset(client, slot, subject) {
+    try { const cfg = mailCfg(client); const from = cfg.from; const to = parseEmailList(cfg.internal_to); (log || console).warn(`[bookings:mail] ${client}: no ${slot} recipients — not sent: ${subject}`);
+      if (!from || !to.length) return;
+      const what = slot === 'partner_to' ? 'partner' : 'client';
+      await sendViaResend({ from, to, subject: `Not sent — ${client} has no ${what} recipients: ${subject}`,
+        html: shell(`${client}: ${what} mail not sent`, `<p style="font-size:13px;">Pinpoint had this to send to ${client}'s ${what} but no ${what} recipients are set for ${client}, so nothing went out.</p><p style="font-size:13px;"><b>${esc(subject)}</b></p><p style="font-size:13px;">Set them under <a href="${esc(appBase() + '/#finance')}" style="color:#990033;font-weight:600;">Finance → Clients → ${esc(client)} → Mail</a>, then resend from the booking.</p>`),
+        text: `Not sent — ${client} has no ${what} recipients set: ${subject}. Set them under Finance → Clients → ${client} → Mail.` }); } catch (e) { (log || console).error('[bookings:mail] tellUnset', e.message); }
   }
   const shell = (title, body) => `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#F5F5F7;padding:24px;"><div style="max-width:620px;margin:0 auto;background:#fff;border-radius:14px;padding:22px 24px;border:.5px solid rgba(0,0,0,.08);">
       <div style="font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#6E6E73;font-weight:600;">VelOzity Pinpoint · Bookings</div><h2 style="margin:6px 0 12px;font-size:18px;color:#1C1C1E;">${esc(title)}</h2>${body}
@@ -349,7 +360,7 @@ module.exports = function mountBookings(deps) {
     // The forwarder never sees the client's name as a price signal — only what has to move, from where, by when.
     const r2 = await mail(partnerTo, `${tag}Pickup & freight cost request ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ready ${b.goods_ready_date || 'tbc'}`,
       shell(`${b.ref} — ${revised ? 'the movement has changed, please cost it again' : 'please cost this movement'}`, changed + facts(summaryRows(b)) + `<p style="font-size:13px;margin-top:14px;">${revised ? 'The earlier link no longer works. ' : ''}Open the link to enter your cost and confirm the pickup days. It works once and expires in 14 days.</p><p><a href="${esc(link)}" style="display:inline-block;background:#1C1C1E;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Cost this booking</a></p>`),
-      `Cost request ${b.ref}: ${link}`, client);
+      `Cost request ${b.ref}: ${link}`, client, 'partner_to');
     event(client, b.id, { user: null, role: 'system' }, 'requested', 'requested', `${revised ? 're-' : ''}notified: internal ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}, partner ${r2.id ? 'sent' : (r2.skipped ? 'skipped (' + r2.reason + ')' : 'failed')}`);
     return { internal: r1, partner: r2 };
   }
@@ -857,7 +868,7 @@ module.exports = function mountBookings(deps) {
       const cfg = mailCfg(client);
       const r = await mail(cfg.client_to, `Your price for ${b.ref} is ready — USD ${Number(b.price_amount).toLocaleString()}`,
         shell(`${b.ref} — your price is ready`, `<p style="font-size:14px;margin:0 0 10px;"><b style="font-size:20px;">USD ${esc(Number(b.price_amount).toLocaleString())}</b> <span style="color:#6E6E73;">${esc(b.price_note || 'all-in, door to door')}</span></p>${b.price_lines_list ? `<table style="border-collapse:collapse;font-size:13px;margin:0 0 12px;">${b.price_lines_list.map(l => `<tr><td style="padding:3px 14px 3px 0;color:#6E6E73;">${esc(l.label)}${l.note ? ` <span style="font-size:11px;">· ${esc(l.note)}</span>` : ''}</td><td style="padding:3px 0;text-align:right;font-weight:600;">USD ${esc(Number(l.amount).toLocaleString())}</td></tr>`).join('')}</table>` : ''}` + facts(summaryRows(b).filter(x => x[0] !== 'Notes')) + `<p style="font-size:13px;margin-top:14px;">Open the booking and tap <b>Accept</b> to go ahead. Nothing moves until you do.</p><p><a href="${esc(appBase() + '/#bookings/' + b.id)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Review and accept</a></p>`),
-        `Price for ${b.ref}: USD ${b.price_amount}. Open Pinpoint to accept: ${appBase()}/#bookings/${b.id}`, client);
+        `Price for ${b.ref}: USD ${b.price_amount}. Open Pinpoint to accept: ${appBase()}/#bookings/${b.id}`, client, 'client_to');
       event(client, b.id, { user: null, role: 'system' }, 'released', 'released', `client told: ${r.id ? 'sent' : (r.skipped ? 'skipped (' + r.reason + ')' : 'failed')}`);
       res.json({ booking: load(client, b.id), notify: r });
     } catch (e) { (log || console).error('[bookings] release', e); res.status(500).json({ error: String(e.message || e) }); }
@@ -872,7 +883,7 @@ module.exports = function mountBookings(deps) {
     const pk = b.pickups.map((p, i) => `<li><b>${esc((p.address && p.address.name) || 'Pickup ' + (i + 1))}</b> — ${esc(addrLine(p.address))}<br><span style="color:#6E6E73;">ready ${esc(p.ready_date || 'tbc')}${p.ready_note ? ' · ' + esc(p.ready_note) : ''}${p.address && p.address.contact_name ? ' · ' + esc([p.address.contact_name, p.address.contact_phone].filter(Boolean).join(' ')) : ''}</span></li>`).join('');
     const r1 = await mail(cfg.partner_to, `BOOKED · ${b.ref} — ${b.mode}${b.load_type ? ' ' + b.load_type : ''}, ${b.equipment.length ? b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ') + ', ' : ''}collect from ${b.goods_ready_date || 'tbc'}`,
       shell(`${b.ref} — booked, please proceed`, `<p style="font-size:13px;margin:0 0 10px;">${cfg.partner_name ? esc(cfg.partner_name) + ', the' : 'The'} booking you costed is confirmed. Please arrange the pickups and advise the container number${b.equipment.reduce((a, e) => a + (e.qty || 1), 0) > 1 ? 's' : ''} as soon as booked.</p><div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#990033;font-weight:700;margin:12px 0 6px;">Pickups</div><ul style="margin:0 0 10px 18px;padding:0;font-size:13px;">${pk}</ul>` + facts(summaryRows(b).filter(x => !['Pickups', 'Notes'].includes(x[0])).concat([['Notes', b.notes]])) + `<p style="font-size:12px;color:#6E6E73;margin-top:14px;">Milestones are recorded on Pinpoint against this reference; reply to your VelOzity contact with anything that changes.</p>`),
-      `Booked: ${b.ref}. Please proceed with the pickups.`, client);
+      `Booked: ${b.ref}. Please proceed with the pickups.`, client, 'partner_to');
     const r2 = await mail(cfg.internal_to, `Confirmed ${b.ref} — ${client}, ${how === 'client' ? 'accepted by the client' : 'confirmed by VelOzity'}`,
       shell(`${b.ref} — confirmed`, facts(summaryRows(b).concat([['Price', `USD ${Number(b.price_amount || 0).toLocaleString()}`]])) + `<p style="font-size:13px;margin-top:14px;">${rows} plan rows written to week ${esc(b.week_start || '')}. The partner has been told to proceed (${r1.id ? 'sent' : r1.skipped ? 'skipped: ' + esc(r1.reason) : 'failed'}).</p>`),
       `Confirmed ${b.ref}.`, client);

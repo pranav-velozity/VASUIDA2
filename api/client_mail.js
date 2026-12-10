@@ -70,14 +70,24 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
   const envFirst = (keys) => { for (const k of keys) if (str(process.env[k])) return { value: str(process.env[k]), key: k }; return { value: '', key: null }; };
 
   function row(client) { return db.prepare('SELECT * FROM client_mail WHERE client_id = ?').get(client) || null; }
+  // The environment values were set up for one client (MAIL_ENV_CLIENT, ICONIC unless told
+  // otherwise). The sender and VelOzity's own inbox are safe to lend to every client; the client's
+  // recipients and the partner are not — an empty slot on another client used to send that
+  // client's price-ready mail to ICONIC's people. For any other client those two slots fall back to
+  // nothing, and the send site tells VelOzity the mail was not sent.
+  const ENV_OWNER = () => str(process.env.MAIL_ENV_CLIENT || 'ICONIC').toUpperCase();
+  const OWN_ONLY = new Set(['client_to', 'partner_to']);
   function resolve(client) {
-    const r = row(client) || {}; const out = { client_id: client, source: {} };
+    const r = row(client) || {}; const out = { client_id: client, source: {}, missing: [] };
+    const lend = str(client).toUpperCase() === ENV_OWNER();
     for (const k of ['from', 'internal_to', 'client_to', 'partner_to']) {
       const col = k === 'from' ? 'from_addr' : k;
       if (str(r[col])) { out[k] = str(r[col]); out.source[k] = 'client'; }
-      else { const e = envFirst(ENV[k]); out[k] = e.value; out.source[k] = e.key ? 'env:' + e.key : 'unset'; }
+      else if (OWN_ONLY.has(k) && !lend) { out[k] = ''; out.source[k] = 'unset'; out.missing.push(k); }
+      else { const e = envFirst(ENV[k]); out[k] = e.value; out.source[k] = e.key ? 'env:' + e.key : 'unset'; if (!e.value) out.missing.push(k); }
     }
     out.partner_name = str(r.partner_name) || null;
+    out.env_owner = ENV_OWNER();
     return out;
   }
 

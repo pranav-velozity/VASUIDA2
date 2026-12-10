@@ -50,7 +50,8 @@
   }
   function paint() {
     const host = _host; const cid = client(); const c = (_data.clients || []).find(x => x.client_id === cid) || { client_id: cid, set: null, source: {}, rules: { source: {} }, pages: [] };
-    const src = (k) => c.source && c.source[k] === 'client' ? 'set for this client' : c.source && c.source[k] && c.source[k].startsWith('env:') ? 'from the environment (' + c.source[k].slice(4) + ')' : 'not set';
+    const src = (k) => c.source && c.source[k] === 'client' ? 'set for this client' : c.source && c.source[k] && c.source[k].startsWith('env:') ? 'from the environment (' + c.source[k].slice(4) + ')' + (c.env_owner && ['client_to', 'partner_to'].includes(k) ? ' — ' + c.env_owner + '\'s' : '') : (['client_to', 'partner_to'].includes(k) ? 'NOT SET — nothing is sent to this ' + (k === 'client_to' ? 'client' : 'partner') + ' until it is; VelOzity\'s inbox is told each time' : 'not set');
+    const bad = (k) => c.source && c.source[k] === 'unset' && ['client_to', 'partner_to'].includes(k);
     const cat = _data.rule_catalogue || []; const R = c.rules || { source: {} };
     const ruleRow = (r) => { const set = R.source && R.source[r.key] === 'client'; const v = R[r.key]; const isSw = r.unit === 'on/off';
       return `<div class="fc-f"><label>${esc(r.label)}</label>${isSw ? `<label class="fc-sw"><input type="checkbox" data-rule="${esc(r.key)}" ${v ? 'checked' : ''}> ${v ? 'on' : 'off'}</label>` : `<div style="display:flex;gap:6px;align-items:center"><input type="number" data-rule="${esc(r.key)}" min="${r.min}" max="${r.max}" step="1" value="${esc(v == null ? '' : v)}" placeholder="${esc(r.default)}" style="width:90px"><span style="font-size:11px;color:${C.mute}">${esc(r.unit)}</span></div>`}<small class="${set ? 'src' : ''}">${set ? 'set for this client' : R.source && R.source[r.key] && R.source[r.key].startsWith('env:') ? 'from the environment' : 'default ' + esc(r.default) + (isSw ? '' : ' ' + esc(r.unit))}</small><div class="hint">${esc(r.hint)}</div></div>`; };
@@ -58,12 +59,12 @@
     const key = (l) => `${l.mode}|${l.origin_port}|${l.dest_port}`; const q = _q.trim().toUpperCase();
     const lanes = _lanes.filter(l => _used.includes(key(l)) || (q && (l.origin_port.includes(q) || l.dest_port.includes(q) || key(l).includes(q)))).sort((a, b) => (_used.includes(key(b)) - _used.includes(key(a))) || a.mode.localeCompare(b.mode) || a.origin_port.localeCompare(b.origin_port)).slice(0, 60);
     host.innerHTML = `<div class="fc">
-      <div class="fc-card"><h3>Mail · ${esc(cid)} <small>who booking, document and digest mail is from and goes to for this client. Blank = the environment value shown.</small></h3>
+      <div class="fc-card"><h3>Mail · ${esc(cid)} <small>who booking, document and digest mail is from and goes to for this client. Sender and VelOzity inbox fall back to the environment; client and partner recipients never borrow another client's — set them here.</small></h3>
         <div class="fc-g">
           <div class="fc-f"><label>Sender</label><input id="fc-from" value="${esc(c.set && c.set.from_addr || '')}" placeholder="${esc(c.from || 'bookings@velozity.au')}"><small class="${c.source && c.source.from === 'client' ? 'src' : ''}">${esc(src('from'))}</small><div class="hint">Must be a Resend-verified address.</div></div>
           <div class="fc-f"><label>VelOzity inbox</label><input id="fc-int" value="${esc(c.set && c.set.internal_to || '')}" placeholder="${esc(c.internal_to || 'ops@velozity.au')}"><small class="${c.source && c.source.internal_to === 'client' ? 'src' : ''}">${esc(src('internal_to'))}</small><div class="hint">Cost in, document links, digest copy.</div></div>
-          <div class="fc-f"><label>Client recipients</label><input id="fc-cli" value="${esc(c.set && c.set.client_to || '')}" placeholder="${esc(c.client_to || 'buyer@client, planner@client')}"><small class="${c.source && c.source.client_to === 'client' ? 'src' : ''}">${esc(src('client_to'))}</small><div class="hint">Price ready, revisions, the daily digest.</div></div>
-          <div class="fc-f"><label>Partner (collects &amp; moves)</label><input id="fc-par" value="${esc(c.set && c.set.partner_to || '')}" placeholder="${esc(c.partner_to || 'ops@partner')}"><small class="${c.source && c.source.partner_to === 'client' ? 'src' : ''}">${esc(src('partner_to'))}</small><div class="hint">Cost requests, booked — proceed. Never named to the client.</div></div>
+          <div class="fc-f"><label>Client recipients</label><input id="fc-cli" value="${esc(c.set && c.set.client_to || '')}" placeholder="${esc(c.client_to || 'buyer@client, planner@client')}"><small class="${c.source && c.source.client_to === 'client' ? 'src' : ''}" style="${bad('client_to') ? 'color:' + C.wine + ';font-weight:600' : ''}">${esc(src('client_to'))}</small><div class="hint">Price ready, revisions, the daily digest.</div></div>
+          <div class="fc-f"><label>Partner (collects &amp; moves)</label><input id="fc-par" value="${esc(c.set && c.set.partner_to || '')}" placeholder="${esc(c.partner_to || 'ops@partner')}"><small class="${c.source && c.source.partner_to === 'client' ? 'src' : ''}" style="${bad('partner_to') ? 'color:' + C.wine + ';font-weight:600' : ''}">${esc(src('partner_to'))}</small><div class="hint">Cost requests, booked — proceed. Never named to the client.</div></div>
         </div>
         <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap"><input id="fc-parname" value="${esc(c.partner_name || '')}" placeholder="partner name, as greeted in mail" style="height:34px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;padding:0 10px;font:inherit;font-size:12.5px;width:260px"><button class="fc-btn wine" id="fc-mail-save">Save mail</button><span id="fc-mail-msg" class="fc-msg" style="margin:0"></span></div>
       </div>
@@ -91,6 +92,7 @@
           <div class="fc-f"><label>Client code</label><input id="fc-n-id" placeholder="SHELFBOT" maxlength="12" style="text-transform:uppercase"><div class="hint">2–12 characters, A–Z 0–9 _. Shown in the client switcher and on every record.</div></div>
           <div class="fc-f"><label>Name</label><input id="fc-n-name" placeholder="Shelfbot"><div class="hint">As it reads on the page and in mail.</div></div>
           <div class="fc-f"><label>Clerk organisation id</label><input id="fc-n-org" placeholder="org_…"><div class="hint">Create the organisation in Clerk first; its id is on the organisation's page.</div></div>
+          <div class="fc-f"><label>Client recipients</label><input id="fc-n-cli" placeholder="buyer@client, planner@client"><div class="hint">Who gets price-ready, revisions and the digest. Required — a client never borrows another client's addresses.</div></div>
           <div class="fc-f"><label>Like</label><select id="fc-n-from" style="height:34px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;font:inherit;font-size:12.5px;background:#fff"></select><div class="hint">The client whose pages, rules and mail set-up are copied.</div></div>
         </div>
         <div class="fc-f" style="margin-top:12px"><label>Facilities</label><div id="fc-n-fac" style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px"></div><div class="hint">A partner organisation linked to a facility sees every client at that facility.</div></div>
@@ -129,17 +131,18 @@
       pv.innerHTML = ''; create.disabled = true; };
     await loadTpl('GRBA'); if (_tpl && !_tpl.exists && (_tpl.clients || []).length) { from.value = _tpl.clients[0].id; await loadTpl(from.value); }   // no GRBA here: start from the first client
     from.onchange = () => loadTpl(from.value);
-    const body = () => ({ client_id: g('fc-n-id').value.trim().toUpperCase(), name: g('fc-n-name').value.trim(), clerk_org_id: g('fc-n-org').value.trim(), copy_from: from.value, facilities: [...fac.querySelectorAll('[data-fac]:checked')].map(i => i.getAttribute('data-fac')), sort_order: _tpl && _tpl.next_sort_order });
-    ['fc-n-id', 'fc-n-name', 'fc-n-org'].forEach(id => g(id).addEventListener('input', () => { create.disabled = true; }));
+    const body = () => ({ client_id: g('fc-n-id').value.trim().toUpperCase(), name: g('fc-n-name').value.trim(), clerk_org_id: g('fc-n-org').value.trim(), client_to: g('fc-n-cli').value.trim(), copy_from: from.value, facilities: [...fac.querySelectorAll('[data-fac]:checked')].map(i => i.getAttribute('data-fac')), sort_order: _tpl && _tpl.next_sort_order });
+    ['fc-n-id', 'fc-n-name', 'fc-n-org', 'fc-n-cli'].forEach(id => g(id).addEventListener('input', () => { create.disabled = true; }));
     g('fc-n-preview-btn').onclick = async () => {
       msg('fc-n-msg', '', ''); pv.innerHTML = '';
       try { const p = await req('/ops/provision-client/preview', { method: 'POST', body: JSON.stringify(body()) });
+        if (!p.client_to) p.errs = (p.errs || []).concat(['client recipients: at least one e-mail address']);
         const li = (arr) => arr.length ? arr.map(esc).join(', ') : '—';
         pv.innerHTML = `<div style="border:0.5px solid ${C.line};border-radius:10px;padding:12px 14px;font-size:12px;line-height:1.6">
           ${p.errs && p.errs.length ? `<div style="color:${C.wine};font-weight:600">${p.errs.map(esc).join('<br>')}</div>` : `<div><b>${esc(p.client_id)}</b> — ${esc(p.name)} · Clerk ${esc(p.org)}${p.already && p.already.client ? ` <span style="color:${C.wine}">(client already exists — nothing is overwritten)</span>` : ''}</div>`}
           <div><b>Pages &amp; capabilities</b> (from ${esc(p.copy_from || 'the form')}): ${li(p.caps || [])}</div>
           <div><b>Facilities</b>: ${li(p.facilities || [])}${p.partners_gaining_access && p.partners_gaining_access.length ? ` · <span style="color:#B07000">partner organisations that will see this client: ${li(p.partners_gaining_access)}</span>` : ' · no partner organisation sees this client yet'}</div>
-          ${p.copied ? `<div><b>Rules copied</b>: ${p.copied.rules.length} · <b>Mail</b>: ${p.copied.mail ? 'sender, VelOzity inbox and partner copied — client recipients left blank for you to set' : 'none set on the template, environment values apply'}</div>` : ''}
+          ${p.copied ? `<div><b>Rules copied</b>: ${p.copied.rules.length} · <b>Mail</b>: ${p.copied.mail ? 'sender, VelOzity inbox and partner copied' : 'sender and VelOzity inbox from the environment; partner not set'} · <b>client recipients</b>: ${esc(p.client_to || '—')}</div>` : ''}
         </div>`;
         create.disabled = !!(p.errs && p.errs.length);
       } catch (e) { msg('fc-n-msg', e.message, 'err'); }
@@ -147,7 +150,7 @@
     create.onclick = async () => {
       create.disabled = true;
       try { const r = await req('/ops/provision-client', { method: 'POST', body: JSON.stringify({ ...body(), confirm: '1' }) });
-        _flash = ['fc-n-msg', `${r.client_id} created — pick it in the client switcher to set its mail recipients, suppliers and products.`, 'ok'];
+        _flash = ['fc-n-msg', `${r.client_id} created — pick it in the client switcher to add its suppliers and products.`, 'ok'];
         try { window.dispatchEvent(new CustomEvent('tenancy:refresh')); } catch (_) {}
         await render(host); const n = host.querySelector('#fc-new'); if (n) n.scrollIntoView({ block: 'nearest' });
       } catch (e) { msg('fc-n-msg', e.message, 'err'); create.disabled = false; }
