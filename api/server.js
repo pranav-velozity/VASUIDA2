@@ -17980,7 +17980,10 @@ function provisionPlan(b) {
                 WHERE f.facility_code=? AND o.org_type='partner' AND o.active=1`).all(f).map(r => r.org_name));
 
   const copied = tpl ? { rules: db.prepare('SELECT key, value FROM client_rule WHERE client_id=?').all(copyFrom), mail: db.prepare('SELECT from_addr, internal_to, partner_to, partner_name FROM client_mail WHERE client_id=?').get(copyFrom) || null } : null;
-  return { client_id, name, org, facilities, caps, errs, copy_from: copyFrom, copied,
+  // The new client's own recipients: never borrowed from another client, so they are asked for here.
+  const client_to = (typeof parseEmailList === 'function' ? parseEmailList(b.client_to || '') : String(b.client_to || '').split(/[,;\s]+/).filter(Boolean)).join(', ');
+  if (b.client_to && !client_to) errs.push('client_to: no valid e-mail address');
+  return { client_id, name, org, facilities, caps, errs, copy_from: copyFrom, copied, client_to: client_to || null,
            already: { client: !!existingClient, org: !!existingOrg, client_mapped_to_another_org: !!(orgTaken && orgTaken.clerk_org_id !== org) },
            partners_gaining_access: [...new Set(partnersAffected)] };
 }
@@ -18027,6 +18030,7 @@ app.post('/ops/provision-client', authenticateRequest, requireRole(['admin']), r
         for (const r of p.copied.rules) db.prepare(`INSERT OR IGNORE INTO client_rule (client_id, key, value, updated_by) VALUES (?,?,?,?)`).run(p.client_id, r.key, r.value, 'provision:' + p.copy_from);
         const m = p.copied.mail; if (m) db.prepare(`INSERT OR IGNORE INTO client_mail (client_id, from_addr, internal_to, client_to, partner_to, partner_name, updated_by) VALUES (?,?,?,NULL,?,?,?)`).run(p.client_id, m.from_addr, m.internal_to, m.partner_to, m.partner_name, 'provision:' + p.copy_from);
       }
+      if (p.client_to) { db.prepare(`INSERT INTO client_mail (client_id, client_to, updated_by) VALUES (?,?,?) ON CONFLICT(client_id) DO UPDATE SET client_to = COALESCE(client_mail.client_to, excluded.client_to), updated_at = datetime('now')`).run(p.client_id, p.client_to, 'provision'); }
     })();
 
     console.warn(`[provision] ${p.client_id} (${p.name}) -> org ${p.org}, facilities ${p.facilities.join(',')}, caps ${p.caps.join(',')}`);
