@@ -100,13 +100,17 @@ const LEGACY_OPS_PREFIXES = [
   '/plan', '/records', '/receiving', '/flow', '/lanes', '/bins', '/intake',
   '/noncompliance', '/apo', '/exec/',
 ];
+let _publicApi = null;   // set when the public API mounts (below); the wrapper is defined before it
 function authenticateRequest(req, res, next) {
   // The weekly job calls a couple of this server's own endpoints, because their computation
   // lives inside the route handlers. Loopback socket + a boot-generated secret + no proxy
   // headers; see ./internal_auth for why each of those is there.
   if (internalAuth.accept(req)) return next();
 
-  return _authRaw(req, res, (err) => {
+  // Drop 9a: a client's own system calls with x-api-key (public_api.js). It is authenticated there and
+  // then goes through exactly the tenancy checks below, as a signed-in user of that client would.
+  const _authFn = (req.get('x-api-key') && _publicApi) ? _publicApi.authenticate : _authRaw;
+  return _authFn(req, res, (err) => {
     if (err) return next(err);
     try {
       if (TENANCY_OPEN_PATHS.has(String(req.path || ''))) return next();
@@ -289,7 +293,7 @@ app.use('/shopify/webhooks', (req, res, next) => {
 const _isLoopback = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 app.use((req, res, next) => {
   if (String(req.path || '').startsWith('/shopify/webhooks/')) return next();
-  if (req.get('x-pulse-tool') === '1' && _isLoopback(req.ip) && !req.get('x-forwarded-for')) return next();
+  if ((req.get('x-pulse-tool') === '1' || req.get('x-pinpoint-internal-call') === '1') && _isLoopback(req.ip) && !req.get('x-forwarded-for')) return next();
   return apiLimiter(req, res, next);
 });
 
@@ -12299,6 +12303,8 @@ const stockStatusReport = require('./stock_status_report');
 // ── Pulse tools (agent loop support) ──
 // Tools run through Pinpoint's own routes on this process, as the caller. See pulse_tools.js.
 const pulseTools = require('./pulse_tools')({ port: PORT, log: console });
+// Drop 9a: the public API — keys per client, /v1, the OpenAPI contract.
+_publicApi = require('./public_api')({ app, db, PORT, authenticateRequest, requireRole, requireInternalOrg, curClient, log: console });
 const _pulseSessions = new Map();           // user|client|day → recent tool exchanges
 setInterval(() => {                         // forget yesterday's sessions
   const today = todayChicagoISO();

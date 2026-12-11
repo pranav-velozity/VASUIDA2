@@ -96,6 +96,7 @@ module.exports = function mountBookings(deps) {
   try { db.exec(`ALTER TABLE client_address ADD COLUMN precision TEXT`); } catch (_) {}   // rooftop | street | city | area | given (dragged on the canvas)
   try { db.exec(`ALTER TABLE booking ADD COLUMN split_from TEXT`); } catch (_) {}
   try { db.exec(`ALTER TABLE booking ADD COLUMN revised_at TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE booking ADD COLUMN client_ref TEXT`); db.exec(`CREATE INDEX IF NOT EXISTS idx_booking_client_ref ON booking(client_id, client_ref)`); } catch (_) {}   // the client's own reference (public API)
   for (const c of ['released_at TEXT', 'released_by TEXT', 'accepted_at TEXT', 'accepted_by TEXT', 'accepted_role TEXT', 'cost_legs TEXT', 'price_lines TEXT']) { try { db.exec(`ALTER TABLE booking ADD COLUMN ${c}`); } catch (_) {} }            // last freight-changing edit after submission; cleared when re-priced            // the ref this booking was split from (sea/air, or a second delivery)
 
   // ── ports: the ones these lanes actually use. UN/LOCODE for sea, IATA for air. ──
@@ -325,7 +326,11 @@ module.exports = function mountBookings(deps) {
   // Absolute, or the one-use link in the partner mail is relative and Outlook cannot open it.
   const apiBase = (req) => String(process.env.PUBLIC_API_URL || (req ? `${String(req.get('x-forwarded-proto') || req.protocol).split(',')[0]}://${req.get('host')}` : '')).replace(/\/+$/, '');
   const appBase = () => String(process.env.PUBLIC_APP_URL || '').replace(/\/+$/, '');
+  // Sandbox clients (Finance → Clients → API): nothing leaves the building — a client's developers
+  // can book, submit and accept against a test client without a single real e-mail.
+  const sandbox = (client) => { try { const r = db.prepare(`SELECT value FROM client_rule WHERE client_id = ? AND key = 'sandbox'`).get(client); return !!(r && /^(1|true|on)$/i.test(String(r.value))); } catch (_) { return false; } };
   async function mail(to, subject, html, text, client, slot) {
+    if (sandbox(client)) { (log || console).info && (log || console).info(`[bookings:mail] sandbox ${client}: not sent — ${subject}`); return { skipped: true, reason: 'sandbox' }; }
     const list = parseEmailList(to); const from = fromAddr(client);
     if (!list.length || !from) { const r = { skipped: true, reason: !from ? 'no sender configured' : 'no recipients' }; if (slot && list.length === 0 && from) await tellUnset(client, slot, subject); return r; }
     try { const r = await sendViaResend({ from, to: list, subject, html, text }); return { id: r.id, to: list }; }
