@@ -12303,8 +12303,11 @@ const stockStatusReport = require('./stock_status_report');
 // ── Pulse tools (agent loop support) ──
 // Tools run through Pinpoint's own routes on this process, as the caller. See pulse_tools.js.
 const pulseTools = require('./pulse_tools')({ port: PORT, log: console });
+// Drop 9b: webhooks — signed pushes of what happens to a client's bookings and shipments. Mounted before
+// the /v1 router so /v1/webhooks is answered here, once, rather than passing through the router first.
+const _webhooks = require('./webhooks')({ app, db, PORT, authenticateRequest, requireRole, requireInternalOrg, curClient, log: console });
 // Drop 9a: the public API — keys per client, /v1, the OpenAPI contract.
-_publicApi = require('./public_api')({ app, db, PORT, authenticateRequest, requireRole, requireInternalOrg, curClient, log: console });
+_publicApi = require('./public_api')({ app, db, PORT, authenticateRequest, requireRole, requireInternalOrg, curClient, log: console, webhooks: _webhooks });
 const _pulseSessions = new Map();           // user|client|day → recent tool exchanges
 setInterval(() => {                         // forget yesterday's sessions
   const today = todayChicagoISO();
