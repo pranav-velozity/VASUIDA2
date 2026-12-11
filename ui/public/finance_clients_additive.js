@@ -87,7 +87,7 @@
           <tr><td><select id="fc-ln-mode" style="height:30px;border:0.5px solid rgba(0,0,0,.16);border-radius:7px;font:inherit;font-size:12px;background:#fff"><option>Sea</option><option>Air</option></select></td><td><input id="fc-ln-o" placeholder="CNYTN" style="width:90px;text-align:left"></td><td><input id="fc-ln-d" placeholder="AUSYD" style="width:90px;text-align:left"></td><td class="r"><input id="fc-ln-days" type="number" min="1" max="90" placeholder="days"></td><td></td><td class="r"><button class="fc-btn" id="fc-ln-add" style="padding:4px 10px;font-size:11px">Add lane</button></td></tr>
         </tbody></table><div id="fc-lanes-msg" class="fc-msg"></div>
       </div>
-      ${isAdmin() ? `<div class="fc-card" id="fc-api"><h3>API · ${esc(cid)} <small>keys for this client's own systems: the same Pinpoint, without a person signed in. A key is shown once. <a href="${esc(apiBase())}/v1/docs" target="_blank" rel="noopener" style="color:${C.wine};font-weight:600">API reference ↗</a></small></h3>
+      ${isAdmin() ? `<div class="fc-card" id="fc-api"><h3>API · ${esc(cid)} <small>keys and webhooks for this client's own systems: the same Pinpoint, without a person signed in. A key is shown once. <a href="${esc(apiBase())}/v1/docs" target="_blank" rel="noopener" style="color:${C.wine};font-weight:600">API reference ↗</a></small></h3>
         <div id="fc-api-body" style="font-size:12.5px;color:${C.mute}">reading…</div>
       </div>` : ''}
       ${isAdmin() ? `<div class="fc-card" id="fc-new"><h3>New client <small>stand one up exactly like an existing client: its pages, rules and mail set-up are copied; the Clerk organisation is mapped; the facility link decides which partner can see it. Preview first.</small></h3>
@@ -127,9 +127,9 @@
   }
   // ── API keys (admin): issue, reveal once, revoke; sandbox; the last calls ──
   async function wireApi(cid, g, msg) {
-    const body = g('fc-api-body'); let reveal = null;
+    const body = g('fc-api-body'); let reveal = null, wsec = null;
     const paint = async () => {
-      let d; try { d = await req('/clients/' + encodeURIComponent(cid) + '/api-keys'); } catch (e) { body.innerHTML = `<span style="color:${C.wine}">${esc(e.message)}</span>`; return; }
+      let d, w; try { d = await req('/clients/' + encodeURIComponent(cid) + '/api-keys'); w = await req('/clients/' + encodeURIComponent(cid) + '/webhooks'); } catch (e) { body.innerHTML = `<span style="color:${C.wine}">${esc(e.message)}</span>`; return; }
       const when = (t) => t ? String(t).slice(0, 16).replace('T', ' ') : '—';
       body.innerHTML = `
         ${reveal ? `<div style="border:1px solid ${C.wine};border-radius:10px;padding:12px 14px;margin-bottom:12px;background:#fff"><div style="font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:${C.wine};font-weight:700">New key — copy it now, it will not be shown again</div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><code style="flex:1;font-size:12.5px;word-break:break-all;color:${C.ink}">${esc(reveal.key)}</code><button class="fc-btn" data-copy>Copy</button><button class="fc-btn" data-done>Done</button></div></div>` : ''}
@@ -145,6 +145,20 @@
           <label class="fc-sw" style="text-transform:none;letter-spacing:0;font-size:12px;color:${C.ink}"><input type="checkbox" data-write checked> can write</label>
           <button class="fc-btn wine" data-issue>Issue key</button>
         </div>
+        <div style="margin-top:16px;border-top:0.5px solid ${C.line};padding-top:12px">
+          <div style="font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:${C.mute};font-weight:700;margin-bottom:6px">Webhooks <span style="font-weight:400;letter-spacing:0;text-transform:none">· Pinpoint pushes signed events to the client's endpoint as they happen — price released, confirmed, collected, each shipment stage, documents. The secret is shown once.</span></div>
+          ${wsec ? `<div style="border:1px solid ${C.wine};border-radius:10px;padding:12px 14px;margin-bottom:10px;background:#fff"><div style="font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:${C.wine};font-weight:700">Endpoint secret — copy it now, it will not be shown again</div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><code style="flex:1;font-size:12.5px;word-break:break-all;color:${C.ink}">${esc(wsec.secret)}</code><button class="fc-btn" data-wcopy>Copy</button><button class="fc-btn" data-wdone>Done</button></div></div>` : ''}
+          <table class="fc-t" style="width:100%"><thead><tr style="text-align:left;color:${C.mute};font-weight:600"><th>Endpoint</th><th>Events</th><th>Last success</th><th>Last failure</th><th></th></tr></thead><tbody>
+            ${(w.endpoints || []).map(h => `<tr style="${h.active ? '' : 'opacity:.5'}"><td><code style="font-size:11.5px;word-break:break-all">${esc(h.url)}</code>${h.description ? `<div style="color:${C.mute};font-size:11px">${esc(h.description)}</div>` : ''}</td><td style="font-size:11.5px">${esc(h.events.join(', '))}</td><td>${when(h.last_success_at)}</td><td style="color:${h.failures ? C.wine : C.mute}">${when(h.last_failure_at)}${h.failures ? ` · ${h.failures} in a row` : ''}</td><td style="text-align:right;white-space:nowrap"><button class="fc-btn" data-wping="${esc(h.id)}">Ping</button> <button class="fc-btn" data-wpause="${esc(h.id)}" data-active="${h.active ? 1 : 0}">${h.active ? 'Pause' : 'Resume'}</button> <button class="fc-btn" data-wdel="${esc(h.id)}">Remove</button></td></tr>`).join('') || `<tr><td colspan="5" style="color:${C.dim}">no endpoints yet</td></tr>`}
+          </tbody></table>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
+            <input data-wurl placeholder="https://their-system.example.com/pinpoint" style="height:32px;flex:2;min-width:260px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;padding:0 10px;font:inherit;font-size:12.5px">
+            <input data-wdesc placeholder="Description (optional)" style="height:32px;flex:1;min-width:160px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;padding:0 10px;font:inherit;font-size:12.5px">
+            <select data-wevents style="height:32px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;font:inherit;font-size:12.5px;background:#fff"><option value="*">All events</option>${(w.events || []).map(e => `<option value="${esc(e)}">${esc(e)}</option>`).join('')}</select>
+            <button class="fc-btn wine" data-wadd>Add endpoint</button>
+          </div>
+          ${(w.deliveries || []).length ? `<details style="margin-top:10px"><summary style="cursor:pointer;color:${C.mute};font-size:12px">Last ${w.deliveries.length} deliveries</summary><table class="fc-t" style="margin-top:6px;width:100%"><tbody>${w.deliveries.map(d => `<tr><td style="color:${C.dim};white-space:nowrap">${when(d.at || d.next_at)}</td><td><code style="font-size:11px">${esc(d.event)}</code>${d.ref ? ` <span style="color:${C.mute}">${esc(d.ref)}</span>` : ''}</td><td style="text-align:right;white-space:nowrap;color:${d.status === 'ok' ? C.mute : d.status === 'dead' ? C.wine : '#B07000'}">${esc(d.status)}${d.http_status ? ' · ' + d.http_status : ''}${d.attempt > 1 ? ' · try ' + d.attempt : ''}${d.status !== 'ok' ? ` <button class="fc-btn" data-wredo="${esc(d.id)}" style="height:22px;padding:0 8px;font-size:11px">Retry</button>` : ''}</td></tr>`).join('')}</tbody></table></details>` : ''}
+        </div>
         ${(d.calls || []).length ? `<details style="margin-top:12px"><summary style="cursor:pointer;color:${C.mute};font-size:12px">Last ${d.calls.length} calls</summary><table class="fc-t" style="margin-top:6px"><tbody>${d.calls.map(c => `<tr><td style="color:${C.dim};white-space:nowrap">${when(c.at)}</td><td><code style="font-size:11px">${esc(c.method)} ${esc(c.path)}</code></td><td style="text-align:right;color:${c.status >= 400 ? C.wine : C.mute}">${c.status} · ${c.ms} ms</td></tr>`).join('')}</tbody></table></details>` : ''}`;
       body.querySelector('[data-issue]').onclick = async () => { const name = body.querySelector('[data-name]').value.trim() || 'API key'; const scopes = body.querySelector('[data-write]').checked ? ['read', 'write'] : ['read'];
         try { reveal = await req('/clients/' + encodeURIComponent(cid) + '/api-keys', { method: 'POST', body: JSON.stringify({ name, scopes }) }); await paint(); } catch (e) { msg('fc-n-msg', e.message, 'err'); } };
@@ -152,6 +166,15 @@
       const sb = body.querySelector('[data-sandbox]'); sb.onchange = async () => { try { await req('/clients/' + encodeURIComponent(cid) + '/sandbox', { method: 'PUT', body: JSON.stringify({ on: sb.checked }) }); } catch (e) { sb.checked = !sb.checked; msg('fc-n-msg', e.message, 'err'); } };
       const cp = body.querySelector('[data-copy]'); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(reveal.key); cp.textContent = 'Copied'; } catch (_) {} };
       const dn = body.querySelector('[data-done]'); if (dn) dn.onclick = () => { reveal = null; paint(); };
+      const W = '/clients/' + encodeURIComponent(cid) + '/webhooks';
+      body.querySelector('[data-wadd]').onclick = async () => { const url = body.querySelector('[data-wurl]').value.trim(); const ev = body.querySelector('[data-wevents]').value; const desc = body.querySelector('[data-wdesc]').value.trim();
+        try { wsec = await req(W, { method: 'POST', body: JSON.stringify({ url, events: [ev], description: desc }) }); await paint(); } catch (e) { msg('fc-n-msg', e.message, 'err'); } };
+      body.querySelectorAll('[data-wdel]').forEach(b => { b.onclick = async () => { if (!confirm('Remove this endpoint? Deliveries to it stop at once.')) return; try { await req(W + '/' + b.dataset.wdel, { method: 'DELETE' }); await paint(); } catch (e) { msg('fc-n-msg', e.message, 'err'); } }; });
+      body.querySelectorAll('[data-wpause]').forEach(b => { b.onclick = async () => { try { await req(W + '/' + b.dataset.wpause, { method: 'PUT', body: JSON.stringify({ active: b.dataset.active !== '1' }) }); await paint(); } catch (e) { msg('fc-n-msg', e.message, 'err'); } }; });
+      body.querySelectorAll('[data-wping]').forEach(b => { b.onclick = async () => { b.textContent = '…'; try { const r = await req(W + '/' + b.dataset.wping + '/ping', { method: 'POST', body: '{}' }); b.textContent = r.status === 'ok' ? 'Reached ✓' : 'Failed ✗'; setTimeout(paint, 1200); } catch (e) { b.textContent = 'Failed ✗'; msg('fc-n-msg', e.message, 'err'); } }; });
+      body.querySelectorAll('[data-wredo]').forEach(b => { b.onclick = async () => { try { await req(W + '/deliveries/' + b.dataset.wredo + '/redeliver', { method: 'POST', body: '{}' }); await paint(); } catch (e) { msg('fc-n-msg', e.message, 'err'); } }; });
+      const wc = body.querySelector('[data-wcopy]'); if (wc) wc.onclick = async () => { try { await navigator.clipboard.writeText(wsec.secret); wc.textContent = 'Copied'; } catch (_) {} };
+      const wd = body.querySelector('[data-wdone]'); if (wd) wd.onclick = () => { wsec = null; paint(); };
     };
     await paint();
   }

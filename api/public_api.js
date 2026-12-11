@@ -15,7 +15,7 @@
    3. /v1/openapi.json and /v1/docs — the contract, generated from the same table the router mounts. */
 const crypto = require('crypto');
 
-module.exports = function mountPublicApi({ app, db, PORT, authenticateRequest, requireRole, requireInternalOrg, curClient, log }) {
+module.exports = function mountPublicApi({ app, db, PORT, authenticateRequest, requireRole, requireInternalOrg, curClient, log, webhooks }) {
   const L = log || console; const now = () => new Date().toISOString();
   const str = (v) => (v == null ? '' : String(v)).trim();
 
@@ -197,6 +197,7 @@ module.exports = function mountPublicApi({ app, db, PORT, authenticateRequest, r
     res.json({ since, count: rows.length, next_since: rows.length ? rows[rows.length - 1].at : since, events: rows.map(e => ({ at: e.at, booking_ref: e.ref, client_ref: e.client_ref || null, by: e.by_role === 'internal' ? 'velozity' : e.by_role, from: st(e.from_status), to: st(e.to_status), detail: e.detail })) }); }));
 
   // ── the contract ──
+  const EVENT_LIST = (webhooks && webhooks.EVENTS ? webhooks.EVENTS.filter(e => e !== 'ping') : []).join(', ');
   const spec = openapi();
   app.get('/v1/openapi.json', (req, res) => res.json(spec));
   app.get('/v1/docs', (req, res) => res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>Pinpoint API v1</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}</style></head><body><redoc spec-url="/v1/openapi.json" hide-download-button></redoc><script src="https://cdn.jsdelivr.net/npm/redoc@2.1.5/bundles/redoc.standalone.js"></script></body></html>`));
@@ -213,7 +214,7 @@ module.exports = function mountPublicApi({ app, db, PORT, authenticateRequest, r
     const Err = S({ error: s('machine code'), message: s('what to do') });
     const sec = [{ ApiKey: [] }]; const R = (desc, schema) => ({ description: desc, content: { 'application/json': { schema } } }); const E = { 400: R('invalid', Err), 401: R('bad or revoked key', Err), 403: R('read-only key, or not allowed', Err), 404: R('not found', Err), 429: R('rate limited (600/min per key)', Err) };
     const P = (name, desc, where) => ({ name, in: where || 'path', required: where !== 'query', schema: { type: 'string' }, description: desc });
-    return { openapi: '3.0.3', info: { title: 'Pinpoint API', version: '1.0.0', description: 'Book door-to-door freight, upload products and purchase orders, read prices, accept, and follow every stage — the same Pinpoint your team sees, for your systems. All amounts USD. Dates YYYY-MM-DD. Send your API key in the x-api-key header. Writes that create something take an Idempotency-Key header: the same key replays the first answer instead of creating twice. Poll /v1/events for changes; webhooks follow.' },
+    return { openapi: '3.0.3', info: { title: 'Pinpoint API', version: '1.0.0', description: 'Book door-to-door freight, upload products and purchase orders, read prices, accept, and follow every stage — the same Pinpoint your team sees, for your systems. All amounts USD. Dates YYYY-MM-DD. Send your API key in the x-api-key header. Writes that create something take an Idempotency-Key header: the same key replays the first answer instead of creating twice. Poll /v1/events for changes, or register a webhook (POST /v1/webhooks) and Pinpoint pushes them to you.\n\n**Webhooks.** Each delivery is a POST of `{ id, event, at, client, booking, data }` with headers `X-Pinpoint-Event`, `X-Pinpoint-Delivery` and `X-Pinpoint-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, t + "." + raw body)>`. Verify with the secret shown when the endpoint was created and reject a `t` older than five minutes. Reply 2xx within 10 seconds; anything else is retried after 1 m, 5 m, 30 m, 2 h and 12 h, then marked dead. Events: ' + EVENT_LIST + '.' },
       servers: [{ url: (process.env.API_PUBLIC_BASE || process.env.API_BASE || 'https://vasuida1.onrender.com') }], security: sec,
       components: { securitySchemes: { ApiKey: { type: 'apiKey', in: 'header', name: 'x-api-key' } }, schemas: { Address, Line, Pickup, BookingIn, Booking, Error: Err } },
       paths: {
@@ -232,6 +233,10 @@ module.exports = function mountPublicApi({ app, db, PORT, authenticateRequest, r
         '/v1/bookings/{ref}/documents': { get: { summary: 'Document checklist', parameters: [P('ref', '')], responses: { 200: R('', S({ documents: arr(S({ id: s(''), label: s(''), supplier: s(''), status: s('missing | uploaded | accepted | waived'), uploaded_at: s('') })) })), ...E } } },
         '/v1/bookings/{ref}/documents/{docId}': { post: { summary: 'Upload a document', parameters: [P('ref', ''), P('docId', 'from the checklist')], requestBody: { content: { 'application/json': { schema: S({ filename: s(''), content_type: s(''), content_base64: s('the file, base64; up to 20 MB') }, ['filename', 'content_base64']) } } }, responses: { 200: R('', S({ ok: b('') })), ...E } } },
         '/v1/pickups': { get: { summary: 'Every collection across live bookings', responses: { 200: R('', S({ tiles: S({ due_this_week: n(''), overdue: n(''), on_the_day_pct: n('') }), pickups: arr(S({ booking_ref: s(''), supplier: s(''), state: s('at_risk | booked | late | on_time | not_accepted'), ready_date: s(''), collected_at: s(''), days_vs_ready: n('') })) })), ...E } } },
+        '/v1/webhooks': { get: { summary: 'Your webhook endpoints and the last deliveries', responses: { 200: R('', S({ endpoints: arr(S({ id: s(''), url: s(''), events: arr(s('')), active: b(''), last_success_at: s(''), last_failure_at: s(''), failures: n('consecutive') })), events: arr(s('every event name')), deliveries: arr(S({ id: s(''), endpoint_id: s(''), event: s(''), booking_ref: s(''), client_ref: s(''), status: s('pending | ok | dead'), attempt: n(''), http_status: n(''), at: s(''), next_at: s('') })) })), ...E } },
+          post: { summary: 'Register an endpoint', description: 'https only. events: a list from the catalogue, or ["*"] for all. The secret in the reply is shown once.', requestBody: { content: { 'application/json': { schema: S({ url: s('', 'https://erp.example.com/pinpoint'), events: arr(s('')), description: s('') }, ['url']) } } }, responses: { 201: R('', S({ id: s(''), url: s(''), events: arr(s('')), secret: s('whsec_… — shown once') })), ...E } } },
+        '/v1/webhooks/{id}': { delete: { summary: 'Remove an endpoint', parameters: [P('id', '')], responses: { 200: R('', S({ ok: b('') })), ...E } } },
+        '/v1/webhooks/{id}/ping': { post: { summary: 'Send a ping event now', parameters: [P('id', '')], responses: { 200: R('the delivery result', S({ status: s(''), http_status: n(''), response: s(''), attempt: n('') })), ...E } } },
         '/v1/events': { get: { summary: 'What changed since', description: 'Every status change and note across your bookings, oldest first. Store next_since and pass it as since next time.', parameters: [P('since', 'ISO time (default: 7 days ago)', 'query'), P('limit', '≤500', 'query')], responses: { 200: R('', S({ since: s(''), next_since: s(''), count: n(''), events: arr(S({ at: s(''), booking_ref: s(''), client_ref: s(''), by: s(''), from: s(''), to: s(''), detail: s('') })) })), ...E } } },
       } };
   }

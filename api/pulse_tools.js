@@ -932,6 +932,23 @@ module.exports = function makePulseTools(deps) {
         return { ok: true, receipt: `PO ${rec.po} is back in ${isoWeek(rec.from)}` };
       },
     },
+    // ── Drop 9b: what the API and webhooks did (VelOzity admins) ──
+    {
+      name: 'get_api_activity',
+      description: 'VelOzity only: what a client\'s own systems did through the Pinpoint API — calls in the last 24 h by key and by path, errors, and the webhook deliveries (ok, pending, dead) with the endpoints and their last success / failure. Use for "is Shelfbot\'s integration working", "are their webhooks failing", "what did the API do today".',
+      input_schema: { type: 'object', properties: { client: { type: 'string', description: 'client code (defaults to the active client)' }, hours: { type: 'integer', description: 'window, default 24' } } },
+      tier: 'read', roles: ['admin'], internalOnly: true,
+      async run(a, ctx) {
+        const c = String(a.client || ctx.client || '').toUpperCase(); if (!c) return { error: 'which client?' };
+        const h = Math.max(1, Math.min(168, Number(a.hours) || 24)); const since = new Date(Date.now() - h * 3600000).toISOString();
+        const r = await callRoute(ctx, 'GET', `/clients/${encodeURIComponent(c)}/api-keys`); if (!r.ok) return { error: r.error };
+        const w = await callRoute(ctx, 'GET', `/clients/${encodeURIComponent(c)}/webhooks`); const dl = w.ok ? (w.data.deliveries || []) : [];
+        const calls = (r.data.calls || []).filter(x => x.at >= since); const byPath = {}; for (const x of calls) { const k = x.method + ' ' + String(x.path).replace(/\/(BK-[\w-]+|bk_\w+|[0-9a-f]{16,})\b/g, '/{ref}').split('?')[0]; byPath[k] = byPath[k] || { calls: 0, errors: 0 }; byPath[k].calls++; if (x.status >= 400) byPath[k].errors++; }
+        return { client: c, window_hours: h, sandbox: r.data.sandbox, keys: (r.data.keys || []).map(k => ({ name: k.name, scopes: k.scopes, last_used: k.last_used_at, revoked: !!k.revoked_at })), calls_24h: r.data.calls_24h, calls_in_window: calls.length, errors_in_window: calls.filter(x => x.status >= 400).length, by_path: byPath,
+          webhooks: w.ok ? (w.data.endpoints || []).map(e => ({ url: e.url, events: e.events, active: e.active, last_success: e.last_success_at, last_failure: e.last_failure_at, failures_in_a_row: e.failures })) : [],
+          deliveries: { ok: dl.filter(d => d.status === 'ok').length, pending: dl.filter(d => d.status === 'pending').length, dead: dl.filter(d => d.status === 'dead').length, last: take(dl, 10).map(d => ({ event: d.event, ref: d.ref, status: d.status, http: d.http_status, at: d.at, tries: d.attempt })) } };
+      },
+    },
     // ── Drop 8b: Pulse acts on the bookings world — every one proposes, waits for a yes, writes once, and can be undone where the route allows ──
     {
       name: 'move_pos',

@@ -28,7 +28,8 @@ const writeOpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: Number(process.env.RL_WRITE_MAX) || 50,
   keyGenerator: byUser,
-  validate: { keyGeneratorIpFallback: false },   // the fallback is the library's own IP key where it exists
+  // v8 of the library warns when a custom key generator may fall back to an IPv6 address without its own helper; ours uses that helper where it exists. Older versions do not know the flag and would log a validation error for naming it.
+  validate: typeof ipKeyGenerator === 'function' ? { keyGeneratorIpFallback: false } : undefined,
   message: { error: 'Too many write operations, please slow down' },
   skip: (req) => {
     const role = req.auth?.orgRole;
