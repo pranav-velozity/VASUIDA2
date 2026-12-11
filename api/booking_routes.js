@@ -221,10 +221,22 @@ module.exports = function mountBookings(deps) {
     // A price exists for VelOzity from the moment it is set; the client sees it only once it is released to them.
     if (o.status === 'quoted') { o.status = 'requested'; o.price_amount = null; o.price_note = null; o.quoted_at = null; o.quoted_by = null; } o.events = (o.events || []).filter(e => !['partner', 'internal-cost', 'internal-price', 'system'].includes(e.by_role)); return o; }
   function event(client, bid, w, from, to, detail) { db.prepare('INSERT INTO booking_event (id, booking_id, client_id, at, by_user, by_role, from_status, to_status, detail) VALUES (?,?,?,?,?,?,?,?,?)').run(id('bke'), bid, client, now(), w.user, w.role, from, to, detail || null); }
+  // Reference: <client code>-<yymm>-<nnn>, e.g. SHB-2612-001. The code is the client's invoice code (Finance → Clients),
+  // falling back to the first three letters of the client id. Counted per client and month; the loop guarantees the
+  // reference is unused by ANY client, so it is unique across Pinpoint even though the unique index is per client.
+  // References issued before client codes (BK-…) are left as they are.
+  function refCode(client) {
+    let code = null; try { const r = db.prepare('SELECT invoice_code FROM client WHERE id = ?').get(client); code = r && r.invoice_code; } catch (e) {}
+    code = String(code || String(client || '').replace(/[^A-Za-z]/g, '').slice(0, 3) || 'BK').toUpperCase().replace(/[^A-Z]/g, '');
+    return code || 'BK';
+  }
   function nextRef(client) {
     const d = new Date(); const ym = String(d.getUTCFullYear()).slice(2) + String(d.getUTCMonth() + 1).padStart(2, '0');
-    const n = db.prepare(`SELECT COUNT(*) n FROM booking WHERE client_id = ? AND ref LIKE ?`).get(client, `BK-${ym}-%`).n;
-    return `BK-${ym}-${String(n + 1).padStart(3, '0')}`;
+    const code = refCode(client);
+    let n = db.prepare(`SELECT COUNT(*) n FROM booking WHERE client_id = ? AND ref LIKE ?`).get(client, `${code}-${ym}-%`).n;
+    const used = db.prepare('SELECT 1 x FROM booking WHERE ref = ?');
+    for (let i = 0; i < 10000; i++) { const ref = `${code}-${ym}-${String(n + 1).padStart(3, '0')}`; if (!used.get(ref)) return ref; n++; }
+    throw new Error('could not allocate a booking reference');
   }
 
   // ── validation of the client's ask ──
