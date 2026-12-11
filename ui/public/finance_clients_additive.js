@@ -87,6 +87,9 @@
           <tr><td><select id="fc-ln-mode" style="height:30px;border:0.5px solid rgba(0,0,0,.16);border-radius:7px;font:inherit;font-size:12px;background:#fff"><option>Sea</option><option>Air</option></select></td><td><input id="fc-ln-o" placeholder="CNYTN" style="width:90px;text-align:left"></td><td><input id="fc-ln-d" placeholder="AUSYD" style="width:90px;text-align:left"></td><td class="r"><input id="fc-ln-days" type="number" min="1" max="90" placeholder="days"></td><td></td><td class="r"><button class="fc-btn" id="fc-ln-add" style="padding:4px 10px;font-size:11px">Add lane</button></td></tr>
         </tbody></table><div id="fc-lanes-msg" class="fc-msg"></div>
       </div>
+      ${isAdmin() ? `<div class="fc-card" id="fc-api"><h3>API · ${esc(cid)} <small>keys for this client's own systems: the same Pinpoint, without a person signed in. A key is shown once. <a href="${esc(apiBase())}/v1/docs" target="_blank" rel="noopener" style="color:${C.wine};font-weight:600">API reference ↗</a></small></h3>
+        <div id="fc-api-body" style="font-size:12.5px;color:${C.mute}">reading…</div>
+      </div>` : ''}
       ${isAdmin() ? `<div class="fc-card" id="fc-new"><h3>New client <small>stand one up exactly like an existing client: its pages, rules and mail set-up are copied; the Clerk organisation is mapped; the facility link decides which partner can see it. Preview first.</small></h3>
         <div class="fc-g">
           <div class="fc-f"><label>Client code</label><input id="fc-n-id" placeholder="SHELFBOT" maxlength="12" style="text-transform:uppercase"><div class="hint">2–12 characters, A–Z 0–9 _. Shown in the client switcher and on every record.</div></div>
@@ -118,8 +121,39 @@
       try { await req('/bookings/lanes', { method: 'PUT', body: JSON.stringify({ mode, origin_port: o, dest_port: d, transit_days: Number(v) }) }); _flash = ['fc-lanes-msg', `${o} → ${d} (${mode}) saved: ${v} days.`, 'ok']; await render(host); } catch (e) { msg('fc-lanes-msg', e.message, 'err'); } });
     g('fc-ln-q').oninput = (e) => { _q = e.target.value; const at = e.target.selectionStart; paint(); const n = g('fc-ln-q'); n.focus(); try { n.setSelectionRange(at, at); } catch (_) {} };
     if (g('fc-new')) wireNew(host, g, msg);
+    if (g('fc-api')) wireApi(cid, g, msg);
     g('fc-ln-add').onclick = async () => { const o = g('fc-ln-o').value.trim().toUpperCase(), d = g('fc-ln-d').value.trim().toUpperCase(), days = Number(g('fc-ln-days').value); if (!o || !d || !days) return msg('fc-lanes-msg', 'Origin, destination and days, please.', 'err');
       try { await req('/bookings/lanes', { method: 'PUT', body: JSON.stringify({ mode: g('fc-ln-mode').value, origin_port: o, dest_port: d, transit_days: days }) }); _flash = ['fc-lanes-msg', `${o} → ${d} added.`, 'ok']; await render(host); } catch (e) { msg('fc-lanes-msg', e.message, 'err'); } };
+  }
+  // ── API keys (admin): issue, reveal once, revoke; sandbox; the last calls ──
+  async function wireApi(cid, g, msg) {
+    const body = g('fc-api-body'); let reveal = null;
+    const paint = async () => {
+      let d; try { d = await req('/clients/' + encodeURIComponent(cid) + '/api-keys'); } catch (e) { body.innerHTML = `<span style="color:${C.wine}">${esc(e.message)}</span>`; return; }
+      const when = (t) => t ? String(t).slice(0, 16).replace('T', ' ') : '—';
+      body.innerHTML = `
+        ${reveal ? `<div style="border:1px solid ${C.wine};border-radius:10px;padding:12px 14px;margin-bottom:12px;background:#fff"><div style="font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:${C.wine};font-weight:700">New key — copy it now, it will not be shown again</div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><code style="flex:1;font-size:12.5px;word-break:break-all;color:${C.ink}">${esc(reveal.key)}</code><button class="fc-btn" data-copy>Copy</button><button class="fc-btn" data-done>Done</button></div></div>` : ''}
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:10px">
+          <label class="fc-sw" style="text-transform:none;letter-spacing:0;font-size:12.5px;font-weight:500;color:${C.ink}"><input type="checkbox" data-sandbox ${d.sandbox ? 'checked' : ''}> Sandbox <span style="color:${C.mute};font-weight:400">· no mail leaves Pinpoint for this client — for a developer's test client, never a live one</span></label>
+          <span style="margin-left:auto;color:${C.dim}">${d.calls_24h} call${d.calls_24h === 1 ? '' : 's'} in 24 h</span>
+        </div>
+        <table class="fc-t" style="width:100%"><thead><tr style="text-align:left;color:${C.mute};font-weight:600"><th>Key</th><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>
+          ${(d.keys || []).map(k => `<tr style="${k.revoked_at ? 'opacity:.5' : ''}"><td><code style="font-size:11.5px">${esc(k.prefix)}</code></td><td>${esc(k.name)}</td><td>${esc(k.scopes.join(', '))}</td><td>${when(k.created_at)}</td><td>${when(k.last_used_at)}</td><td style="text-align:right">${k.revoked_at ? `<small style="color:${C.dim}">revoked ${when(k.revoked_at)}</small>` : `<button class="fc-btn" data-revoke="${esc(k.id)}">Revoke</button>`}</td></tr>`).join('') || `<tr><td colspan="6" style="color:${C.dim}">no keys yet</td></tr>`}
+        </tbody></table>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
+          <input data-name placeholder="Key name (e.g. ERP integration)" style="height:32px;flex:1;min-width:200px;border:0.5px solid rgba(0,0,0,.16);border-radius:8px;padding:0 10px;font:inherit;font-size:12.5px">
+          <label class="fc-sw" style="text-transform:none;letter-spacing:0;font-size:12px;color:${C.ink}"><input type="checkbox" data-write checked> can write</label>
+          <button class="fc-btn wine" data-issue>Issue key</button>
+        </div>
+        ${(d.calls || []).length ? `<details style="margin-top:12px"><summary style="cursor:pointer;color:${C.mute};font-size:12px">Last ${d.calls.length} calls</summary><table class="fc-t" style="margin-top:6px"><tbody>${d.calls.map(c => `<tr><td style="color:${C.dim};white-space:nowrap">${when(c.at)}</td><td><code style="font-size:11px">${esc(c.method)} ${esc(c.path)}</code></td><td style="text-align:right;color:${c.status >= 400 ? C.wine : C.mute}">${c.status} · ${c.ms} ms</td></tr>`).join('')}</tbody></table></details>` : ''}`;
+      body.querySelector('[data-issue]').onclick = async () => { const name = body.querySelector('[data-name]').value.trim() || 'API key'; const scopes = body.querySelector('[data-write]').checked ? ['read', 'write'] : ['read'];
+        try { reveal = await req('/clients/' + encodeURIComponent(cid) + '/api-keys', { method: 'POST', body: JSON.stringify({ name, scopes }) }); await paint(); } catch (e) { msg('fc-n-msg', e.message, 'err'); } };
+      body.querySelectorAll('[data-revoke]').forEach(b => { b.onclick = async () => { if (!confirm('Revoke this key? Systems using it stop working at once.')) return; try { await req('/clients/' + encodeURIComponent(cid) + '/api-keys/' + b.dataset.revoke, { method: 'DELETE' }); await paint(); } catch (e) { msg('fc-n-msg', e.message, 'err'); } }; });
+      const sb = body.querySelector('[data-sandbox]'); sb.onchange = async () => { try { await req('/clients/' + encodeURIComponent(cid) + '/sandbox', { method: 'PUT', body: JSON.stringify({ on: sb.checked }) }); } catch (e) { sb.checked = !sb.checked; msg('fc-n-msg', e.message, 'err'); } };
+      const cp = body.querySelector('[data-copy]'); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(reveal.key); cp.textContent = 'Copied'; } catch (_) {} };
+      const dn = body.querySelector('[data-done]'); if (dn) dn.onclick = () => { reveal = null; paint(); };
+    };
+    await paint();
   }
   // ── New client (admin): template → preview → create, through /ops/provision-client ──
   let _tpl = null;
