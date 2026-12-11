@@ -92,7 +92,8 @@
       </div>` : ''}
       ${isAdmin() ? `<div class="fc-card" id="fc-new"><h3>New client <small>stand one up exactly like an existing client: its pages, rules and mail set-up are copied; the Clerk organisation is mapped; the facility link decides which partner can see it. Preview first.</small></h3>
         <div class="fc-g">
-          <div class="fc-f"><label>Client code</label><input id="fc-n-id" placeholder="SHELFBOT" maxlength="12" style="text-transform:uppercase"><div class="hint">2–12 characters, A–Z 0–9 _. Shown in the client switcher and on every record.</div></div>
+          <div class="fc-f"><label>Client id</label><input id="fc-n-id" placeholder="SHELFBOT" maxlength="12" style="text-transform:uppercase"><div class="hint">2–12 characters, A–Z 0–9 _. Shown in the client switcher and on every record.</div></div>
+          <div class="fc-f"><label>Short code</label><input id="fc-n-code" placeholder="SHB" maxlength="4" style="text-transform:uppercase"><div class="hint">2–4 letters. Prefixes every booking reference and invoice number (SHB-2612-001). Set once; must differ from every other client's.</div></div>
           <div class="fc-f"><label>Name</label><input id="fc-n-name" placeholder="Shelfbot"><div class="hint">As it reads on the page and in mail.</div></div>
           <div class="fc-f"><label>Clerk organisation id</label><input id="fc-n-org" placeholder="org_…"><div class="hint">Create the organisation in Clerk first; its id is on the organisation's page.</div></div>
           <div class="fc-f"><label>Client recipients</label><input id="fc-n-cli" placeholder="buyer@client, planner@client"><div class="hint">Who gets price-ready, revisions and the digest. Required — a client never borrows another client's addresses.</div></div>
@@ -188,15 +189,17 @@
       pv.innerHTML = ''; create.disabled = true; };
     await loadTpl('GRBA'); if (_tpl && !_tpl.exists && (_tpl.clients || []).length) { from.value = _tpl.clients[0].id; await loadTpl(from.value); }   // no GRBA here: start from the first client
     from.onchange = () => loadTpl(from.value);
-    const body = () => ({ client_id: g('fc-n-id').value.trim().toUpperCase(), name: g('fc-n-name').value.trim(), clerk_org_id: g('fc-n-org').value.trim(), client_to: g('fc-n-cli').value.trim(), copy_from: from.value, facilities: [...fac.querySelectorAll('[data-fac]:checked')].map(i => i.getAttribute('data-fac')), sort_order: _tpl && _tpl.next_sort_order });
-    ['fc-n-id', 'fc-n-name', 'fc-n-org', 'fc-n-cli'].forEach(id => g(id).addEventListener('input', () => { create.disabled = true; }));
+    const codeEl = g('fc-n-code'); let codeTouched = false; codeEl.addEventListener('input', () => { codeTouched = !!codeEl.value.trim(); });
+    g('fc-n-id').addEventListener('input', () => { if (!codeTouched) codeEl.value = g('fc-n-id').value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3); });
+    const body = () => ({ client_id: g('fc-n-id').value.trim().toUpperCase(), code: codeEl.value.trim().toUpperCase(), name: g('fc-n-name').value.trim(), clerk_org_id: g('fc-n-org').value.trim(), client_to: g('fc-n-cli').value.trim(), copy_from: from.value, facilities: [...fac.querySelectorAll('[data-fac]:checked')].map(i => i.getAttribute('data-fac')), sort_order: _tpl && _tpl.next_sort_order });
+    ['fc-n-id', 'fc-n-code', 'fc-n-name', 'fc-n-org', 'fc-n-cli'].forEach(id => g(id).addEventListener('input', () => { create.disabled = true; }));
     g('fc-n-preview-btn').onclick = async () => {
       msg('fc-n-msg', '', ''); pv.innerHTML = '';
       try { const p = await req('/ops/provision-client/preview', { method: 'POST', body: JSON.stringify(body()) });
         if (!p.client_to) p.errs = (p.errs || []).concat(['client recipients: at least one e-mail address']);
         const li = (arr) => arr.length ? arr.map(esc).join(', ') : '—';
         pv.innerHTML = `<div style="border:0.5px solid ${C.line};border-radius:10px;padding:12px 14px;font-size:12px;line-height:1.6">
-          ${p.errs && p.errs.length ? `<div style="color:${C.wine};font-weight:600">${p.errs.map(esc).join('<br>')}</div>` : `<div><b>${esc(p.client_id)}</b> — ${esc(p.name)} · Clerk ${esc(p.org)}${p.already && p.already.client ? ` <span style="color:${C.wine}">(client already exists — nothing is overwritten)</span>` : ''}</div>`}
+          ${p.errs && p.errs.length ? `<div style="color:${C.wine};font-weight:600">${p.errs.map(esc).join('<br>')}</div>` : `<div><b>${esc(p.client_id)}</b> · code ${esc(p.code || '—')} — ${esc(p.name)} · Clerk ${esc(p.org)}${p.already && p.already.client ? ` <span style="color:${C.wine}">(client already exists — nothing is overwritten)</span>` : ''}</div>`}
           <div><b>Pages &amp; capabilities</b> (from ${esc(p.copy_from || 'the form')}): ${li(p.caps || [])}</div>
           <div><b>Facilities</b>: ${li(p.facilities || [])}${p.partners_gaining_access && p.partners_gaining_access.length ? ` · <span style="color:#B07000">partner organisations that will see this client: ${li(p.partners_gaining_access)}</span>` : ' · no partner organisation sees this client yet'}</div>
           ${p.copied ? `<div><b>Rules copied</b>: ${p.copied.rules.length} · <b>Mail</b>: ${p.copied.mail ? 'sender, VelOzity inbox and partner copied' : 'sender and VelOzity inbox from the environment; partner not set'} · <b>client recipients</b>: ${esc(p.client_to || '—')}</div>` : ''}

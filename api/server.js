@@ -17991,6 +17991,10 @@ function provisionPlan(b) {
   const errs = [];
   if (copyFrom && !tpl) errs.push('copy_from: no client ' + copyFrom);
   if (!/^[A-Z0-9_]{2,12}$/.test(client_id)) errs.push('client_id must be 2-12 characters, A-Z 0-9 _');
+  // Short code: prefixes booking references and invoice numbers (SHB-2612-001). Unique across clients, set once.
+  const code = (String(b.code || '').trim() || client_id.replace(/[^A-Z]/g, '').slice(0, 3)).toUpperCase();
+  if (!/^[A-Z]{2,4}$/.test(code)) errs.push('code must be 2-4 letters A-Z');
+  else { const taken = db.prepare('SELECT id FROM client WHERE invoice_code=? AND id<>?').get(code, client_id); if (taken) errs.push(`code ${code} is already ${taken.id}'s`); }
   if (!name) errs.push('name is required');
   if (!/^org_[A-Za-z0-9]+$/.test(org)) errs.push('clerk_org_id must look like org_...');
   if (!facilities.length) errs.push('at least one facility is required');
@@ -18013,7 +18017,7 @@ function provisionPlan(b) {
   // The new client's own recipients: never borrowed from another client, so they are asked for here.
   const client_to = (typeof parseEmailList === 'function' ? parseEmailList(b.client_to || '') : String(b.client_to || '').split(/[,;\s]+/).filter(Boolean)).join(', ');
   if (b.client_to && !client_to) errs.push('client_to: no valid e-mail address');
-  return { client_id, name, org, facilities, caps, errs, copy_from: copyFrom, copied, client_to: client_to || null,
+  return { client_id, name, org, code, facilities, caps, errs, copy_from: copyFrom, copied, client_to: client_to || null,
            already: { client: !!existingClient, org: !!existingOrg, client_mapped_to_another_org: !!(orgTaken && orgTaken.clerk_org_id !== org) },
            partners_gaining_access: [...new Set(partnersAffected)] };
 }
@@ -18027,6 +18031,7 @@ app.get('/ops/provision-client/template', authenticateRequest, requireRole(['adm
     res.json({ from, exists: !!db.prepare('SELECT 1 x FROM client WHERE id=?').get(from), capabilities: caps, facilities: facs,
       all_facilities: db.prepare('SELECT code, name, country FROM facility ORDER BY code').all(),
       clients: db.prepare("SELECT id, name FROM client WHERE kind='client' AND active=1 ORDER BY sort_order, id").all(),
+      codes_in_use: db.prepare("SELECT id, invoice_code code FROM client WHERE invoice_code IS NOT NULL AND invoice_code<>''").all(),
       next_sort_order: (db.prepare("SELECT MAX(sort_order) m FROM client WHERE kind='client'").get().m || 80) + 10 });
   } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
 });
@@ -18048,8 +18053,9 @@ app.post('/ops/provision-client', authenticateRequest, requireRole(['admin']), r
     if (p.errs.length) return res.status(400).json({ error: 'invalid', details: p.errs });
 
     db.transaction(() => {
-      db.prepare(`INSERT OR IGNORE INTO client (id,name,kind,sort_order) VALUES (?,?,?,?)`)
-        .run(p.client_id, p.name, 'client', Number(b.sort_order) || 90);
+      db.prepare(`INSERT OR IGNORE INTO client (id,name,kind,sort_order,invoice_code) VALUES (?,?,?,?,?)`)
+        .run(p.client_id, p.name, 'client', Number(b.sort_order) || 90, p.code);
+      db.prepare(`UPDATE client SET invoice_code=? WHERE id=? AND (invoice_code IS NULL OR invoice_code='')`).run(p.code, p.client_id);
       db.prepare(`INSERT OR IGNORE INTO org_map (clerk_org_id,org_name,org_type,client_id) VALUES (?,?,?,?)`)
         .run(p.org, p.name, 'client', p.client_id);
       for (const f of p.facilities)
@@ -20173,6 +20179,9 @@ try {
   if (!rc.includes('gst_free'))       db.exec("ALTER TABLE client_rate ADD COLUMN gst_free INTEGER NOT NULL DEFAULT 0");
   const cc = db.prepare("PRAGMA table_info(client)").all().map(c => c.name);
   if (!cc.includes('invoice_code'))   db.exec("ALTER TABLE client ADD COLUMN invoice_code TEXT");
+  // The client code also prefixes booking references (SHB-2612-001), so every client gets one explicitly.
+  for (const [id, code] of [['GRBA', 'GRB'], ['SHELFBOT', 'SHB']])
+    db.prepare(`UPDATE client SET invoice_code=? WHERE id=? AND (invoice_code IS NULL OR invoice_code='')`).run(code, id);
 } catch (e) { console.error('[rates:schema]', e.message); }
 
 // Quantity sources a template line can draw on. Each needs a query, so the set is
