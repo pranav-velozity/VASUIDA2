@@ -19,6 +19,8 @@
 const crypto = require('crypto');
 
 module.exports = function mountWebhooks({ app, db, PORT, authenticateRequest, requireRole, requireInternalOrg, curClient, log }) {
+  const hooks = { priceReader: null };   // set by the booking routes once they exist: (client, bookingId) → { options, recommendation, … }
+  const warnLog = (m) => (log || console).warn && (log || console).warn('[webhooks] ' + m);
   const L = log || console; const now = () => new Date().toISOString(); const str = (v) => (v == null ? '' : String(v)).trim();
   const TICK = Number(process.env.WEBHOOK_TICK_MS) || 15000;
   const BACKOFF_MIN = [1, 5, 30, 120, 720];   // minutes between attempts; after the last, dead
@@ -45,7 +47,9 @@ module.exports = function mountWebhooks({ app, db, PORT, authenticateRequest, re
     const b = db.prepare('SELECT id, ref, client_ref, status, mode, load_type, need_by_date, units, cartons, cbm, weight_kg, price_amount, price_currency, released_at, accepted_at, confirmed_at, cancelled_at, cancelled_reason AS cancel_reason, updated_at FROM booking WHERE id = ? AND client_id = ?').get(bookingId, client);
     if (!b) return null;
     const out = { id: b.id, ref: b.ref, client_ref: b.client_ref || null, status: b.status === 'quoted' ? 'requested' : b.status, mode: b.mode, load_type: b.load_type, need_by_date: b.need_by_date, units: b.units, cartons: b.cartons, cbm: b.cbm, weight_kg: b.weight_kg, updated_at: b.updated_at };
-    if (['released', 'confirmed'].includes(b.status) && b.price_amount != null) out.price = { amount: b.price_amount, currency: b.price_currency || 'USD', released_at: b.released_at || null, accepted_at: b.accepted_at || null };
+    if (['released', 'confirmed'].includes(b.status) && b.price_amount != null) { out.price = { amount: b.price_amount, currency: b.price_currency || 'USD', released_at: b.released_at || null, accepted_at: b.accepted_at || null };
+      // the options, Pulse's note and each price's basis ride along, exactly as /v1/bookings/{ref}/price gives them
+      try { const pr = hooks.priceReader ? hooks.priceReader(client, bookingId) : null; if (pr) Object.assign(out.price, pr); } catch (e) { warnLog('price reader: ' + e.message); } }
     if (b.cancelled_at) { out.cancelled_at = b.cancelled_at; out.cancel_reason = b.cancel_reason || null; }
     return out;
   }
@@ -167,5 +171,5 @@ module.exports = function mountWebhooks({ app, db, PORT, authenticateRequest, re
   app.delete('/v1/webhooks/:hid', authenticateRequest, (req, res) => { const c = v1client(req, res); if (!c) return; if (!writeScope(req, res)) return; res.json({ ok: remove(c, req.params.hid) }); });
   app.post('/v1/webhooks/:hid/ping', authenticateRequest, async (req, res) => { const c = v1client(req, res); if (!c) return; const r = await ping(c, req.params.hid); if (!r) return res.status(404).json({ error: 'not_found' }); res.json(r); });
 
-  return { emit, tick, EVENTS, sign, _internals: { mapEvent, tailBookings, tailStages, deliver } };
+  return { emit, tick, EVENTS, sign, hooks, _internals: { mapEvent, tailBookings, tailStages, deliver } };
 };
