@@ -607,6 +607,10 @@ function iconContainer() {
     weD.setUTCDate(weD.getUTCDate() + 6);
     const from = `${ws}T00:00:00.000Z`;
     const to = `${isoDate(weD)}T23:59:59.999Z`;
+    // One row per PO × mobile bin with the unit count (qty): computeVASStatus sums qty and the carton stats read
+    // po + mobile_bin, so the aggregate serves both. Raw records were capped at 65,000 a page, which a busy week
+    // exceeds — the Control Tower then showed the cap as "applied". Fall back to raw records on an older server.
+    try { const r = await api(`/records/agg?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&status=complete`); if (r && Array.isArray(r.rows)) return r.rows; } catch {}
     try { const r = await api(`/records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&status=complete&limit=65000`); const a = asArray(r); if (a && a.length) return a; } catch {}
     try { const r = await api(`/records?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=65000`); return asArray(r); } catch {}
     return [];
