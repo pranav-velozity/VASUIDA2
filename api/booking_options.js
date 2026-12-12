@@ -229,13 +229,13 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
     const t = now();
     if (which !== 'client') {
       let txt = await ask(`You are Pulse, VelOzity's operations AI, writing for VelOzity's pricing desk (admins only; the client never sees this). Three to five sentences, plain words, no greeting, no hedging. Say which option the client will most likely choose and why, how each cost compares with the lane, where there is room for more margin without hurting the client's result, and what to hold back if anything. Be biased toward VelOzity's profitability.\n\n${facts}`, 320);
-      if (txt && (txt.length < 40 || /^NO_TOOL|^\{/.test(txt))) txt = null;   // not prose: the fallback says what the numbers say
+      if (txt && (txt.length < 40 || /^NO_TOOL|^\{|You are Pulse|tools=/.test(txt))) txt = null;   // not prose: the fallback says what the numbers say
       db.prepare('UPDATE booking SET pulse_note_internal = ?, pulse_noted_at = ? WHERE id = ?').run(txt || fallbackInternal(b, opts, ins), t, b.id);
     }
     if (which !== 'internal' && !b.pulse_note_client_edited) {
       const rec = opts.find(o => o.recommended);
       const txt = rec && rec.price_amount != null ? await ask(`You are Pulse, VelOzity's operations AI, writing a short note to the client's supply-chain team that accompanies ${opts.length > 1 ? 'their options' : 'their price'}. Two or three sentences, plain words, no greeting, no hedging. Recommend "${rec.label}" and say why in THEIR terms: when it lands against the date they need the goods, what it saves or costs against the other options, and what history on this lane says about reliability if there is any. Never mention cost, margin, a forwarder, a partner, or any company other than VelOzity. Say "price", never "sell" or "quote". If another option is the right call under a condition (the date moves, budget), say so in one clause.\n\n${facts}`, 220) : null;
-      const out = txt && txt.length >= 40 && !/^NO_TOOL|^\{/.test(txt) && !/\b(margin|cost|forwarder|partner|kerry|sell|quote)\b/i.test(txt) ? txt : fallbackClient(b, opts);
+      const out = txt && txt.length >= 40 && !/^NO_TOOL|^\{|You are Pulse|tools=/.test(txt) && !/\b(margin|cost|forwarder|partner|kerry|sell|quote)\b/i.test(txt) ? txt : fallbackClient(b, opts);
       db.prepare('UPDATE booking SET pulse_note_client = ?, pulse_noted_at = ? WHERE id = ?').run(out, t, b.id);
     }
   }

@@ -19,7 +19,7 @@
    Internals: ensure(client, b) creates the checklist; summary(client, bookingId) → counts for timelines  */
 'use strict';
 
-module.exports = function ({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient }) {
+module.exports = function ({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan, getAnthropic, ops, who }) {
   const multer = require('multer');
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
   db.exec(`
@@ -47,11 +47,12 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     certificate_of_origin: ['Certificate of origin', 'for the free-trade rate (ChAFTA, AANZFTA…); without it full duty applies'],
     packing_declaration: ['Packing declaration', 'Australian quarantine: what the goods are packed in, timber or not'],
     fumigation_certificate: ['Fumigation certificate', 'only if timber packaging / pallets are used'],
-    bill_of_lading: ['Bill of lading / air waybill', 'issued by the carrier; the partner supplies it'],
+    bill_of_lading: ['Bill of lading / air waybill', 'issued by the carrier once the goods are on board'],
     msds: ['Safety data sheet (SDS)', 'for chemicals, aerosols, batteries, supplements'],
     import_permit: ['Import permit', 'food, supplements and some animal/plant products need one before arrival'],
     conformity: ['Declaration of conformity', 'electrical and electronic goods — Australian safety / EMC'],
     test_report: ['Test report', 'toys, children’s products, cosmetics'],
+    arrival_notice: ['Arrival notice / delivery order', 'from the carrier before arrival, needed for clearance and delivery'],
   };
   const FAMILY = { apparel: ['dress', 'top', 'knit', 'outerwear', 'bottoms', 'swim', 'active'], footwear: ['shoes'], accessories: ['bag', 'accessory'], other: ['other'] };
   function checklistFor(b) {
@@ -106,28 +107,89 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
       const r = l.email ? await mail(l.email, `Documents needed for ${b.ref} — ${l.supplier_name}`, pageShellMail(`${b.ref} — shipping documents`, body), `Upload documents for ${b.ref}: ${l.url}`, client) : { skipped: true, reason: 'no supplier e-mail on the address' };
       sent.push({ ...l, mail: r.id ? 'sent' : r.skipped ? 'skipped: ' + r.reason : 'failed' });
     }
-    if (cfg.internal_to) await mail(cfg.internal_to, `Document links for ${b.ref}`, pageShellMail(`${b.ref} — supplier document links`, `<p style="font-size:13px;">Sent at ${esc(now().slice(0, 16).replace('T', ' '))}. Forward a link if the supplier did not get it.</p><ul style="font-size:12px;">${sent.map(x => `<li><b>${esc(x.supplier_name)}</b> — ${esc(x.mail)}<br><a href="${esc(x.url)}">${esc(x.url)}</a></li>`).join('')}</ul>`), `Document links for ${b.ref}`, client);
+    await linksMail(client, b, sent);
     event(client, b.id, who || { user: null, role: 'system' }, b.status, b.status, `document links sent: ${sent.map(x => x.supplier_name + ' ' + x.mail).join('; ')}`);
     return sent;
+  }
+  // the VelOzity inbox gets every owner's link once, with how the ask went — forward one if an owner did not get it
+  async function linksMail(client, b, sent) {
+    const cfg = mailCfg(client); if (!cfg.internal_to) return null; const CL = clock(); const list = sent.slice();
+    try { if (b.status === 'confirmed' && rows(client, b.id).some(d => !d.pickup_id)) list.push({ supplier_name: cfg.partner_name || 'Partner', url: CL.partnerUrl(client, b), mail: cfg.partner_to ? (sent.find(x => x.owner === 'partner') || {}).mail || 'sent' : 'skipped: no partner recipients for this client' }); } catch (_) {}
+    return mail(cfg.internal_to, `Document links for ${b.ref}`, pageShellMail(`${b.ref} — document links`, `<p style="font-size:13px;">Sent at ${esc(now().slice(0, 16).replace('T', ' '))}. Each owner's link, and whether they got it; forward one if not. Pinpoint reminds and chases from here on the dates on the booking.</p><ul style="font-size:12px;">${list.map(x => `<li><b>${esc(x.supplier_name)}</b> — ${esc(x.mail)}<br><a href="${esc(x.url)}">${esc(x.url)}</a></li>`).join('')}</ul>`), `Document links for ${b.ref}`, client);
   }
   const pageShellMail = (title, body) => `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1C1C1E;max-width:640px;"><div style="font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#990033;font-weight:700;margin-bottom:8px;">VelOzity Pinpoint · Documents</div><h2 style="font-size:17px;margin:0 0 12px;">${esc(title)}</h2>${body}<p style="font-size:11px;color:#8E8E93;margin-top:18px;">Sent by Pinpoint. Reply to your VelOzity contact, not to this address.</p></div>`;
 
   const router = express.Router();
   function supplierLookup(t) { const tok = db.prepare('SELECT * FROM booking_token WHERE token = ? AND purpose LIKE ?').get(str(t), 'supplier_docs:%'); if (!tok) return { error: 'invalid' }; if (tok.expires_at < now()) return { error: 'expired' }; const b = load(tok.client_id, tok.booking_id); if (!b) return { error: 'invalid' }; return { tok, b, pickup_id: tok.purpose.split(':')[1] }; }
-  function supplierPage(look, note) {
-    const { b, pickup_id, tok } = look; const p = b.pickups.find(x => x.id === pickup_id) || b.pickups[0] || {}; const docs = rows(b.client_id, b.id).filter(d => d.pickup_id === p.id);
-    const pill = (d) => d.status === 'accepted' ? '<span style="color:#4A6A00;font-weight:600">✓ accepted</span>' : d.status === 'uploaded' ? `<span style="color:#4A6A00;font-weight:600">✓ received</span> <span class="muted">${esc(d.file_name || '')}</span>` : d.status === 'waived' ? '<span class="muted">not needed</span>' : d.required ? '<span style="color:#990033;font-weight:600">needed</span>' : '<span class="muted">if you have it</span>';
-    const list = docs.map(d => `<tr><td><b>${esc(d.label)}</b><div class="muted">${esc(d.hint || '')}</div><div style="margin-top:4px">${pill(d)}</div></td><td style="width:260px">${d.status === 'waived' ? '' : `<form method="post" action="${esc(apiBase() + '/bookings/supplier')}" enctype="multipart/form-data"><input type="hidden" name="token" value="${esc(tok.token)}"><input type="hidden" name="doc_id" value="${esc(d.id)}"><input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.docx" required style="margin-top:0"><button type="submit" style="margin-top:6px;padding:8px 14px;font-size:12px">${d.status === 'uploaded' || d.status === 'accepted' ? 'Replace' : 'Upload'}</button></form>`}</td></tr>`).join('');
+  // the owner's page: the documents that are theirs, what is due when, upload or "not applicable"; the partner also
+  // records the container / bill of lading here, which starts tracking
+  function ownerPage(look, note, owner) {
+    const { b, pickup_id, tok } = look; const CLOCK = clock(); try { CLOCK.plan(b.client_id, b); } catch (_) {}
+    const p = owner === 'supplier' ? (b.pickups.find(x => x.id === pickup_id) || b.pickups[0] || {}) : null;
+    const all = rows(b.client_id, b.id); const docs = owner === 'supplier' ? all.filter(d => d.pickup_id === p.id) : all.filter(d => !d.pickup_id);
+    const t = now().slice(0, 10); const dmy = (v) => { if (!v) return ''; const d = new Date(String(v).slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? String(v) : d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }); };
+    const due = (d) => d.status !== 'missing' ? '' : d.due_told ? `<div style="margin-top:3px;font-size:12px;${d.due_told < t ? 'color:#B3261E;font-weight:600' : d.due_told <= addDaysYmd(t, 3) ? 'color:#7A5A00;font-weight:600' : 'color:#6E6E73'}">${d.due_told < t ? 'was due ' : 'due '}${esc(dmy(d.due_told))}</div>` : '';
+    const pill = (d) => d.status === 'accepted' ? '<span style="color:#4A6A00;font-weight:600">✓ accepted</span>' : d.status === 'uploaded' ? `<span style="color:#4A6A00;font-weight:600">✓ received</span> <span class="muted">${esc(d.file_name || '')}</span>` : d.status === 'waived' ? `<span class="muted">not applicable${d.waived_by === owner ? ' — you said so' : ''}${d.waived_reason ? ' · ' + esc(d.waived_reason) : ''}</span>` : '<span class="muted">not received yet</span>';
+    const post = owner === 'supplier' ? apiBase() + '/bookings/supplier' : apiBase() + '/bookings/partner-docs';
+    const list = docs.map(d => `<tr><td><b>${esc(d.label)}</b>${d.required ? '' : ' <span class="muted">if applicable</span>'}<div class="muted">${esc(d.hint || '')}</div><div style="margin-top:4px">${pill(d)}</div>${due(d)}</td><td style="width:280px">${d.status === 'waived' ? '' : `<form method="post" action="${esc(post)}" enctype="multipart/form-data" style="margin:0"><input type="hidden" name="token" value="${esc(tok.token)}"><input type="hidden" name="doc_id" value="${esc(d.id)}"><input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.docx,.xlsx" required style="margin-top:0"><button type="submit" style="margin-top:6px;padding:8px 14px">${d.status === 'missing' ? 'Upload' : 'Replace'}</button></form>${d.status === 'missing' ? `<form method="post" action="${esc(post)}/na" style="margin:6px 0 0"><input type="hidden" name="token" value="${esc(tok.token)}"><input type="hidden" name="doc_id" value="${esc(d.id)}"><input name="reason" placeholder="not applicable because…" maxlength="160" required style="margin-top:0;font-size:12px"><button type="submit" style="margin-top:6px;padding:6px 12px;background:#fff;color:#1C1C1E;border:.5px solid rgba(0,0,0,.25);font-size:12px">Not applicable</button></form>` : ''}`}</td></tr>`).join('');
     const req = docs.filter(d => d.required), done = req.filter(d => ['uploaded', 'accepted', 'waived'].includes(d.status)).length;
-    return pageShell(b.ref, `<div class="card"><h1>${esc(b.ref)} — shipping documents</h1><p class="muted">${esc((p.address && p.address.name) || 'Pickup')} · goods ready ${esc(p.ready_date || b.goods_ready_date || 'tbc')} · ${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''} · ${(b.units || 0).toLocaleString()} units</p>
-      <p style="font-size:13px"><b>${done} of ${req.length}</b> required documents received${done === req.length && req.length ? ' — thank you, nothing more is needed' : ''}. PDF or photos, up to 15 MB each. This link works until the goods sail; you can come back to it.</p>${note ? `<p style="font-size:13px;color:${note.ok ? '#4A6A00' : '#990033'}">${esc(note.text)}</p>` : ''}</div>
-      <div class="card"><table><tbody>${list}</tbody></table></div>`);
+    const head = owner === 'supplier' ? `${esc((p.address && p.address.name) || 'Pickup')} · goods ready ${esc(p.ready_date || b.goods_ready_date || 'tbc')}` : `${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment && b.equipment.length ? ' · ' + esc(b.equipment.map(e => `${e.qty} × ${e.size_ft}'`).join(', ')) : ''}${b.origin_port || b.dest_port ? ' · ' + esc([b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ')) : ''}`;
+    let linkCard = '';
+    if (owner === 'partner') {
+      const cons = (() => { try { return db.prepare(`SELECT reference, mbl, carrier, vessel FROM consignment WHERE booking_id = ? AND client_id = ? AND COALESCE(status,'') <> 'cancelled'`).all(b.id, b.client_id); } catch (_) { return []; } })(); const air = b.mode === 'Air';
+      linkCard = `<div class="card"><h1 style="font-size:16px">${air ? 'Air waybill' : 'Container and bill of lading'}</h1><p class="muted">${air ? 'The AWB number once the flight is booked.' : 'The container number and the master bill as soon as the carrier confirms — this starts tracking on Pinpoint, so the client sees the sailing without anyone chasing.'}</p>
+        ${cons.filter(c => c.reference || c.mbl).map(c => `<p style="font-size:13px;margin:6px 0"><b>${esc(c.reference || '')}</b>${c.mbl ? ' · MBL ' + esc(c.mbl) : ''}${c.carrier ? ' · ' + esc(c.carrier) : ''}${c.vessel ? ' · ' + esc(c.vessel) : ''} <span class="muted">· recorded</span></p>`).join('')}
+        <form method="post" action="${esc(post)}/link" style="margin:0"><input type="hidden" name="token" value="${esc(tok.token)}"><div class="g2"><div><label>${air ? 'AWB number' : 'Container number'}</label><input name="reference" placeholder="${air ? '176-12345675' : 'CMAU1234567'}"></div><div><label>${air ? 'Flight' : 'Master bill (MBL)'}</label><input name="${air ? 'vessel' : 'mbl'}" placeholder="${air ? 'CX 101' : 'COSU6301234560'}"></div></div><div class="g2"><div><label>Carrier</label><input name="carrier" placeholder="${air ? 'Cathay Pacific' : 'COSCO'}"></div><div><label>${air ? 'Carrier code' : 'Vessel'}</label><input name="${air ? 'scac' : 'vessel'}" placeholder="${air ? 'CX' : 'COSCO SHIPPING ARIES'}"></div></div><button type="submit">Record ${air ? 'the AWB' : 'container and MBL'}</button></form></div>`;
+    }
+    return pageShell(b.ref, `<div class="card"><h1>${esc(b.ref)} — ${owner === 'supplier' ? 'shipping documents' : 'documents and tracking'}</h1><p class="muted">${head}</p>
+      <p style="font-size:13px"><b>${done} of ${req.length}</b> required documents received${done === req.length && req.length ? ' — thank you, nothing more is needed' : ''}. PDF or photos, up to 15 MB each. Each document shows the date it is needed by; if one does not apply to this shipment, say so and VelOzity will check.</p>${note ? `<p style="font-size:13px;color:${note.ok ? '#4A6A00' : '#B3261E'};font-weight:600">${esc(note.text)}</p>` : ''}</div>
+      ${linkCard}<div class="card"><table><tbody>${list}</tbody></table></div>`);
   }
+  const supplierPage = (look, note) => ownerPage(look, note, 'supplier');
+  function partnerLookup(t) { const tok = db.prepare('SELECT * FROM booking_token WHERE token = ? AND purpose = ?').get(str(t), 'partner_docs'); if (!tok) return { error: 'invalid' }; if (tok.expires_at < now()) return { error: 'expired' }; const b = load(tok.client_id, tok.booking_id); if (!b) return { error: 'invalid' }; return { tok, b, pickup_id: null }; }
+  const back = (res, path, tok, q) => res.redirect(303, apiBase() + path + '?token=' + encodeURIComponent(tok) + '&' + q);
+  // the owner says a document does not apply: waived in their name; VelOzity sees who said so and can reset it
+  const addDaysYmd = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  function ownerNA(owner) { return (req, res) => {
+    const look = owner === 'supplier' ? supplierLookup(req.body && req.body.token) : partnerLookup(req.body && req.body.token); if (look.error) return res.status(404).send(pageShell('Link', `<div class="card"><h1>This link is not valid</h1></div>`));
+    const doc = db.prepare('SELECT * FROM booking_document WHERE id = ? AND booking_id = ?').get(str(req.body.doc_id), look.b.id); const path = owner === 'supplier' ? '/bookings/supplier' : '/bookings/partner-docs';
+    if (!doc || (owner === 'supplier' ? doc.pickup_id !== look.pickup_id : !!doc.pickup_id)) return back(res, path, look.tok.token, 'err=' + encodeURIComponent('That document is not yours to answer.'));
+    if (doc.status !== 'missing') return back(res, path, look.tok.token, 'err=' + encodeURIComponent('That document is already in.'));
+    const reason = str(req.body.reason).slice(0, 160) || 'not applicable'; const t = now();
+    db.prepare(`UPDATE booking_document SET status = 'waived', waived_at = ?, waived_by = ?, waived_reason = ?, updated_at = ? WHERE id = ?`).run(t, owner, reason, t, doc.id);
+    event(look.b.client_id, look.b.id, { user: null, role: owner }, look.b.status, look.b.status, `${doc.label}${doc.supplier_name ? ' (' + doc.supplier_name + ')' : ''} marked not applicable by the ${owner}: ${reason}`);
+    const cfg = mailCfg(look.b.client_id); if (cfg.internal_to) mail(cfg.internal_to, `${look.b.ref}: ${doc.label} marked not applicable by the ${owner}`, pageShellMail(`${look.b.ref} — ${doc.label}`, `<p style="font-size:13px;">${esc(doc.supplier_name || (owner === 'partner' ? 'The partner' : 'The supplier'))} says <b>${esc(doc.label)}</b> does not apply: "${esc(reason)}". Reset it on the booking if you disagree.</p><p><a href="${esc(appBase() + '/#bookings/' + look.b.id)}" style="color:#990033;font-weight:600;">Open the booking</a></p>`), `${look.b.ref}: ${doc.label} marked not applicable by the ${owner}: ${reason}`, look.b.client_id).catch(() => {});
+    back(res, path, look.tok.token, 'ok=na');
+  }; }
   router.get('/supplier', (req, res) => {
     const look = supplierLookup(req.query.token);
     if (look.error) return res.status(look.error === 'expired' ? 410 : 404).send(pageShell('Link', `<div class="card"><h1>${look.error === 'expired' ? 'This link has expired' : 'This link is not valid'}</h1><p class="muted">Ask your VelOzity contact for a fresh one.</p></div>`));
     if (look.b.status === 'cancelled') return res.send(pageShell(look.b.ref, `<div class="card"><h1>${esc(look.b.ref)} — cancelled</h1><p class="muted">No documents are needed.</p></div>`));
-    res.send(supplierPage(look, req.query.ok ? { ok: true, text: 'Received, thank you.' } : req.query.err ? { ok: false, text: str(req.query.err) } : null));
+    res.send(supplierPage(look, req.query.ok ? { ok: true, text: req.query.ok === 'na' ? 'Noted — VelOzity will check.' : 'Received, thank you.' } : req.query.err ? { ok: false, text: str(req.query.err) } : null));
+  });
+  router.post('/supplier/na', express.urlencoded({ extended: false }), ownerNA('supplier'));
+  // ── the partner's link ──
+  router.get('/partner-docs', (req, res) => {
+    const look = partnerLookup(req.query.token);
+    if (look.error) return res.status(look.error === 'expired' ? 410 : 404).send(pageShell('Link', `<div class="card"><h1>${look.error === 'expired' ? 'This link has expired' : 'This link is not valid'}</h1><p class="muted">Ask your VelOzity contact to send a fresh one.</p></div>`));
+    if (look.b.status === 'cancelled') return res.send(pageShell(look.b.ref, `<div class="card"><h1>${esc(look.b.ref)} — cancelled</h1></div>`));
+    res.send(ownerPage(look, req.query.ok ? { ok: true, text: req.query.ok === 'na' ? 'Noted — VelOzity will check.' : req.query.ok === 'link' ? 'Recorded — tracking starts from here.' : 'Received, thank you.' } : req.query.err ? { ok: false, text: str(req.query.err) } : null, 'partner'));
+  });
+  router.post('/partner-docs', (req, res, next) => upload.single('file')(req, res, (e) => e ? back(res, '/bookings/partner-docs', str(req.body && req.body.token), 'err=' + encodeURIComponent(e.code === 'LIMIT_FILE_SIZE' ? 'That file is over 15 MB.' : e.message)) : next()), async (req, res) => {
+    const look = partnerLookup(req.body && req.body.token); if (look.error) return res.status(404).send(pageShell('Link', `<div class="card"><h1>This link is not valid</h1></div>`));
+    const doc = db.prepare('SELECT * FROM booking_document WHERE id = ? AND booking_id = ? AND pickup_id IS NULL').get(str(req.body.doc_id), look.b.id); if (!doc) return back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent('That document is not yours to upload.'));
+    try { const r = await storeUpload(look.b.client_id, doc, req.file, 'partner'); if (r.error) return back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent(r.error));
+      event(look.b.client_id, look.b.id, { user: null, role: 'partner' }, look.b.status, look.b.status, `${doc.label} received from the partner`);
+      back(res, '/bookings/partner-docs', look.tok.token, 'ok=1');
+    } catch (e) { (log || console).error('[documents] partner upload', e); back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent('Upload failed — try again or send it to your VelOzity contact.')); }
+  });
+  router.post('/partner-docs/na', express.urlencoded({ extended: false }), ownerNA('partner'));
+  router.post('/partner-docs/link', express.urlencoded({ extended: false }), async (req, res) => {
+    const look = partnerLookup(req.body && req.body.token); if (look.error) return res.status(404).send(pageShell('Link', `<div class="card"><h1>This link is not valid</h1></div>`));
+    try { const out = await ops().linkAndTrack(look.b.client_id, look.b, { reference: req.body.reference, mbl: req.body.mbl, carrier: req.body.carrier, vessel: req.body.vessel, scac: req.body.scac }, { user: null, role: 'partner' });
+      if (out.status !== 200) return back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent((out.body && out.body.message) || 'Could not record that.'));
+      back(res, '/bookings/partner-docs', look.tok.token, 'ok=link');
+    } catch (e) { (log || console).error('[documents] partner link', e); back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent('Could not record that — tell your VelOzity contact.')); }
   });
   router.post('/supplier', (req, res, next) => upload.single('file')(req, res, (e) => e ? res.redirect(303, apiBase(req) + '/bookings/supplier?token=' + encodeURIComponent(str(req.body && req.body.token)) + '&err=' + encodeURIComponent(e.code === 'LIMIT_FILE_SIZE' ? 'That file is over 15 MB.' : 'Upload failed.')) : next()), async (req, res) => {
     const look = supplierLookup(req.body && req.body.token); if (look.error) return res.status(404).send(pageShell('Link', `<div class="card"><h1>This link is not valid</h1></div>`));
@@ -140,9 +202,14 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
   });
 
   // ── in-app ──
+  router.get('/doc-rules', authenticateRequest, requireBookings, requireInternal, (req, res) => { const c = str(req.query.client) || curClient(); res.json({ client: c, rules: clock().rulesFor(c), anchors: clock().ANCHORS }); });
+  router.put('/doc-rules', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('doc_rules'), (req, res) => { const c = str(req.query.client) || str((req.body || {}).client) || curClient(); const r = clock().setRules(c, (req.body || {}).rules || []); res.status(r.errs.length ? 400 : 200).json({ client: c, ...r }); });
+  router.post('/documents/clock/run', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('doc_clock_run'), async (req, res) => { try { res.json(await clock().tick({ today: str((req.body || {}).today) || undefined })); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
   router.get('/:id/documents', authenticateRequest, requireBookings, async (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
-    const list = await withLinks(client, rows(client, b.id)); res.json({ documents: list, summary: summary(client, b.id), catalogue: Object.entries(DOCS).map(([key, [label, hint]]) => ({ key, label, hint })), storage: r2ok() });
+    if (b.status === 'confirmed') { try { clock().plan(client, b); } catch (e) { (log || console).warn('[documents] plan', e.message); } }
+    const list = await withLinks(client, rows(client, b.id)); const CL = clock();
+    res.json({ documents: list.map(d => ({ ...d, owner: d.owner || (d.pickup_id ? 'supplier' : 'partner') })), summary: summary(client, b.id), catalogue: Object.entries(DOCS).map(([key, [label, hint]]) => ({ key, label, hint })), storage: r2ok(), anchors: b.status === 'confirmed' ? CL.anchors(client, b) : null, partner_link: req.bookingsInternal && b.status === 'confirmed' ? CL.partnerUrl(client, b) : undefined });
   });
   router.post('/:id/documents/request', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_docs_request'), async (req, res) => {
     try { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); if (!['confirmed', 'released', 'quoted', 'requested'].includes(b.status)) return res.status(409).json({ error: 'wrong_state' });
@@ -173,6 +240,8 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
   router.post('/:id/documents/:docId/accept', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_docs_accept'), setStatus('accepted'));
   router.post('/:id/documents/:docId/reset', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_docs_reset'), setStatus('missing'));
 
-  router._internals = { ensure, summary, rows, requestDocs, checklistFor, DOCS, supplierLinks };
+  let CLOCK = null; function clock() { if (!CLOCK) CLOCK = require('./booking_doc_clock')({ db, log, mail, mailCfg, makeToken, apiBase, appBase, esc, event, load, datedPlan, getAnthropic, rows, DOCS }); return CLOCK; }
+  clock();
+  router._internals = { ensure, summary, rows, requestDocs, checklistFor, DOCS, supplierLinks, clock, linksMail, storeUpload };
   return router;
 };
