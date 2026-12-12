@@ -978,12 +978,11 @@ function computeCartonStatsFromRecords(records) {
     level,
     plannedUnits,
     appliedUnits,
-    // POs finished, reusing the existing progress buckets rather than a second definition:
-    // complete is >= 98% of planned, over is >= 105%. "Received" is binary but "applied" is
-    // a percentage, so a threshold is needed — and counting a PO with one unit applied
-    // would show the week nearly done on its first morning. The 98% tolerance matters
-    // because applied counts rarely land exactly on the planned figure.
-    appliedPOs: buckets.complete + buckets.over,
+    // POs applied = distinct POs with at least one unit applied this week — the same definition
+    // as the PO Summary report, so the two agree (it was POs at >= 98% of plan, which read low).
+    // POs finished to plan stay visible as the "complete" / "over" buckets in the PO mix.
+    appliedPOs: appliedByPO.size,
+    appliedPOsToPlan: buckets.complete + buckets.over,
     plannedPOs,
     completion,
     supplierRows,
@@ -3656,7 +3655,7 @@ const nameLabel = done ? `${n.label} ✓` : n.label;
     const recPlannedPOs = num(receiving?.plannedPOs || 0);
     const recReceivedPOs = num(receiving?.receivedPOs || 0);
     const recUnits = num(receiving?.receivedUnits || 0);
-    // A PO counts as applied only when every planned unit on it is applied.
+    // A PO counts as applied once it has at least one unit applied (as the PO Summary report counts it).
     const appliedPOsCount = num(vas?.appliedPOs || 0);
 
     const cartonsIn = num(receiving?.cartonsInTotal || 0);
