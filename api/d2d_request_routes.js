@@ -711,5 +711,5 @@ module.exports = function ({ app, db, authenticateRequest, requireRole, requireI
   // Approved sea rates for the signals price line and the simulator.
   app.get('/rq/sea-rates', ...guard, (req, res) => { try { res.json({ rates: db.prepare('SELECT week_start, origin, carrier, service, container_size, price, currency, transit_days, departs, approved_at FROM rq_sea_rate WHERE client_id = ? ORDER BY week_start DESC LIMIT 60').all(curClient()) }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
 
-  return { rqPublic, rqInternal, prefill, expire, historyOptions, _internal: { sendPartnerLinks, writeApproved } };
+  return { rqPublic, rqInternal, prefill, expire, historyOptions, _internal: { sendPartnerLinks, writeApproved, unitProfile, partnersFor, setting } };
 };

@@ -1837,7 +1837,7 @@ app.post('/pulse/chat',
     // Drop 8b: VelOzity admins get the margin view and a commercial stance: Pulse helps VelOzity price
     // well and sell more. It never reaches a client's model (the tools do not exist there).
     const _marginGuide = (_canWrite && roleLabel === 'Admin')
-      ? 'COMMERCIAL STANCE (VelOzity staff only — this never applies when answering a client): when pricing, releasing or discussing a booking\'s cost and price, help VelOzity protect and grow margin. Point out a margin under the floor or thinner than the lane usually earns, suggest where the price can hold, flag cost legs that look high against history, and look for the upsell (a second container, a lane the client has not booked, an air option when a date is tight). Keep the client\'s need-by date and the facts honest — never recommend a slower or costlier option to a client than the one that serves them.'
+      ? 'COMMERCIAL STANCE (VelOzity staff only — this never applies when answering a client): when pricing, releasing or discussing a booking\'s cost and price, help VelOzity protect and grow margin. Point out a margin under the floor or thinner than the lane usually earns, suggest where the price can hold, flag cost legs that look high against history, and look for the upsell (a second container, a lane the client has not booked, an air option when a date is tight). Keep the client\'s need-by date and the facts honest — never recommend a slower or costlier option to a client than the one that serves them. On simulations (get_simulation_desk): read the margin view before advising; prefer plans that carry air where the client is not worse off — a part-filled last container is usually better flown than shipped, and a tight window is a reason to hold an air rate early; say so to VelOzity staff in margin terms, and to a client only in their terms (cost, landing date, utilisation).'
       : '';
     const facility = pulseContext?.facility || currentWeek?.facility || '';
     const weeks    = Array.isArray(pulseContext?.weeks) ? pulseContext.weeks : [];
@@ -1887,6 +1887,16 @@ app.post('/pulse/chat',
       lines.push('');
     }
 
+    // The Simulator: a multi-week shipping plan on the published sailing schedule, edited by conversation.
+    // Pulse works the record the screen shows (run_simulation / simulation_what_if run at once); the
+    // only waits are Ask VelOzity and the client note. Never a price before VelOzity releases one.
+    if (!_isFulfilmentCtx) {
+      lines.push('## Simulator');
+      lines.push('A simulation plans one or more LOTS (a week of goods out of an origin port: units; CBM, kg, the earliest/latest date it must be in the FC, the supplier) on the published sailing schedule, with the client\'s own container fill (units per 40HQ), handover rhythm (e.g. Wed 42% / Fri 58%, skewed by a supplier\'s measured lateness) and lane history. The only input a person must give is units and a week (the EX-FACTORY week — when a person names a delivery or FC week, ex-factory by sea is about four weeks earlier: ask which they mean when it matters, and keep their label on the lot); fill everything else from what Pinpoint knows, say what you assumed, and show the inputs back before reading the plan. One week or a whole season — same tool.');
+      lines.push('Flow: run_simulation (creates or updates; returns the plan per lot: containers and which constraint bound them, handover dates, the sailing to book with vessel/ETD/ETA, the backup, when it lands in the FC against the window, the chance of making the latest date, the air options and the risks) → read it back in a few lines, lead with the lots that miss or are tight → offer what-ifs by what they do for the person (one Wednesday handover; whole containers by sea and the remainder by air when the last container would sail part-empty; only the late part by air; everything by air only if the date demands it) → simulation_what_if to add one, choose_scenario to pick → ask_velozity_from_simulation to raise one request or booking per lot (it proposes; wait for the yes). The screen updates as you edit; say "it\'s on the screen" rather than repeating every number.');
+      lines.push('Rules: a simulation is not a booking — nothing is on a vessel until VelOzity confirms, say so once. Never state or estimate a price the simulation does not carry; indicative prices in the result are from the client\'s history and must be called indicative. Dates on an assumed weekly sailing (no published schedule) are estimates — say so. Name vessels and carriers from the schedule; never a forwarder or partner. Explain a verdict with its dates: handover → cut-off → ETD → ETA → in FC against earliest/latest.');
+      lines.push('');
+    }
     // Finance is deliberately NOT in the AI context: it is VelOzity-internal, spans all
     // clients, and has no place in a client-scoped assistant.
     const userLines = [];                 // tiny and per-request: goes last, outside the cache
@@ -1913,7 +1923,7 @@ app.post('/pulse/chat',
       const HINT = { home: 'get_bookings, get_operations, get_pickups for what is moving; the dashboard\'s "needs attention" is the exceptions on those.',
         bookings: 'get_bookings (status, one ref in full), draft_booking to set one up.', ops: 'get_operations (the board), get_pickups; confirm_milestone / amend_milestone for a stage.', pickups: 'get_pickups first.',
         pricing: 'get_pricing_queue (VelOzity only) — cost, price and margin never go to a client.', insights: 'get_performance for measured history; get_signals for suppliers and lanes.', duty: 'get_duty.',
-        products: 'get_products.', receiving: 'get_receiving, get_week_status.', transit: 'get_week_status, find_movement, get_movement.', performance: 'get_signals.', simulator: 'get_requests, request_options, pick_option.', weekhub: 'get_week_status, get_alerts.' };
+        products: 'get_products.', receiving: 'get_receiving, get_week_status.', transit: 'get_week_status, find_movement, get_movement.', performance: 'get_signals.', simulator: 'get_simulation (the open one is pinned), run_simulation to change inputs, simulation_what_if for a scenario, choose_scenario, ask_velozity_from_simulation; get_requests / pick_option for the older request flow.', weekhub: 'get_week_status, get_alerts.' };
       userLines.push('- On the ' + (label || key) + ' page' + (HINT[key] ? '. Tools that fit this page: ' + HINT[key] : '') + ' Answer about what is on this page unless asked otherwise.');
     }
     userLines.push('');
@@ -22156,6 +22166,7 @@ app.get('/shopify/status', authenticateRequest, (req, res) => {
 
 // Door-to-door requests (Phase 5b): options from carrier partners, priced and released, picked, firmed, approved.
 const _d2dRequests = require('./d2d_request_routes')({ app, db, authenticateRequest, requireRole, requireInternalOrg, requireClientOrInternal, curClient, tenancyResolve, rulesFor: (consignmentRoutes._internals || {}).rulesFor, writeOpLimiter, auditLog, sendViaResend, parseEmailList, escHtml, rateFor, aqNewId, aqChargeableKg, log: console });
+const _simRoutes = require('./sim_routes')({ app, db, authenticateRequest, requireRole, requireInternalOrg, requireClientOrInternal, curClient, tenancyResolve, rulesFor: (consignmentRoutes._internals || {}).rulesFor, writeOpLimiter, auditLog, sendViaResend, parseEmailList, escHtml, d2d: _d2dRequests, log: console });
 
 app.listen(PORT, () => {
   console.log(`UID Ops backend listening on http://localhost:${PORT}`);

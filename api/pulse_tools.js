@@ -1258,6 +1258,8 @@ module.exports = function makePulseTools(deps) {
       async undo(rec, ctx) { const r = await callRoute(ctx, 'POST', `/pulse/email/${rec.id}/recall`, {}); return r.ok ? { ok: true, receipt: 'Stopped — the email was not sent' } : { error: r.error }; },
     },
   ];
+  // Simulator (multi-lot) tools — their own module; same registry, same guards.
+  TOOLS.push(...require('./pulse_sim_tools')({ callRoute, ymdOk, mondayOf, addDays, weekFromText, fmtShort: (s) => fmtShort(s), take }));
 
   // ── Write-tool helpers ──
   const STAGE_LABEL = { packing_list_ready: 'packing list ready', origin_cleared: 'origin cleared', departed: 'departure', arrived: 'arrival', dest_cleared: 'destination clearance', fc_receipt: 'FC receipt' };
