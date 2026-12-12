@@ -5980,6 +5980,30 @@ app.get('/summary/ops',
 
 
 // --- Fetch records summary (totals + trends; avoids pulling huge record sets to client) ---
+// Aggregated records for a window: one row per PO × mobile bin with the unit count and the last completion.
+// The Week Hub used to pull every raw record into the browser (capped at 65,000 by the page size), so a week
+// with more applied units than that showed the cap — 65,000 — as "applied" on the Control Tower while the
+// ticker (server summary) showed the truth. This never exceeds a few thousand rows whatever the week's volume.
+app.get('/records/agg',
+  authenticateRequest,
+  autoFilterResponse,
+  auditLog('view_records_agg'),
+  (req, res) => {
+  try {
+    const fromRaw = String(req.query.from || req.query.weekStart || ''); const toRaw = String(req.query.to || req.query.weekEnd || '');
+    const from = fromRaw.includes('T') ? fromRaw.slice(0, 10) : fromRaw; const to = toRaw.includes('T') ? toRaw.slice(0, 10) : toRaw;
+    const status = req.query.status === 'all' ? '' : (req.query.status ? String(req.query.status) : 'complete');
+    const params = []; let where = 'WHERE 1=1';
+    { const sc = scopeSql(tenantReadIds(req)); where += sc.clause; params.push(...sc.params); }
+    if (from)   { where += ' AND date_local >= ?'; params.push(from); }
+    if (to)     { where += ' AND date_local <= ?'; params.push(to); }
+    if (status) { where += ' AND status = ?';      params.push(status); }
+    const rows = db.prepare(`SELECT po_number, mobile_bin, status, COUNT(*) AS qty, MAX(COALESCE(completed_at, date_local)) AS last_at, MIN(date_local) AS first_day, MAX(date_local) AS last_day FROM records ${where} GROUP BY po_number, mobile_bin, status`).all(...params);
+    const total = rows.reduce((a, r) => a + Number(r.qty || 0), 0);
+    res.json({ from, to, status: status || 'all', total_units: total, rows: rows.map(r => ({ po_number: r.po_number, mobile_bin: r.mobile_bin, status: r.status, qty: Number(r.qty || 0), completed_at: r.last_at, first_day: r.first_day, last_day: r.last_day })) });
+  } catch (e) { console.error('[records/agg]', e); res.status(500).json({ error: String(e.message || e) }); }
+});
+
 app.get('/records/summary',
   authenticateRequest,
   autoFilterResponse,
