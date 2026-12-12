@@ -20704,6 +20704,7 @@ const bookingRoutes = require('./booking_routes')({ express, db, authenticateReq
 app.use('/bookings', bookingRoutes);
 // the partner door to Operations (Kerry): /partner/ops/* — inside the partner allow-list prefix
 try { bookingRoutes._internals.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter); } catch (e) { console.error('[partner ops] mount', e.message); }
+try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,

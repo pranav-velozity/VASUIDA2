@@ -327,7 +327,20 @@ module.exports = function makePulseTools(deps) {
         list.sort((x, y) => (days(y.created_at) || 0) - (days(x.created_at) || 0));
         return { today: t, count: list.length, has_more: list.length > 30, by_stage: { to_price: list.filter(b => stageOf(b) === 'to_price').length, to_release: list.filter(b => stageOf(b) === 'to_release').length, with_client: list.filter(b => stageOf(b) === 'with_client').length },
           bookings: take(list, 30).map(b => ({ ref: b.ref, stage: stageOf(b), mode: b.mode, load_type: b.load_type || undefined, equipment: b.equipment && b.equipment.length ? b.equipment.map(e => e.qty + 'x' + e.size_ft).join(', ') : undefined, units: b.units, cbm: b.cbm, goods_ready: b.goods_ready_date, need_by: b.need_by_date, days_waiting: days(b.created_at), requested: String(b.created_at || '').slice(0, 10),
-            cost_usd: b.cost_amount == null ? undefined : b.cost_amount, partner: b.partner_name || undefined, price_usd: b.price_amount == null ? undefined : b.price_amount, margin_pct: margin(b), released: b.released_at ? String(b.released_at).slice(0, 10) : undefined })) };
+            options: b.options_n > 1 ? `${b.options_n} (${b.options_priced} priced${b.options_held ? ', ' + b.options_held + ' on hold' : ''})` : undefined, cost_usd: b.cost_amount == null ? undefined : b.cost_amount, partner: b.partner_name || undefined, price_usd: b.price_amount == null ? undefined : b.price_amount, margin_pct: margin(b), released: b.released_at ? String(b.released_at).slice(0, 10) : undefined })) };
+      },
+    },
+    {
+      name: 'get_lane_costs',
+      description: 'VelOzity admins only — pricing intelligence for one booking on the desk: the partner\'s options with cost per unit and how each compares with the partner\'s recent costs on the same lane, what this client (and all clients) usually pay per unit on the lane, transit quoted vs achieved, margin achieved over 90 days, release→accept rate, RFQ turnaround, plus Pulse\'s internal note. Use it to answer "is this cost fair", "where is the room", "which option will they pick".',
+      input_schema: { type: 'object', properties: { ref: { type: 'string', description: 'booking reference' } }, required: ['ref'] },
+      tier: 'read', roles: ['admin'], internalOnly: true,
+      async run(a, ctx) {
+        const list = await callRoute(ctx, 'GET', '/bookings'); if (!list.ok) return { error: list.error };
+        const hit = (list.data.bookings || []).find(b => String(b.ref).toUpperCase() === String(a.ref || '').toUpperCase()); if (!hit) return { error: `No booking ${a.ref}.` };
+        const [ins, full] = await Promise.all([callRoute(ctx, 'GET', '/bookings/' + hit.id + '/insights'), callRoute(ctx, 'GET', '/bookings/' + hit.id)]);
+        if (!ins.ok) return { error: ins.error }; const b = full.ok ? full.data.booking : {};
+        return { ref: hit.ref, status: hit.status, need_by: hit.need_by_date, options: (b.options || []).map(o => ({ id: o.id, label: o.label, carrier: o.carrier || undefined, cost_usd: o.cost_amount, transit_days: o.transit_days, lands: o.plan && o.plan.lands, days_before_need_by: o.plan && o.plan.days_before_need_by, price_usd: o.price_amount == null ? undefined : o.price_amount, margin_pct: o.margin_pct == null ? undefined : o.margin_pct, hold: o.hold || undefined, recommended: o.recommended || undefined })), insights: ins.data.insights, pulse_internal_note: b.pulse_note_internal || undefined, client_note: b.pulse_note_client || undefined };
       },
     },
     {
@@ -1080,18 +1093,21 @@ module.exports = function makePulseTools(deps) {
     {
       name: 'approve_booking',
       description: 'Accept the released price on a booking (the client\'s yes): the booking becomes confirmed, its lines go into the plan week, and the pickups are booked with the partner. Only a booking whose price has been released can be accepted. VelOzity staff may accept on the client\'s recorded instruction.',
-      input_schema: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] },
+      input_schema: { type: 'object', properties: { ref: { type: 'string' }, option: { type: 'string', description: 'when several options were released: the option to accept, by its label (e.g. "Via Singapore") or id; omitted = the recommended one' } }, required: ['ref'] },
       tier: 'confirm', roles: ['admin', 'client'], write: true,
-      summary: (a, pre) => pre ? `Accept the price on ${pre.ref}: USD ${Number(pre.price || 0).toLocaleString('en-US')}${pre.need_by ? ', needed by ' + pre.need_by : ''} — it becomes confirmed and goes into the plan` : `Accept the price on ${String(a.ref || '').toUpperCase()}`,
+      summary: (a, pre) => pre ? `Accept ${pre.option ? pre.option.label + ' on ' : 'the price on '}${pre.ref}: USD ${Number(pre.price || 0).toLocaleString('en-US')}${pre.need_by ? ', needed by ' + pre.need_by : ''} — it becomes confirmed and goes into the plan` : `Accept the price on ${String(a.ref || '').toUpperCase()}`,
       async prepare(a, ctx) {
         const list = await callRoute(ctx, 'GET', '/bookings'); if (!list.ok) return { error: list.error };
         const hit = (list.data.bookings || []).find(b => String(b.ref).toUpperCase() === String(a.ref || '').toUpperCase()); if (!hit) return { error: `No booking ${a.ref}.` };
         if (hit.status !== 'released') return { error: hit.status === 'confirmed' ? `${hit.ref} is already confirmed` : `${hit.ref} has no released price to accept yet (it is ${hit.status})` };
-        return { id: hit.id, ref: hit.ref, price: hit.price_amount, need_by: hit.need_by_date, units: hit.units };
+        const full = await callRoute(ctx, 'GET', '/bookings/' + hit.id); const opts = (full.ok && full.data.booking && full.data.booking.options) || [];
+        const priceOf = (o) => o.price_amount != null ? o.price_amount : o.price;
+        let option = null; if (opts.length > 1) { const want = String(a.option || '').trim().toLowerCase(); option = want ? opts.find(o => o.id === a.option || String(o.label).toLowerCase() === want) || opts.find(o => String(o.label).toLowerCase().includes(want)) : null; if (!option) return { error: `${hit.ref} has ${opts.length} options on offer: ${opts.map(o => `${o.label} (USD ${priceOf(o)})${o.recommended ? ' — recommended' : ''}`).join(', ')}. Say which one to accept.` }; }
+        return { id: hit.id, ref: hit.ref, price: option ? priceOf(option) : hit.price_amount, need_by: hit.need_by_date, units: hit.units, option: option ? { id: option.id, label: option.label } : null, options: opts.length };
       },
       async run(a, ctx) {
         const pre = await this.prepare(a, ctx); if (pre.error) return pre;
-        const r = await callRoute(ctx, 'POST', '/bookings/' + pre.id + '/accept', {}); if (!r.ok) return { error: r.error };
+        const r = await callRoute(ctx, 'POST', '/bookings/' + pre.id + '/accept', pre.option ? { option_id: pre.option.id } : {}); if (!r.ok) return { error: r.error };
         const b = r.data.booking; const n = (r.data.plan_rows || []).length;
         return { ok: true, receipt: `${pre.ref} confirmed at USD ${Number(pre.price || 0).toLocaleString('en-US')} — ${n} line${n === 1 ? '' : 's'} in the ${r.data.week_start ? isoWeek(r.data.week_start) + ' ' : ''}plan, pickups booked`, status: b.status, week: r.data.week_start };
       },

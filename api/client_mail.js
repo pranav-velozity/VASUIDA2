@@ -34,6 +34,8 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     docs_lead_days:   [() => 5, 0, 30, 'Documents lead', 'Days before sailing (or the flight) by which supplier documents must be in; the dashboard and digest raise it from here.', 'days'],
     digest:           [() => 0, 0, 1, 'Daily digest', 'Each morning when something needs attention, and every Monday regardless: a Pulse note, the exceptions with who moves each, and what is moving. To the client recipients, VelOzity copied.', 'on/off'],
     digest_hour:      [() => 7, 0, 23, 'Digest hour', 'Sydney time.', 'h'],
+    margin_pct:       [() => 25, 0, 90, 'Target margin', 'Where Quote Review starts each option\'s price: cost ÷ (1 − margin). Editable per option before release.', '%'],
+    handling_fee_usd: [() => 0, 0, 5000, 'Handling line', 'A fixed "VelOzity handling, document collection and tracking" line on every door-to-door price basis. 0 hides the line; the margin then spreads across the other lines.', 'USD'],
   };
   function rules(client) {
     const out = { client_id: client, source: {} }; let rows = []; try { rows = db.prepare('SELECT key, value FROM client_rule WHERE client_id = ?').all(client); } catch (_) {}
