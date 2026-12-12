@@ -566,7 +566,7 @@ module.exports = function mountBookings(deps) {
   const DIGEST = require('./booking_digest')({ express, db, authenticateRequest, requireInternalOrg: (req, res, next) => orgType(req) === 'internal' ? next() : res.status(403).json({ error: 'internal_only' }), auditLog, writeOpLimiter, log, mail, mailCfg, rules: RULE, dashboardData, appBase, esc, getAnthropic, clients: () => { const q = (sql) => { try { return db.prepare(sql).all().map(x => x.client_id); } catch (_) { return []; } }; return [...new Set([...q('SELECT DISTINCT client_id FROM booking'), ...q('SELECT DISTINCT client_id FROM client_rule')])].filter(Boolean); } });
   router.use('/digest', DIGEST);
   // documents per supplier (booking_documents.js): /supplier (token pages) and /:id/documents
-  const DOCS_ROUTER = require('./booking_documents')({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient });
+  const DOCS_ROUTER = require('./booking_documents')({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan: (b) => datedPlan(b), getAnthropic, ops: () => OPS, who });
   DOCS = DOCS_ROUTER._internals; router.use(DOCS_ROUTER);
   // ── bookings ──
   // ?all=1 (VelOzity staff): every client's bookings in one list — the Quote Review queue
@@ -766,7 +766,7 @@ module.exports = function mountBookings(deps) {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const out = markCollected(client, b, req.params.pid, req.body, who(req)); res.status(out.status).json(out.body);
   });
   // ── Operations: container / AWB, tracking, milestones (booking_ops.js) — staff write, clients read ──
-  const OPS = require('./booking_ops')({ db, log, CI, T49: deps.t49 || null, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), event, today: () => today(), dayDiff: (a, b) => dayDiff(a, b), mondayOf, pickupRows, markCollected, coordsOf: (c, a) => coordsOf(c, a), progressOf: (it, t) => COMMAND.progressOf(it, t) });
+  const OPS = require('./booking_ops')({ db, log, CI, T49: deps.t49 || null, docs: () => DOCS, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), event, today: () => today(), dayDiff: (a, b) => dayDiff(a, b), mondayOf, pickupRows, markCollected, coordsOf: (c, a) => coordsOf(c, a), progressOf: (it, t) => COMMAND.progressOf(it, t) });
   // Performance (Reports & Insights): twelve months of what was measured — booking_performance.js
   const PERF = require('./booking_performance')({ db, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), pickupRows: (c) => pickupRows(c), utilisation: (b) => utilisation(b), dayDiff: (a, b) => dayDiff(a, b), today: () => today(), TYPE_LABEL });
   PERF.mount(router, authenticateRequest, requireBookings, auditLog, curClient, log);
@@ -894,7 +894,7 @@ module.exports = function mountBookings(deps) {
   // re-send the cost request to the partner (a fresh one-use link); for the pricing desk
   router.post('/:id/cost-request', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_cost_request'), async (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); if (!['requested', 'quoted'].includes(b.status)) return res.status(409).json({ error: 'wrong_state', message: 'Only a requested booking can be sent for cost.' });
-    try { const n = await notifyRequested(client, b, req, null); event(client, b.id, who(req), b.status, b.status, 'cost request re-sent to the partner'); res.json({ ok: true, notify: n || null, booking: load(client, b.id) }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+    try { const n = await notifyRequested(client, b, req, null); event(client, b.id, { ...who(req), role: 'internal-cost' }, b.status, b.status, 'cost request re-sent to the partner'); res.json({ ok: true, notify: n || null, booking: load(client, b.id) }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
   });
   router.post('/:id/quote', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_quote'), async (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
@@ -929,20 +929,20 @@ module.exports = function mountBookings(deps) {
   router.delete('/:id/options/:oid', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_option_remove'), (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const o = OPTS.get(client, b.id, req.params.oid); if (!o) return res.status(404).json({ error: 'not_found' }); if (o.accepted || o.released_at) return res.status(409).json({ error: 'wrong_state', message: 'That option is with the client.' });
     db.prepare('DELETE FROM booking_option WHERE id = ?').run(o.id); if (o.recommended) OPTS.pickRecommended(client, b); OPTS.mirror(client, b.id);
-    event(client, b.id, who(req), b.status, b.status, `option removed: ${o.label}`); res.json({ booking: load(client, b.id) });
+    event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, b.status, `option removed: ${o.label}`); res.json({ booking: load(client, b.id) });
   });
   // hold / un-hold one option, move the recommendation, or edit the client-facing note; regenerate Pulse's notes
   router.put('/:id/options/:oid', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_option'), (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const o = OPTS.get(client, b.id, req.params.oid); if (!o) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
     if (x.hold != null) OPTS.setHold(client, b.id, o.id, !!x.hold);
     if (x.recommended) { db.prepare('UPDATE booking_option SET recommended = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE client_id = ? AND booking_id = ?').run(o.id, client, b.id); db.prepare('UPDATE booking SET pulse_note_client_edited = 0 WHERE id = ?').run(b.id); OPTS.mirror(client, b.id); }
-    event(client, b.id, who(req), b.status, b.status, `${o.label}: ${x.hold != null ? (x.hold ? 'held back from the client' : 'release allowed') : ''}${x.recommended ? ' now the recommended option' : ''}`.trim());
+    event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, b.status, `${o.label}: ${x.hold != null ? (x.hold ? 'held back from the client' : 'release allowed') : ''}${x.recommended ? ' now the recommended option' : ''}`.trim());
     if (x.recommended) OPTS.notes(client, load(client, b.id), 'client').catch(() => {});
     res.json({ booking: load(client, b.id) });
   });
   router.post('/:id/notes', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_notes'), async (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
-    if (x.client_note !== undefined) { OPTS.setClientNote(client, b, x.client_note); event(client, b.id, who(req), b.status, b.status, str(x.client_note) ? 'client note edited' : 'client note cleared — Pulse will write it again'); }
+    if (x.client_note !== undefined) { OPTS.setClientNote(client, b, x.client_note); event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, b.status, str(x.client_note) ? 'client note edited' : 'client note cleared — Pulse will write it again'); }
     if (x.regenerate) { db.prepare('UPDATE booking SET pulse_note_client_edited = 0 WHERE id = ?').run(b.id); try { await OPTS.notes(client, load(client, b.id), x.regenerate === 'internal' || x.regenerate === 'client' ? x.regenerate : 'both'); } catch (e) { return res.status(500).json({ error: String(e.message || e) }); } }
     res.json({ booking: load(client, b.id) });
   });
@@ -957,7 +957,7 @@ module.exports = function mountBookings(deps) {
       OPTS.release(client, b.id, who(req));
       db.prepare('UPDATE booking SET status = ?, released_at = ?, released_by = ?, updated_at = ? WHERE id = ?').run('released', now(), who(req).user, now(), b.id);
       const nb = load(client, b.id); const opts = nb.options_client || []; const rec = opts.find(o => o.recommended) || opts[0];
-      event(client, b.id, who(req), 'quoted', 'released', opts.length === 1 ? `price USD ${rec.price} released to the client` : `${opts.length} options released to the client: ${opts.map(o => `${o.label} USD ${o.price}`).join(', ')}${rec ? ' · recommended ' + rec.label : ''}`);
+      event(client, b.id, who(req), 'quoted', 'released', opts.length === 1 ? `price USD ${rec.price} released to the client` : `${opts.length} options released to the client: ${opts.map(o => `${o.label} USD ${o.price}`).join(', ')}`);
       const cfg = mailCfg(client); const money = (v) => 'USD ' + Number(v).toLocaleString();
       const optRows = opts.map(o => `<tr><td style="padding:8px 12px 8px 0;vertical-align:top;"><b>${esc(o.label)}</b>${o.recommended ? ' <span style="font-size:10px;background:#C8F902;border-radius:999px;padding:1px 7px;font-weight:700;">Recommended</span>' : ''}<div style="font-size:12px;color:#6E6E73;">${o.transit_days != null ? o.transit_days + ' days port to port' : ''}${o.lands ? ` · lands ${esc(o.lands)}` : ''}${o.days_before_need_by != null ? ` · ${o.days_before_need_by} days before you need it` : ''}</div></td><td style="padding:8px 0;text-align:right;font-weight:700;font-size:16px;white-space:nowrap;vertical-align:top;">${money(o.price)}</td></tr>`).join('');
       const basis = rec && rec.basis && rec.basis.length ? `<div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#990033;font-weight:700;margin:14px 0 6px;">What the price covers${opts.length > 1 ? ' · ' + esc(rec.label) : ''}</div><table style="border-collapse:collapse;font-size:12.5px;">${rec.basis.map(l => `<tr><td style="padding:3px 14px 3px 0;color:#6E6E73;">${esc(l.label)}</td><td style="padding:3px 0;text-align:right;font-weight:600;white-space:nowrap;">${money(l.amount)}</td></tr>`).join('')}</table>${(rec.excluded || []).length ? `<div style="font-size:11.5px;color:#6E6E73;margin-top:6px;">Not included: ${rec.excluded.map(x => esc(x.item) + (x.estimate != null ? ` (estimated ${money(x.estimate)})` : '')).join('; ')}.</div>` : ''}` : '';
@@ -985,7 +985,11 @@ module.exports = function mountBookings(deps) {
       shell(`${b.ref} — confirmed`, facts(summaryRows(b).concat([['Price', `USD ${Number(b.price_amount || 0).toLocaleString()}`]])) + `<p style="font-size:13px;margin-top:14px;">${rows} plan rows written to week ${esc(b.week_start || '')}. The partner has been told to proceed (${r1.id ? 'sent' : r1.skipped ? 'skipped: ' + esc(r1.reason) : 'failed'}).</p>`),
       `Confirmed ${b.ref}.`, client);
     event(client, b.id, { user: null, role: 'system' }, 'confirmed', 'confirmed', `partner told to proceed: ${r1.id ? 'sent' : (r1.skipped ? 'skipped (' + r1.reason + ')' : 'failed')}; internal ${r2.id ? 'sent' : (r2.skipped ? 'skipped' : 'failed')}`);
-    let docs = null; try { docs = await DOCS.requestDocs(client, load(client, b.id), req, null); } catch (e) { (log || console).warn('[bookings] document request', e.message); }
+    // documents: the checklist is created now; the clock asks each owner when their window opens (today, for anything already due soon)
+    let docs = null; try { const nb = load(client, b.id); DOCS.ensure(client, nb); docs = await DOCS.clock().runBooking(client, load(client, b.id), { askAll: true });
+      const sent = (docs.sent || []).filter(x => x.owner === 'supplier').map(x => ({ supplier_name: x.who, url: x.url, mail: x.mail })); const seen = new Set(sent.map(x => x.supplier_name));
+      for (const l of DOCS.supplierLinks(client, nb, req)) if (!seen.has(l.supplier_name)) sent.push({ supplier_name: l.supplier_name, url: l.url, mail: l.email ? 'sent' : 'skipped: no supplier e-mail' });
+      await DOCS.linksMail(client, load(client, b.id), sent); } catch (e) { (log || console).warn('[bookings] document clock', e.message); }
     return { rows, notify: { partner: r1, internal: r2, documents: docs } };
   }
   router.post('/:id/accept', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_accept'), async (req, res) => {

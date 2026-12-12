@@ -17,7 +17,7 @@
                                client, when the client has capability partner_ops. Nothing in the
                                partner shape carries a price, cost or margin. */
 'use strict';
-module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignments, track, pickedUp, event, today, dayDiff, mondayOf, pickupRows, markCollected, coordsOf, progressOf }) {
+module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignments, track, pickedUp, event, today, dayDiff, mondayOf, pickupRows, markCollected, coordsOf, progressOf, docs }) {
   const str = (v) => (v == null ? '' : String(v)).trim();
   const isYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
   const crypto = require('crypto');
@@ -52,6 +52,8 @@ module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignmen
     const open = []; if (b.status === 'confirmed') { if (pickups.some(p => !p.collected_at)) open.push('collect'); if (!refs.length) open.push(b.mode === 'Air' ? 'awb' : 'container'); else if (b.mode === 'Sea' && !refs.some(r => r.mbl)) open.push('mbl'); for (const s of stages) if (!s.actual && s.key !== 'pickup' && s.key !== 'depart' && s.key !== 'arrive' && (s.state === 'next')) open.push(s.key); }
     const out = { booking: { id: b.id, ref: b.ref, status: b.status, mode: b.mode, load_type: b.load_type, equipment: b.equipment || [], origin_port: b.origin_port, dest_port: b.dest_port, origin: plan.origin, dest: plan.dest, goods_ready_date: b.goods_ready_date, need_by_date: b.need_by_date, week_start: b.week_start, units: b.units, cartons: b.cartons, cbm: b.cbm, weight_kg: b.weight_kg, delivery: b.delivery && { name: b.delivery.name, city: b.delivery.city } || null, lines: (b.lines || []).map(l => ({ po_number: l.po_number, sku_code: l.sku_code, description: l.description, units: l.units, cartons: l.cartons })) },
       pickups, consignments: refs, stages, expected_delivery: tr ? tr.expected_delivery : null, days_vs_need_by: tr ? tr.days_vs_need_by : null, open, tracking_available: !!process.env.T49_API_KEY && b.mode === 'Sea', partner };
+    // the partner's documents (bill of lading, arrival notice): what is due when, so the partner can upload from here too
+    try { if (b.status === 'confirmed' && docs) { const D = docs(); D.clock().plan(client, b); out.documents = D.rows(client, b.id).filter(d => !d.pickup_id).map(d => ({ id: d.id, key: d.doc_key, label: d.label, hint: d.hint, status: d.status, due: d.due_told || null, late: !!(d.due_told && d.status === 'missing' && d.due_told < today()), file_name: d.file_name || null, waived_reason: d.waived_reason || null, waived_by: d.waived_by || null })); } } catch (e) { (log || console).warn('[ops] documents', e.message); }
     return out;
   }
   // the board: every confirmed booking not long delivered, with what is still open
@@ -124,6 +126,17 @@ module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignmen
     app.get('/partner/ops/bookings', authenticateRequest, auditLog('partner_ops_list'), J(async (req, res, g) => res.json({ client: g.client, bookings: list(g.client, { partner: true }), today: today(), partner: true })));
     app.get('/partner/ops/bookings/:id', authenticateRequest, J(async (req, res, g) => { const b = load(g.client, req.params.id); if (!b || b.status !== 'confirmed') return res.status(404).json({ error: 'not_found' }); res.json({ ops: view(g.client, b, { partner: true }) }); }));
     app.post('/partner/ops/bookings/:id/link', authenticateRequest, writeOpLimiter, auditLog('partner_ops_link'), J(async (req, res, g) => { const b = load(g.client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const out = await linkAndTrack(g.client, b, req.body, g.who); res.status(out.status).json(out.body); }));
+    // partner documents from the Operations drawer (the link page does the same without a login)
+    const multer = require('multer'); const up = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
+    app.post('/partner/ops/bookings/:id/documents/:docId/upload', authenticateRequest, writeOpLimiter, auditLog('partner_ops_doc_upload'), (req, res, next) => up.single('file')(req, res, (e) => e ? res.status(400).json({ error: e.code === 'LIMIT_FILE_SIZE' ? 'That file is over 15 MB.' : e.message }) : next()), J(async (req, res, g) => {
+      const b = load(g.client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const D = docs(); const doc = db.prepare('SELECT * FROM booking_document WHERE id = ? AND booking_id = ? AND pickup_id IS NULL').get(req.params.docId, b.id); if (!doc) return res.status(404).json({ error: 'not_found', message: 'Not a partner document on this booking.' });
+      const r = await D.storeUpload(g.client, doc, req.file, 'partner'); if (r.error) return res.status(400).json({ error: r.error });
+      event(g.client, b.id, { user: null, role: 'partner' }, b.status, b.status, `${doc.label} received from the partner`); res.json({ ok: true, ops: view(g.client, load(g.client, b.id), { partner: true }) }); }));
+    app.post('/partner/ops/bookings/:id/documents/:docId/na', authenticateRequest, writeOpLimiter, auditLog('partner_ops_doc_na'), J(async (req, res, g) => {
+      const b = load(g.client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const doc = db.prepare('SELECT * FROM booking_document WHERE id = ? AND booking_id = ? AND pickup_id IS NULL').get(req.params.docId, b.id); if (!doc || doc.status !== 'missing') return res.status(409).json({ error: 'wrong_state' });
+      const reason = String((req.body || {}).reason || '').trim().slice(0, 160) || 'not applicable'; const t = new Date().toISOString();
+      db.prepare(`UPDATE booking_document SET status = 'waived', waived_at = ?, waived_by = 'partner', waived_reason = ?, updated_at = ? WHERE id = ?`).run(t, reason, t, doc.id);
+      event(g.client, b.id, { user: null, role: 'partner' }, b.status, b.status, `${doc.label} marked not applicable by the partner: ${reason}`); res.json({ ok: true, ops: view(g.client, load(g.client, b.id), { partner: true }) }); }));
     app.post('/partner/ops/bookings/:id/milestone', authenticateRequest, writeOpLimiter, auditLog('partner_ops_milestone'), J(async (req, res, g) => { const b = load(g.client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const out = milestone(g.client, b, req.body, g.who); res.status(out.status).json(out.body); }));
     app.get('/partner/ops/pickups', authenticateRequest, auditLog('partner_ops_pickups'), J(async (req, res, g) => res.json({ ...pickupRows.page(g.client), internal: true, partner: true })));
     app.post('/partner/ops/pickups/:id/:pid/collected', authenticateRequest, writeOpLimiter, auditLog('partner_ops_collected'), J(async (req, res, g) => { const b = load(g.client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const out = markCollected(g.client, b, req.params.pid, req.body, g.who); res.status(out.status).json(out.body); }));
