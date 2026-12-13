@@ -23,7 +23,7 @@
   'use strict';
   if (window.__TM_LOADED__) return;
   window.__TM_LOADED__ = true;
-  const TM_VERSION = '23';
+  const TM_VERSION = '24';
 
   // ── Palette (Pinpoint status colours) ──
   const INK = '#121212', MUTED = '#5F5F5F', LINE = '#E3E3E0', SOFT = '#EFEFEC';
@@ -1140,6 +1140,12 @@
       svg.style.cssText = 'position:absolute;inset:0;pointer-events:none';
       const drawn = new Set(), ports = new Map();
       const paths = new Map();
+      // A route is drawn once per corridor and takes its state from what is on it: something between
+      // departure and arrival → live (wine, with a beat travelling it the way the booking canvas does);
+      // only arrived or delivered movements → done (lime); nothing under way yet → grey, dashed.
+      const routeState = new Map();
+      for (const m of set) { const k = routeKey(m); const cur = routeState.get(k) || 'future'; const st = m.prog > 0 && m.prog < 1 ? 'live' : m.prog >= 1 ? 'done' : 'future'; routeState.set(k, cur === 'live' || st === 'live' ? 'live' : (cur === 'done' || st === 'done') ? 'done' : 'future'); }
+      const stillMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       for (const m of set) {
         const ll = routeLonLat(m);
         if (!ll) continue;
@@ -1148,12 +1154,25 @@
         const k = routeKey(m);
         if (!drawn.has(k)) {
           drawn.add(k);
+          const rs = routeState.get(k) || 'future'; const air = m.mode === 'air';
+          const dd = 'M' + px.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' L');
+          const under = document.createElementNS(svgNS, 'path');
+          under.setAttribute('d', dd); under.setAttribute('fill', 'none'); under.setAttribute('stroke', 'rgba(0,0,0,.35)'); under.setAttribute('stroke-width', '5'); under.setAttribute('stroke-linejoin', 'round'); under.setAttribute('stroke-linecap', 'round');
+          svg.appendChild(under);
           const p = document.createElementNS(svgNS, 'path');
-          p.setAttribute('d', 'M' + px.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' L'));
-          p.setAttribute('fill', 'none'); p.setAttribute('stroke', '#5C5C5C'); p.setAttribute('stroke-width', '1.5');
-          p.setAttribute('stroke-linejoin', 'round');
-          if (m.mode === 'air') p.setAttribute('stroke-dasharray', '4 5');
+          p.setAttribute('d', dd);
+          p.setAttribute('fill', 'none'); p.setAttribute('stroke', rs === 'live' ? RED : rs === 'done' ? GREEN : '#5C5C5C'); p.setAttribute('stroke-width', rs === 'future' ? '1.5' : '2');
+          p.setAttribute('stroke-linejoin', 'round'); p.setAttribute('stroke-linecap', 'round');
+          if (rs !== 'done') p.setAttribute('stroke-dasharray', air ? '4 5' : rs === 'live' ? '8 8' : '6 6');
+          if (rs === 'live' && !stillMotion) { const an = document.createElementNS(svgNS, 'animate'); an.setAttribute('attributeName', 'stroke-dashoffset'); an.setAttribute('from', air ? '18' : '32'); an.setAttribute('to', '0'); an.setAttribute('dur', air ? '1.2s' : '2.4s'); an.setAttribute('repeatCount', 'indefinite'); p.appendChild(an); }
           svg.appendChild(p);
+          if (rs === 'live' && !stillMotion) {
+            // the beat: two dots travelling the corridor in the direction of sailing. The path is given inline,
+            // not by mpath reference — Chromium draws a stray copy of an mpath-referenced path.
+            const len = p.getTotalLength ? p.getTotalLength() : 400; const dur = Math.max(3, Math.min(10, len / (air ? 90 : 50)));
+            for (const j of [0, 1]) { const dot = document.createElementNS(svgNS, 'circle'); dot.setAttribute('r', j ? '3' : '4'); dot.setAttribute('fill', j ? '#fff' : GREEN); dot.setAttribute('opacity', j ? '.6' : '.95');
+              const mo = document.createElementNS(svgNS, 'animateMotion'); mo.setAttribute('dur', dur + 's'); mo.setAttribute('repeatCount', 'indefinite'); mo.setAttribute('begin', (j * dur / 2) + 's'); mo.setAttribute('path', dd); dot.appendChild(mo); svg.appendChild(dot); }
+          }
         }
         for (const [port, pt] of [[m.route.origin, px[0]], [m.route.dest, px[px.length - 1]]]) {
           const name = port && (port.name || port.code);
