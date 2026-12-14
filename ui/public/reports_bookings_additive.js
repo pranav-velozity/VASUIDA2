@@ -39,7 +39,8 @@
   async function download(key, root) {
     const r = REPORTS.find(x => x.key === key); const msg = root.querySelector(`[data-rb-msg="${key}"]`); if (st.busy[key]) return; st.busy[key] = true; if (msg) msg.textContent = 'building…';
     try { const t = await tok(); const headers = {}; if (t) headers.Authorization = 'Bearer ' + t; if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
-      const res = await fetch(apiBase() + r.path + `?from=${encodeURIComponent(st.from)}&to=${encodeURIComponent(st.to)}`, { headers }); if (!res.ok) { let j = null; try { j = await res.json(); } catch (_) {} throw new Error((j && (j.message || j.error)) || 'HTTP ' + res.status); }
+      const path = window.pinpointPartnerOps ? r.path.replace('/bookings/reports/', '/partner/ops/reports/') : r.path;   // the partner's copy: same workbook, no money column
+      const res = await fetch(apiBase() + path + `?from=${encodeURIComponent(st.from)}&to=${encodeURIComponent(st.to)}`, { headers }); if (!res.ok) { let j = null; try { j = await res.json(); } catch (_) {} throw new Error((j && (j.message || j.error)) || 'HTTP ' + res.status); }
       const blob = await res.blob(); const cd = res.headers.get('content-disposition') || ''; const m = cd.match(/filename="([^"]+)"/); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = m ? m[1] : `${r.key}.xlsx`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); if (msg) msg.textContent = 'downloaded'; }
     catch (e) { if (msg) msg.textContent = e.message; }
     finally { st.busy[key] = false; setTimeout(() => { if (msg && /downloaded/.test(msg.textContent)) msg.textContent = ''; }, 4000); }
@@ -49,6 +50,8 @@
     const want = c.includes('bookings'); let g = root.querySelector('#rp-bookings-group');
     if (!want) { if (g) g.remove(); return; }
     if (!g) { const hdr = root.querySelector('#rp-week-header'); const wrap = document.createElement('div'); wrap.innerHTML = groupHtml(); g = wrap.firstElementChild; const note = root.querySelector('#rp-caps-note'); if (note) note.insertAdjacentElement('afterend', g); else if (hdr) hdr.insertAdjacentElement('afterend', g); else root.prepend(g); }
+    // the partner sees the Bookings group alone: the rest of the Reports page is ICONIC's and reads data a partner is refused
+    if (window.pinpointPartnerOps) { [...g.parentElement.children].forEach(ch => { if (ch !== g && !ch.contains(g)) ch.style.display = 'none'; }); const wrapTitle = g.parentElement.querySelector('[style*="font-size:22px"]'); if (wrapTitle && wrapTitle.parentElement) { wrapTitle.parentElement.style.display = ''; wrapTitle.parentElement.querySelectorAll('button').forEach(b => b.remove()); } const d = g.querySelector('[data-rb-card="bookings"] div[style*="font-size:10px"]'); if (d) d.textContent = 'Every booking with the six stages planned vs actual, the need-by verdict, units, containers and documents; a Lines sheet by PO and SKU.'; }
     g.querySelector('[data-rb-from]').onchange = (e) => { st.from = e.target.value || st.from; }; g.querySelector('[data-rb-to]').onchange = (e) => { st.to = e.target.value || st.to; };
     g.querySelectorAll('[data-rb-dl]').forEach(b => b.onclick = () => download(b.getAttribute('data-rb-dl'), g));
   }

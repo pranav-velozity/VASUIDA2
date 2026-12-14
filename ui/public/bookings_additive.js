@@ -118,9 +118,11 @@
     window.show = function (hash) {
       let h = String(hash || location.hash || '').trim(); if (h.startsWith('#/')) h = '#' + h.slice(2);
       if (/^#bookings/.test(h)) {
+        // the partner has no Bookings page: the list and the form go to Operations; one booking's detail (price-free) is reachable from the board
+        if (partnerView() && !/^#bookings\/bk_[a-z0-9]+$/.test(h)) { st.isOpen = false; const s0 = el('page-bookings'); if (s0) { s0.classList.add('hidden'); s0.style.display = 'none'; } return typeof orig === 'function' ? orig.call(this, '#receiving') : undefined; }
         PAGES.forEach(id => { const p = el(id); if (p) { p.classList.add('hidden'); p.style.display = 'none'; } }); if (typeof window.hideReceivingPage === 'function') { try { window.hideReceivingPage(); } catch (_) {} }
         if (location.hash !== h) history.replaceState(null, '', h);
-        const s = section(); s.classList.remove('hidden'); s.style.display = 'block'; document.querySelectorAll('.pn-nav-item').forEach(x => x.classList.remove('active')); const n = el('nav-bookings'); if (n) n.classList.add('active');
+        const s = section(); s.classList.remove('hidden'); s.style.display = 'block'; document.querySelectorAll('.pn-nav-item').forEach(x => x.classList.remove('active')); const n = el(partnerView() ? 'nav-ops' : 'nav-bookings'); if (n) n.classList.add('active');
         const m = h.match(/^#bookings\/(new|bk_[a-z0-9]+)/); st.isOpen = true; open(m ? m[1] : null).catch(e => console.error('[bookings] open failed', e)); return;
       }
       st.isOpen = false; const s = el('page-bookings'); if (s) { s.classList.add('hidden'); s.style.display = 'none'; } closeModal();
@@ -132,6 +134,7 @@
   async function open(what) {
     styles(); section(); st.loading = true; st.err = null; if (what !== (st.open && st.open.id)) st.optSel = null; render();
     try {
+      if (partnerView()) { const r = await req('/partner/ops/bookings/' + what + '/detail'); st.ref = r.ref || st.ref || { product_types: [], equipment: [], equipment_capacity: {}, port_ll: {} }; st.list = []; st.internal = false; st.enabled = true; st.open = r.booking; st.open.submit_errors = []; st.open.duty_estimate = null; st.open.receiving = r.receiving || []; st.form = null; st.loading = false; render(); return; }
       if (!st.ref) st.ref = await req('/bookings/ports');
       const l = await req('/bookings'); st.list = l.bookings; st.internal = !!l.internal; st.enabled = true;
       if (what === 'new') { await loadAddresses(); st.form = blankForm(); st.open = null; }
@@ -272,6 +275,16 @@
   S.paintPreview = paintPreview; S.paintDetailCanvas = paintDetailCanvas; S.splitModal = splitModal; S.ordersModal = ordersModal;
 
   // ── paint ──
+  // ── the partner's view of one booking: everything the client sees but the price, and nothing to press ──
+  // The server already strips every money field; this removes the client's controls (accept, edit, cancel,
+  // split, submit, documents, catalogue, address book, new booking) so the page is a record, not a desk.
+  const partnerView = () => !!window.pinpointPartnerOps;
+  function partnerTrim(s) {
+    const H = s.querySelector('.bk-head'); if (H) { H.querySelectorAll('[data-act]').forEach(n => n.remove()); const sub = H.querySelector('.bk-sub'); if (sub) sub.textContent = 'The booking as the client placed it — pickups, lines, documents and history. Containers, AWBs and milestones are added from Operations.'; const ey = H.querySelector('.bk-eyebrow'); if (ey) ey.textContent = 'Booking · partner view'; const h1 = H.querySelector('.bk-h1'); if (h1 && st.open) h1.innerHTML = esc(st.open.ref) + ', <em>as placed</em>'; const back = document.createElement('button'); back.className = 'bk-btn ghost'; back.textContent = '← Operations'; back.onclick = () => window.show('#map'); (H.children[1] || H).appendChild(back); }
+    s.querySelectorAll('.bk-def').forEach(n => n.remove());
+    s.querySelectorAll('[data-act], [data-dact], input[type="file"], .bk-opt, .bk-price, .bk-int').forEach(n => { if (n.getAttribute('data-act') === 'ops') return; n.remove(); });
+    s.querySelectorAll('.bk-card').forEach(c => { if (!c.textContent.trim()) c.remove(); });
+  }
   function render() {
     const s = section();
     const head = `<div class="bk-head"><div><div class="bk-eyebrow">Bookings</div><div class="bk-h1">Ask once, <em>we move it</em></div><div class="bk-sub">Where to collect, where to deliver, what is in it and when it is ready. VelOzity prices and confirms; from then on it is a plan the whole of Pinpoint tracks.</div></div>
@@ -285,6 +298,7 @@
     else if (st.open) body = detailHtml(st.open);
     else body = listHtml(st.list || []);
     s.innerHTML = `<div class="bk">${head}${body}</div>`; bind();
+    if (partnerView()) partnerTrim(s);
     if (st.form) paintPreview(true); else if (st.open) paintDetailCanvas(st.open);
   }
   S.render = render;
@@ -453,7 +467,7 @@
     const optionsBlock = O.length ? `${b.recommendation && b.recommendation.reason ? `<div class="bk-pulse"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#C8F902" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"></path></svg><div><div class="k">Pulse recommends${O.length > 1 ? ' · ' + esc(b.recommendation.headline) : ''}</div><div class="t">${esc(b.recommendation.reason)}</div></div></div>` : ''}<div class="bk-opts">${O.map(optCard).join('')}</div>${basisOf(selOpt)}${b.status === 'released' ? `<div style="font-size:11.5px;color:${C.mute};margin-top:8px">Accepting confirms the booking: pickups are arranged and the plan is written. Nothing moves until you do.</div>` : ''}` : '';
     const price = O.length ? optionsBlock : b.price_amount != null ? `<div class="bk-price"><div class="k">Price${b.status === 'quoted' ? ' <span style="font-weight:500;letter-spacing:0;text-transform:none;color:' + C.dim + '">· not yet released to the client</span>' : ''}</div><div class="v">USD ${nf(b.price_amount)}</div><div style="font-size:11.5px;color:#1C4FA8;margin-top:2px">${esc(b.price_note || 'all-in, door to door')}</div>
         ${b.price_lines_list ? `<div style="display:grid;grid-template-columns:auto auto;gap:2px 16px;margin-top:8px;font-size:11.5px;justify-content:start">${b.price_lines_list.map(l => `<span style="color:${C.mute}">${esc(l.label)}${l.note ? ` <span style="font-size:10px;color:${C.dim}">· ${esc(l.note)}</span>` : ''}</span><b style="text-align:right;font-variant-numeric:tabular-nums">USD ${nf(l.amount)}</b>`).join('')}</div>` : ''}
-        ${b.status === 'released' ? `<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="bk-btn wine" data-act="accept">Accept and go ahead</button><span style="font-size:11.5px;color:${C.mute}">Accepting confirms the booking: pickups are arranged and the plan is written. Nothing moves until you do.</span></div>` : ''}</div>` : b.status === 'requested' ? `<div class="bk-note" style="margin:0">${b.revised_at ? `<b>Changed after submission</b> — the price is being refreshed for the new details; it will be here within ${promiseHrs()} hours.` : `<b>Pricing in progress</b> — your price will be here within ${promiseHrs()} hours of booking.`}</div>` : '';
+        ${b.status === 'released' ? `<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="bk-btn wine" data-act="accept">Accept and go ahead</button><span style="font-size:11.5px;color:${C.mute}">Accepting confirms the booking: pickups are arranged and the plan is written. Nothing moves until you do.</span></div>` : ''}</div>` : b.status === 'requested' && !partnerView() ? `<div class="bk-note" style="margin:0">${b.revised_at ? `<b>Changed after submission</b> — the price is being refreshed for the new details; it will be here within ${promiseHrs()} hours.` : `<b>Pricing in progress</b> — your price will be here within ${promiseHrs()} hours of booking.`}</div>` : '';
     // VelOzity works a booking on Quote Review (cost, price, release, confirm); the booking page shows staff where it stands and a way there
     const internal = st.internal ? `<div class="bk-int" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div><div class="k">VelOzity <small>internal · clients never see this line</small></div><div style="font-size:12px;margin-top:4px">${b.cost_amount != null ? `Partner cost USD ${nf(b.cost_amount)}` : 'No partner cost yet'}${b.price_amount != null ? ` · price USD ${nf(b.price_amount)}` : ''}${b.cost_amount != null && b.price_amount != null ? ` · margin ${Math.round((b.price_amount - b.cost_amount) / Math.max(1, b.price_amount) * 1000) / 10}%` : ''}${b.status === 'released' ? ` · released ${esc(String(b.released_at || '').slice(0, 10))}, waiting for the client` : ''}</div></div><span style="display:flex;gap:6px">${b.status === 'confirmed' ? `<button class="bk-btn ghost sm" data-act="ops">Operations →</button>` : ''}<button class="bk-btn ghost sm" data-act="review">Open in Quote Review →</button></span></div>` : '';
     return `<div class="bk-split"><div class="l"><div class="bk-card"><div class="t"><span style="font-size:16px">${esc(b.ref)} <span class="bk-pill" style="color:${stp[1]};background:${stp[2]};margin-left:8px;vertical-align:middle">${stp[0]}</span></span><span style="display:flex;gap:6px">${['draft', 'requested', 'quoted', 'released'].includes(b.status) ? `<button class="bk-btn ghost sm" data-act="edit">Edit</button>` : ''}${b.status === 'draft' ? `<button class="bk-btn wine sm" data-act="submit-open">Submit</button>` : ''}${b.status !== 'cancelled' ? `<button class="bk-btn ghost sm" data-act="split" title="Send part of this by the other mode, or to a second address, as its own booking">Split</button>` : ''}${b.status !== 'cancelled' && (st.internal || b.status !== 'confirmed') ? `<button class="bk-btn ghost sm" data-act="cancel">Cancel booking</button>` : ''}</span></div>

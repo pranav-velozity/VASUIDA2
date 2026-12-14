@@ -1022,7 +1022,7 @@ module.exports = function mountBookings(deps) {
 
   // for webhooks: what /v1 gives as price.options / recommendation, from the client's side of the fence
   function clientPrice(client, bid) { const b = forClient(load(client, bid), false); if (!b || !['released', 'confirmed'].includes(b.status)) return null; const opts = b.options || []; return { options: opts.map(o => ({ id: o.id, label: o.label, carrier: o.carrier || null, price: o.price, currency: 'USD', transit_days: o.transit_days, etd: o.etd || null, eta: o.eta || null, lands: o.lands || null, days_before_need_by: o.days_before_need_by, recommended: !!o.recommended, accepted: !!o.accepted, basis: (o.basis || []).map(l => ({ key: l.key, item: l.label, amount: l.amount })), excluded: o.excluded || [] })), recommended_option_id: b.recommendation ? b.recommendation.option_id : ((opts.find(o => o.recommended) || {}).id || null), accepted_option_id: (opts.find(o => o.accepted) || {}).id || null, recommendation: b.recommendation ? { option_id: b.recommendation.option_id, headline: b.recommendation.headline, reason: b.recommendation.reason, author: b.recommendation.author } : null }; }
-  router._internals = { OPS, clientPrice, dashboardData, RULE, mailCfg, laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
+  router._internals = { OPS, clientPrice, dashboardData, productsOverview, PERF, REPORTS, RULE, mailCfg, laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
   (log || console).log('[bookings] v1 mounted');
   return router;
 };

@@ -20738,7 +20738,13 @@ app.use('/mail-settings', clientMail);
 const bookingRoutes = require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, t49: t49Routes._internals || null, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, clientRules: clientMail._internals.rules, getAnthropic, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } });
 app.use('/bookings', bookingRoutes);
 // the partner door to Operations (Kerry): /partner/ops/* — inside the partner allow-list prefix
-try { bookingRoutes._internals.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter); } catch (e) { console.error('[partner ops] mount', e.message); }
+try {
+  const BI = bookingRoutes._internals;
+  // the partner's read-only mirror of the client pages (see booking_ops.js): builders shared with the client routes, scrubbed there
+  const partnerRef = (client) => ({ ports: BI.PORTS, port_ll: BI.PORT_LL, product_types: BI.PRODUCT_TYPES.map(k => ({ key: k, label: BI.TYPE_LABEL[k] })), equipment: Object.keys(BI.EQUIP), equipment_capacity: BI.EQUIP });
+  const partnerReceiving = (client, b) => { if (!b.week_start) return []; const pos = [...new Set((b.lines || []).map(l => l.po_number || b.ref))]; if (!pos.length) return []; return db.prepare(`SELECT po_number, supplier_name, received_at_utc, received_at_local, cartons_received, cartons_damaged FROM receiving WHERE client_id = ? AND week_start = ? AND po_number IN (${pos.map(() => '?').join(',')})`).all(client, b.week_start, ...pos); };
+  BI.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, { dashboardData: BI.dashboardData, productsOverview: BI.productsOverview, performance: BI.PERF && BI.PERF.build, reports: BI.REPORTS, forClient: BI.forClient, ref: partnerRef, receiving: partnerReceiving });
+} catch (e) { console.error('[partner ops] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /

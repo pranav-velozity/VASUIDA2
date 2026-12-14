@@ -76,9 +76,10 @@
       if (typeof orig === 'function') return orig.apply(this, arguments);
     };
   }
+  const partnerView = () => !!window.pinpointPartnerOps;   // a partner organisation on a client with Operations on: reads through /partner/ops, never books
   async function open() {
     styles(); section(); st.err = null; if (!st.data) render();
-    try { st.data = await req('/bookings/products/overview'); } catch (e) { st.err = e; }
+    try { st.data = await req(partnerView() ? '/partner/ops/products/overview' : '/bookings/products/overview'); } catch (e) { st.err = e; }
     render(); clearTimeout(st.timer); if (st.isOpen) st.timer = setTimeout(() => { if (st.isOpen) open(); }, 90000);
   }
 
@@ -120,7 +121,7 @@
       const grid = rows.length ? `<div class="sh-grid">${rows.map(cardHtml).join('')}</div>` : `<div class="sh-empty">${d.products.length ? 'Nothing matches.' : 'No products yet — they appear here from your bookings, or <a data-act="catalogue" style="color:' + C.wine + ';font-weight:600;cursor:pointer">upload your catalogue</a>.'}</div>`;
       body = tiles + catsHtml(d) + `<div class="sh-card">${bar}${grid}</div>`;
     }
-    s.innerHTML = `<div class="sh">${head}${body}</div>`; wire(s); if (st.open) drawer();
+    s.innerHTML = `<div class="sh">${head}${body}</div>`; wire(s); if (partnerView()) s.querySelectorAll('[data-act]').forEach(n => n.remove()); if (st.open) drawer();
   }
   function drawer() {
     closeDrawer(); const p = st.data && st.data.products.find(x => x.key === st.open); if (!p) return;
@@ -136,7 +137,7 @@
       <div class="sec">Live bookings · ${live.length}</div>${live.length ? live.map(row).join('') : `<div style="font-size:12px;color:${C.mute}">None right now.</div>`}
       ${done.length ? `<div class="sec">Landed in the last 30 days · ${done.length}</div>${done.map(row).join('')}` : ''}
       <div style="margin-top:18px;display:flex;gap:8px"><button class="sh-btn wine" data-act="new">Book this product</button></div></div>`;
-    document.body.appendChild(ov); ov.onclick = (e) => { if (e.target === ov) closeDrawer(true); };
+    document.body.appendChild(ov); ov.onclick = (e) => { if (e.target === ov) closeDrawer(true); }; if (partnerView()) ov.querySelectorAll('[data-act]').forEach(n => n.remove());
     ov.querySelector('[data-close]').onclick = () => closeDrawer(true);
     ov.querySelectorAll('[data-go]').forEach(r => r.onclick = () => { closeDrawer(true); window.show('#bookings/' + r.getAttribute('data-go')); });
     ov.querySelectorAll('[data-act="new"]').forEach(b => b.onclick = () => { closeDrawer(true); window.show('#bookings/new'); });

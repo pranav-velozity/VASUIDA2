@@ -15,7 +15,9 @@
      /bookings/:id/ops*        VelOzity staff (requireInternal); clients may GET the view
      /partner/ops/*            the partner (Kerry) — a partner organisation whose facilities serve the
                                client, when the client has capability partner_ops. Nothing in the
-                               partner shape carries a price, cost or margin. */
+                               partner shape carries a price, cost or margin. The same door mirrors
+                               the client's Dashboard, booking detail, Products, Performance and
+                               Reports, scrubbed of every money field (mountPartner). */
 'use strict';
 module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignments, track, pickedUp, event, today, dayDiff, mondayOf, pickupRows, markCollected, coordsOf, progressOf, docs }) {
   const str = (v) => (v == null ? '' : String(v)).trim();
@@ -120,10 +122,35 @@ module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignmen
     if (!on) { res.status(403).json({ error: 'not_enabled', message: 'Operations is not switched on for this partner and client.' }); return null; }
     return { client, who: { user: (req.auth && req.auth.userId) || null, role: 'partner', name: t.org_name || 'partner' } };
   }
-  function mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter) {
+  function mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, extra) {
     const guard = (req, res) => partnerClient(req, res, tenancyResolve); const J = (fn) => async (req, res) => { const g = guard(req, res); if (!g) return; try { await fn(req, res, g); } catch (e) { (log || console).error('[partner ops]', e); res.status(500).json({ error: String(e.message || e) }); } };
     app.get('/partner/ops/whoami', authenticateRequest, J(async (req, res, g) => res.json({ client: g.client, partner: g.who.name })));
-    app.get('/partner/ops/bookings', authenticateRequest, auditLog('partner_ops_list'), J(async (req, res, g) => res.json({ client: g.client, bookings: list(g.client, { partner: true }), today: today(), partner: true })));
+    // ── what the partner may read beyond the board: the client's pages, every money field removed ──
+    // A partner organisation logs in once and works the client's Dashboard, Operations, Products and
+    // Reports & Insights. The ordinary client routes refuse partner organisations (they carry the sell
+    // price), so these mirror them under the partner door and scrub the payload: any key that names a
+    // price, cost, margin, option or quote is dropped, at every depth, and 'USD 1,234' is cut out of
+    // prose. The scrub is the guarantee — not the builders remembering.
+    const X = extra || {};
+    const MONEY_KEY = /price|cost|margin|_usd$|^usd|^options$|option_|recommendation|duty_estimate|quote|partner_name|^basis$/i;
+    const scrub = (v) => { if (Array.isArray(v)) return v.map(scrub); if (v && typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v)) { if (MONEY_KEY.test(k)) continue; o[k] = scrub(x); } return o; } if (typeof v === 'string') return v.replace(/\s*·?\s*USD\s?[\d,]+(\.\d+)?/g, '').replace(/^\s*·\s*|\s*·\s*$/g, '').trim(); return v; };
+    const OPEN = ['requested', 'quoted', 'released'];
+    const pending = (client) => db.prepare(`SELECT id FROM booking WHERE client_id = ? AND status IN ('requested','quoted','released') ORDER BY COALESCE(goods_ready_date, created_at)`).all(client).map(r => { const b = load(client, r.id); const plan = datedPlan(b); return { id: b.id, ref: b.ref, status: b.status, mode: b.mode, load_type: b.load_type, equipment: b.equipment || [], suppliers: (b.pickups || []).map(p => p.address && p.address.name).filter(Boolean), origin: plan && plan.origin, dest: plan && plan.dest, goods_ready_date: b.goods_ready_date || null, need_by: b.need_by_date || null, units: (b.lines || []).reduce((a, l) => a + (Number(l.units) || 0), 0), lines: (b.lines || []).length, created_at: b.created_at }; });
+    app.get('/partner/ops/bookings', authenticateRequest, auditLog('partner_ops_list'), J(async (req, res, g) => res.json({ client: g.client, bookings: list(g.client, { partner: true }), pending: pending(g.client), today: today(), partner: true })));
+    // the booking as the client sees it — pickups, lines, documents, history — without the price; any status but draft
+    app.get('/partner/ops/bookings/:id/detail', authenticateRequest, auditLog('partner_ops_detail'), J(async (req, res, g) => {
+      const b = load(g.client, req.params.id); if (!b || b.status === 'draft') return res.status(404).json({ error: 'not_found' });
+      const booking = scrub(X.forClient ? X.forClient(b, false) : b); booking.partner_view = true;
+      let receiving = []; try { receiving = X.receiving ? X.receiving(g.client, b) : []; } catch (_) {}
+      res.json({ booking, receiving, submit_errors: [], ref: X.ref ? scrub(X.ref(g.client)) : null, partner: true });
+    }));
+    app.get('/partner/ops/dashboard', authenticateRequest, auditLog('partner_ops_dashboard'), J(async (req, res, g) => { if (!X.dashboardData) return res.status(404).json({ error: 'not_found' }); const d = scrub(await X.dashboardData(g.client, false)); d.internal = false; d.partner = true; res.json(d); }));
+    app.get('/partner/ops/products/overview', authenticateRequest, auditLog('partner_ops_products'), J(async (req, res, g) => { if (!X.productsOverview) return res.status(404).json({ error: 'not_found' }); const d = scrub(await X.productsOverview(g.client, false)); d.internal = false; d.partner = true; res.json(d); }));
+    app.get('/partner/ops/performance', authenticateRequest, auditLog('partner_ops_performance'), J(async (req, res, g) => { if (!X.performance) return res.status(404).json({ error: 'not_found' }); res.json({ ...scrub(X.performance(g.client, req.query || {})), partner: true }); }));
+    app.get('/partner/ops/reports', authenticateRequest, J(async (req, res, g) => res.json({ reports: [{ key: 'bookings', name: 'Bookings & transit', path: '/partner/ops/reports/bookings.xlsx', desc: 'Every booking with the six stages planned vs actual and the need-by verdict; one row per line.' }, { key: 'suppliers', name: 'Supplier punctuality', path: '/partner/ops/reports/suppliers.xlsx', desc: 'Every pickup against its goods-ready day, by supplier.' }], partner: true })));
+    const sendWb = async (req, res, g, name, build) => { const { wb, data } = await build(g.client, { ...(req.query || {}), partner: true }); if (String(req.query.format || '') === 'json') return res.json(scrub(data)); const buf = await wb.xlsx.writeBuffer(); res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); res.setHeader('Content-Disposition', `attachment; filename="${g.client}-${name}-${data.summary.window_to}.xlsx"`); res.end(Buffer.from(buf)); };
+    app.get('/partner/ops/reports/bookings.xlsx', authenticateRequest, auditLog('partner_ops_report_bookings'), J(async (req, res, g) => { if (!X.reports) return res.status(404).json({ error: 'not_found' }); await sendWb(req, res, g, 'bookings-transit', X.reports.bookingsWorkbook); }));
+    app.get('/partner/ops/reports/suppliers.xlsx', authenticateRequest, auditLog('partner_ops_report_suppliers'), J(async (req, res, g) => { if (!X.reports) return res.status(404).json({ error: 'not_found' }); await sendWb(req, res, g, 'supplier-punctuality', X.reports.suppliersWorkbook); }));
     app.get('/partner/ops/bookings/:id', authenticateRequest, J(async (req, res, g) => { const b = load(g.client, req.params.id); if (!b || b.status !== 'confirmed') return res.status(404).json({ error: 'not_found' }); res.json({ ops: view(g.client, b, { partner: true }) }); }));
     app.post('/partner/ops/bookings/:id/link', authenticateRequest, writeOpLimiter, auditLog('partner_ops_link'), J(async (req, res, g) => { const b = load(g.client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const out = await linkAndTrack(g.client, b, req.body, g.who); res.status(out.status).json(out.body); }));
     // partner documents from the Operations drawer (the link page does the same without a login)

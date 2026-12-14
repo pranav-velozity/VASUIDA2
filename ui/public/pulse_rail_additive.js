@@ -419,7 +419,7 @@
       return [V('warning', 'What needs me?', 'decisions & exceptions', () => fire('What on my dashboard needs a decision from me or is off plan, and what is the next step on each?')),
         V('clock', 'Landing this week', 'by product', () => fire('Which bookings and products land this week, and are any behind the need-by date?')),
         V('list', 'Where is everything', 'one line each', () => fire('Give me one line per live booking: where it is now, when it lands, and whether it is on time.')),
-        V('truck', 'Book something', 'tell me what', () => fire('I want to make a booking — ask me for the pickup, the goods, when they are ready and when I need them, then set it up for me to review.'))];
+        ...(window.pinpointPartnerOps ? [] : [V('truck', 'Book something', 'tell me what', () => fire('I want to make a booking — ask me for the pickup, the goods, when they are ready and when I need them, then set it up for me to review.'))])];
     }
     if (page === 'bookings') {
       return [V('list', 'Where do they stand', 'live bookings', () => fire('Where does each live booking stand — requested, priced, released, confirmed — and what is waiting on whom?')),
