@@ -12,10 +12,14 @@
   html.pp-booting #wh-btn-zero, html.pp-booting #btn-zero-plan,
   html.pp-booting #wh-btn-zero-uids,
   html.pp-booting #aq-btn-open { visibility: hidden !important; }
+  /* Right after a client switch nothing of the old client's layout paints: the page area stays blank until
+     tenancy lands on the new client's own first page (tenancy_additive landOnOwnPage), at most 6 s. */
+  html.pp-switching main, html.pp-switching [id^="page-"], html.pp-switching #pn-nav-items { visibility: hidden !important; }
 </style>
 <script>
   (function () {
     document.documentElement.classList.add('pp-booting');
+    try { if (sessionStorage.getItem('pp_switching') === '1') { document.documentElement.classList.add('pp-switching'); setTimeout(function () { document.documentElement.classList.remove('pp-switching'); try { sessionStorage.removeItem('pp_switching'); } catch (e) {} }, 6000); } } catch (e) {}
     // Never let a failed or slow capability lookup leave the toolbar empty. Whatever
     // happens, the gate lifts — capability filtering then applies as normal.
     setTimeout(function () { document.documentElement.classList.remove('pp-booting'); }, 4000);
@@ -6579,7 +6583,7 @@ window.__openPrebookModal = function(){
     if(window.show) window.show('#intake');
   };
   </script>
-  <script src="/public/tenancy_additive.js?v=24" defer></script>
+  <script src="/public/tenancy_additive.js?v=25" defer></script>
   <script src="/public/reports_caps_additive.js?v=1" defer></script>
   <script src="/public/reports_bookings_additive.js?v=3" defer></script>
   <script src="/public/ehp_ops_additive.js?v=32" defer></script>
