@@ -23,7 +23,7 @@
   'use strict';
   if (window.__TM_LOADED__) return;
   window.__TM_LOADED__ = true;
-  const TM_VERSION = '24';
+  const TM_VERSION = '27';
 
   // ── Palette (Pinpoint status colours) ──
   const INK = '#121212', MUTED = '#5F5F5F', LINE = '#E3E3E0', SOFT = '#EFEFEC';
@@ -1703,7 +1703,7 @@
         <div class="tm-mono" style="font-size:22px;font-weight:600;letter-spacing:-.01em">${esc(m.ref)}</div>
         <div style="font-size:13px;color:${MUTED}">${esc([m.sub, c.vessel].filter(Boolean).join(' · '))}</div>
         <p style="margin:4px 0 0;font-size:15px;line-height:1.45">${esc(storyOf(m, M))}</p>
-        ${m.health && m.health.why && (m.st === 'delayed' || m.st === 'behind') ? `<div style="font-size:12px;color:${MUTED}">${esc(m.health.why)}</div>` : ''}
+        ${c.delay && c.delay.headline ? `<div style="margin-top:6px;font-size:13px;line-height:1.45;padding:8px 12px;border-radius:8px;background:#F7F7F5"><b>Why.</b> ${esc(c.delay.headline)}</div>` : (m.health && m.health.why && (m.st === 'delayed' || m.st === 'behind') ? `<div style="font-size:12px;color:${MUTED}">${esc(m.health.why)}</div>` : '')}
       </div>
       ${d2dBlock(dd, m.mode)}
       <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-bottom:1px solid ${SOFT}">

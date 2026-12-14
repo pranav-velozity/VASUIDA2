@@ -33,6 +33,7 @@ module.exports = function mountT49(deps) {
   // Optional, from the consignments module: the estimate history and the ports. Absent (an
   // older server.js), tracking behaves exactly as before.
   const { logEstimate, recordPorts, addViaPort } = deps;
+  const onApplied = typeof deps.onApplied === 'function' ? deps.onApplied : null;
   const router = express.Router();
 
   const API = 'https://api.terminal49.com/v2';
@@ -433,6 +434,7 @@ module.exports = function mountT49(deps) {
 
         log({ event, shipment_id: shipId, container: contNo, applied_to: link.consignment_uid,
               outcome: 'applied', note: `${stage} = ${when}`, payload: body });
+        if (onApplied) { try { onApplied(link.consignment_uid, event); } catch (_) {} }
         return;
       }
 
@@ -466,6 +468,7 @@ module.exports = function mountT49(deps) {
         try { if (typeof refreshPlanned === 'function') refreshPlanned(link.consignment_uid); } catch (_) {}
         log({ event, shipment_id: shipId, applied_to: link.consignment_uid, outcome: 'applied',
               note: `planned ${estStage} = ${eta} (quote untouched)`, payload: body });
+        if (onApplied) { try { onApplied(link.consignment_uid, event); } catch (_) {} }
         return;
       }
 
@@ -507,6 +510,7 @@ module.exports = function mountT49(deps) {
           .run(`${ctx}${when ? ' ' + when : ''}`, now, link.client_id, link.consignment_uid);
         log({ event, shipment_id: shipId, container: contNo, applied_to: link.consignment_uid,
               outcome: 'applied', note: ctx + (when ? ' on ' + when : ''), payload: body });
+        if (onApplied) { try { onApplied(link.consignment_uid, event); } catch (_) {} }
         return;
       }
 

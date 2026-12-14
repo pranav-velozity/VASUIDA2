@@ -338,7 +338,7 @@
         title = `Arrival not confirmed. ${esc(r.eta_basis || '')} gives ${esc(day(v))}, after the ${r.prov.delivery === 'actual' ? 'delivery' : 'booked dock'} on ${esc(day(r.delivery))}. Confirm the arrival on the movement; the file sends this ETA blank until then.`;
       } else if (late) {
         classes.push('late');
-        title = `${r.late_days} days later than first promised.${forecast ? ' Forecast — ' + esc(key === 'eta' ? r.eta_basis : p) + '.' : ''}`;
+        title = `${r.late_days} days later than first promised${r.promised ? ' (' + esc(day(r.promised)) + ')' : ''}.${r.reason && r.reason.headline ? ' ' + esc(r.reason.headline) + '.' : ''}${forecast ? ' Forecast — ' + esc(key === 'eta' ? r.eta_basis : p) + '.' : ''}`;
       } else if (forecast) {
         classes.push('fc');
         title = key === 'eta' ? `Forecast — ${esc(r.eta_basis || p)}.` : p === 'booked' ? 'Dock booked for this day; not yet delivered.' : 'Forecast from the plan.';
@@ -368,6 +368,10 @@
   }
 
   function notesCell(r, list) {
+    // A late line with no change pending and no note: the reason the carrier trail gives, marked auto.
+    if ((!list || !list.length) && r.reason && r.reason.headline && r.late_days > 0 && String(r.status).trim() !== 'Delivered') {
+      return `<td class="el-notes" style="cursor:default" title="Read from the carrier trail; shown to the client in the daily tracker unless a note is written against a change"><div class="el-sum"><div class="l"><b>${r.late_days} d late</b> · <span style="font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:#6E6E73">auto</span></div><div class="m" style="white-space:normal;color:#1C1C1E">${esc(r.reason.headline)}</div></div></td>`;
+    }
     if (!list || !list.length) return `<td class="el-notes dim" style="cursor:default">—</td>`;
     const rk = r.zendesk + '|' + r.transport;
     if (!S.notesOpen.has(rk)) {
