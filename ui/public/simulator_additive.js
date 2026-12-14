@@ -11,7 +11,7 @@
    Reads: /sim/* client routes; the internal fold reads /sim/internal/* and only renders for VelOzity. */
 (function () {
   if (window.__simLoaded) return; window.__simLoaded = true;
-  const BUILD = 'sim-2';
+  const BUILD = 'sim-3';
   const el = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const nf = n => n == null ? '—' : Number(n).toLocaleString();
@@ -228,13 +228,17 @@
     const ys = priced ? pts.map(p => p.price || 0) : pts.map(p => p.containers + (p.air_units ? 0.5 : 0)); const ymax = Math.max(...ys) * 1.2 || 1; const Y = (v) => T + (1 - v / ymax) * (H - T - B);
     const tone = (p) => p.status === 'miss' || p.status === 'no_sailing' ? C.rose : p.status === 'by_latest' ? C.amber : p.kind === 'all_air' ? C.sky : C.mint;
     let out = `<svg width="${W}" height="${H}" style="display:block;overflow:visible;font-family:inherit">`;
-    for (let i = 0; i <= 3; i++) { const v = ymax * i / 3; out += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="rgba(255,255,255,.06)"/><text x="${L - 6}" y="${Y(v) + 3}" font-size="10" fill="${C.dim}" text-anchor="end">${priced ? Math.round(v).toLocaleString() : (Math.round(v * 10) / 10)}</text>`; }
+    for (let i = 0; i <= 3; i++) { const v = ymax * i / 3; out += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="rgba(255,255,255,.06)"/>${i ? `<text x="${L - 6}" y="${Y(v) + 3}" font-size="10" fill="${C.dim}" text-anchor="end">${priced ? Math.round(v).toLocaleString() : (Math.round(v * 10) / 10)}</text>` : ''}`; }
     const step = dmax > 70 ? 14 : 7; for (let d = 0; d <= dmax; d += step) out += `<line x1="${X(d)}" x2="${X(d)}" y1="${T}" y2="${H - B}" stroke="rgba(255,255,255,.05)"/><text x="${X(d)}" y="${H - B + 14}" font-size="10" fill="${C.dim}" text-anchor="middle">${d} d</text>`;
     out += `<text x="${W - R}" y="${H - 4}" font-size="10" fill="${C.faint}" text-anchor="end">days from ex-factory ${esc(dmy(l.week_start))} to the FC</text><text x="${L}" y="${T - 7}" font-size="10" fill="${C.faint}">${priced ? 'indicative price · from your history' : 'containers (no price yet — VelOzity prices on request)'}</text>`;
     if (l.latest) { const d = daysBetween(l.week_start, l.latest); out += `<line x1="${X(d)}" x2="${X(d)}" y1="${T}" y2="${H - B}" stroke="${C.rose}" stroke-dasharray="3 4"/><text x="${X(d) + 5}" y="${T + 10}" font-size="10" fill="${C.rose2}">latest ${esc(dmy(l.latest))}</text>`; }
-    if (l.earliest) { const d = daysBetween(l.week_start, l.earliest); out += `<line x1="${X(d)}" x2="${X(d)}" y1="${T}" y2="${H - B}" stroke="${C.mint}" stroke-dasharray="3 4" opacity=".6"/><text x="${X(d) + 5}" y="${H - B - 4}" font-size="10" fill="${C.mint}">earliest</text>`; }
-    const placed = []; const labelY = (x, y) => { let ly = y - 11; for (let k = 0; k < 10; k++) { if (!placed.some(b => Math.abs(b.x - x) < 170 && Math.abs(b.y - ly) < 12)) break; ly += 13; } placed.push({ x, y: ly }); return ly; };
-    pts.forEach((p, i) => { const x = X(p.days || 0), y = Y(ys[i]); const on = p.id === l.plan.id; const left = x > W * 0.6; out += `<g data-pt="${esc(p.id)}" style="cursor:pointer"><circle cx="${x}" cy="${y}" r="${on ? 8 : 6}" fill="${p.frontier ? tone(p) : C.card}" stroke="${tone(p)}" stroke-width="${on ? 2.5 : 1.5}"/><text x="${left ? x - 11 : x + 11}" y="${labelY(x, y)}" font-size="11" text-anchor="${left ? 'end' : 'start'}" fill="${on ? C.text : C.mute}">${esc(p.label)}${p.prob != null && l.latest ? ` · ${p.prob}%` : ''}${p.price != null ? ` · ${Math.round(p.price).toLocaleString()}` : ''}</text></g>`; });
+    if (l.earliest) { const d = daysBetween(l.week_start, l.earliest); const near = l.latest && Math.abs(X(d) - X(daysBetween(l.week_start, l.latest))) < 90; out += `<line x1="${X(d)}" x2="${X(d)}" y1="${T}" y2="${H - B}" stroke="${C.mint}" stroke-dasharray="3 4" opacity=".6"/><text x="${X(d) + 5}" y="${T + (near ? 22 : 10)}" font-size="10" fill="${C.mint}">earliest ${esc(dmy(l.earliest))}</text>`; }
+    // Labels never overlap: each one knows its box (estimated from its length and anchor side) and moves
+    // down a line while it would collide with one already placed — whichever side of the dot it sits on.
+    const placed = []; const boxOf = (x, anchor, text) => { const w = text.length * 6.3 + 6; return anchor === 'end' ? [x - w, x] : [x, x + w]; };
+    const labelY = (x, y, anchor, text) => { const b = boxOf(x, anchor, text); let ly = y - 11; for (let k = 0; k < 12; k++) { const hit = placed.some(q => q.b[0] < b[1] && b[0] < q.b[1] && Math.abs(q.y - ly) < 13); if (!hit) break; ly += 13; } if (ly > H - B - 6) ly = y - 11 - 13 * Math.min(3, placed.length); placed.push({ b, y: ly }); return ly; };
+    const labels = pts.map((p, i) => { const x = X(p.days || 0), y = Y(ys[i]); const left = x > W * 0.6; const text = `${p.label}${p.prob != null && l.latest ? ` · ${p.prob}%` : ''}${p.price != null ? ` · ${Math.round(p.price).toLocaleString()}` : ''}`; return { p, x, y, left, text }; }).sort((a, b) => a.x - b.x);
+    for (const it of labels) { const { p, x, y, left, text } = it; const on = p.id === l.plan.id; const ly = labelY(x, y, left ? 'end' : 'start', text); out += `<g data-pt="${esc(p.id)}" style="cursor:pointer"><circle cx="${x}" cy="${y}" r="${on ? 8 : 6}" fill="${p.frontier ? tone(p) : C.card}" stroke="${tone(p)}" stroke-width="${on ? 2.5 : 1.5}"/><text x="${left ? x - 11 : x + 11}" y="${ly}" font-size="11" text-anchor="${left ? 'end' : 'start'}" fill="${on ? C.text : C.mute}">${esc(text)}</text></g>`; }
     return out + '</svg>';
   }
   function readText(r, v) {
