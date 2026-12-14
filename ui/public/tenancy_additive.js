@@ -58,7 +58,9 @@
     'nav-exec':           'executive',
     'nav-map':            'live_map',
     'nav-reports':        'reports',
-    'nav-finance':        'finance',
+    // nav-finance is deliberately NOT here: Finance is VelOzity's page over every client (admin role from
+    // the role gate, internal org from INTERNAL_ONLY below), so a client's own capability list must not
+    // decide whether staff can reach it — it hid Finance on Shelfbot, which was provisioned without it.
   };
   // Controls outside the nav that are equally client-specific. These live in the static
   // markup, so without this they paint for every client and only stop being wrong once
