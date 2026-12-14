@@ -11,7 +11,7 @@
    Reads: /sim/* client routes; the internal fold reads /sim/internal/* and only renders for VelOzity. */
 (function () {
   if (window.__simLoaded) return; window.__simLoaded = true;
-  const BUILD = 'sim-3';
+  const BUILD = 'sim-4';
   const el = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const nf = n => n == null ? '—' : Number(n).toLocaleString();
@@ -112,17 +112,20 @@
       if (typeof orig === 'function') return orig.call(this, h === hash ? hash : h);
     };
   }
-  function topNav() {
-    if (window.pinpointPartnerOps || window.pinpointIsPartner) return; const want = hasBookings(); let a = el('nav-sim');
-    if (!want) { if (a) a.style.display = 'none'; return; }
-    if (!a) { const after = el('nav-performance') || el('nav-insights') || el('nav-bookings') || el('nav-map'); if (!after) return; a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-sim'; a.href = '#simulator'; a.textContent = 'Simulator'; a.onclick = (e) => { e.preventDefault(); window.show('#simulator'); }; after.insertAdjacentElement('afterend', a); }
-    if (a.style.display !== '') a.style.display = '';
+  // No top-nav item: the Simulator is reached from where the question comes up — the Bookings page header
+  // and the Transit Movements header (ICONIC's page and the Operations tab alike) — never from the menu.
+  function topNav() { const a = el('nav-sim'); if (a) a.remove(); }
+  function bkButton() {
+    if (window.pinpointPartnerOps || window.pinpointIsPartner) return;
+    const po = document.querySelector('#page-bookings [data-act="orders"]'); if (!po || po.parentElement.querySelector('[data-sim-open]')) return;
+    const b = document.createElement('button'); b.className = 'bk-btn ghost'; b.setAttribute('data-sim-open', '1'); b.title = 'Plan a week or a season on the sailing schedule before you book'; b.textContent = 'Simulator'; b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); window.show('#simulator'); }; po.insertAdjacentElement('afterend', b);
   }
   function tmButton() {
-    const nav = document.querySelector('#page-map .tm-head nav[aria-label="Related reports"]'); if (!nav || nav.querySelector('[data-sim-open]')) return;
+    if (window.pinpointPartnerOps || window.pinpointIsPartner) return;
+    const nav = document.querySelector('.tm-head nav[aria-label="Related reports"]'); if (!nav || nav.querySelector('[data-sim-open]')) return;
     const b = document.createElement('button'); b.className = 'tm-pillbtn'; b.setAttribute('data-sim-open', '1'); b.textContent = 'Simulator ↗'; b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); window.show('#simulator'); }; nav.appendChild(b);
   }
-  function injectNav() { topNav(); tmButton(); }
+  function injectNav() { topNav(); tmButton(); bkButton(); }
 
   // ── data ──
   async function route(h) {

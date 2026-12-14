@@ -601,18 +601,18 @@
     return true;
   }
 
-  function setCollapsed(c) {
-    R.state.collapsed = !!c; try { localStorage.setItem('pulse_rail_collapsed', c ? '1' : '0'); } catch (_) {}
+  function setCollapsed(c, persist) {
+    R.state.collapsed = !!c; if (persist !== false) { try { localStorage.setItem('pulse_rail_collapsed', c ? '1' : '0'); } catch (_) {} }
     if (R.el) R.el.classList.toggle('collapsed', !!c);
     if (c && R.state.size === 'focus') R.state.size = 'rail';
     layout();
   }
-  function setSize(sz) {
+  function setSize(sz, persist) {
     if (!(sz in SIZES)) sz = 'rail';
-    R.state.size = sz; try { localStorage.setItem('pulse_rail_size', sz === 'focus' ? 'rail' : sz); } catch (_) {}
+    R.state.size = sz; if (persist !== false) { try { localStorage.setItem('pulse_rail_size', sz === 'focus' ? 'rail' : sz); } catch (_) {} }
     if (sz === 'full') { const m = document.getElementById('pr-user-menu'); if (m) m.classList.remove('open'); }
     if (R.el) { R.el.querySelectorAll('[data-snap] span').forEach(sp => sp.classList.toggle('on', sp.dataset.size === sz)); R.el.classList.toggle('collapsed', false); }
-    if (sz !== 'rail' && R.state.collapsed) { R.state.collapsed = false; try { localStorage.setItem('pulse_rail_collapsed', '0'); } catch (_) {} }
+    if (sz !== 'rail' && R.state.collapsed) { R.state.collapsed = false; if (persist !== false) { try { localStorage.setItem('pulse_rail_collapsed', '0'); } catch (_) {} } }
     layout();
     if (sz === 'focus') { const i = document.getElementById('pulse-input-display'); if (i && !i.disabled) setTimeout(() => i.focus(), 50); }
     window.dispatchEvent(new CustomEvent('pulse:rail-size', { detail: { size: sz } }));
@@ -638,9 +638,11 @@
   function applyLayout(mode, persist) {
     if (!LAYOUTS.includes(mode)) return;
     if (!R.state.on) { try { enable(); } catch (_) {} }
-    if (mode === 'dashboard') setCollapsed(true);
-    else if (mode === 'half') setSize('half');
-    else setSize('full');
+    // persist === false (the once-a-day greeting) opens the rail for now without writing the person's layout,
+    // so the next page load — a client switch reloads — comes back the way they left it, not open again.
+    if (mode === 'dashboard') setCollapsed(true, persist);
+    else if (mode === 'half') setSize('half', persist);
+    else setSize('full', persist);
     R.state.layout = mode;
     if (persist) savePref({ layout: mode });
   }
@@ -769,7 +771,7 @@
     setTimeout(greetIfNew, 400);
     spend(); setInterval(spend, 5 * 60 * 1000);
     const chat = document.getElementById('pulse-chat'); if (chat) new MutationObserver(scheduleSpend).observe(chat, { childList: true });
-    console.log('[pulse-rail] v13 on');
+    console.log('[pulse-rail] v14 on');
   }
   function disable() { if (!R.state.on) return; release(); R.state.on = false; document.body.classList.remove('pr-on', 'pr-overlay', 'pr-hdr', 'pr-focus'); if (R.el) R.el.classList.add('hidden'); }
 
