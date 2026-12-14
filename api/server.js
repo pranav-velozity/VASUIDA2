@@ -12464,9 +12464,18 @@ const consignmentRoutes = require('./consignment_routes')({
   getAnthropic, aiAllowed,
 });
 const _cgInternals = consignmentRoutes._internals || {};
+// Why a late movement is late, read from the carrier trail; and the mail that tells the client
+// the moment a delay is registered. Both read-only on the consignment; neither names the provider.
+const delayReasons = require('./delay_reasons')({ db });
+const delayAlerts = require('./delay_alerts')({ db, sendViaResend, reasons: delayReasons, logger: console });
+try { _cgInternals.setReasons(delayReasons); } catch (_) {}
+delayAlerts.mount(app, authenticateRequest, requireRole, auditLog, curClient);
+
 const t49Routes = require('./t49_routes')({
   express, db, authenticateRequest, requireRole, auditLog, curClient,
   refreshPlanned: _cgInternals.refreshPlanned,
+  // after the plan moved on a carrier event: is the client now owed a delay note?
+  onApplied: (uid, event) => { try { delayAlerts.register(uid, event); } catch (e) { console.warn('[delay-alerts] register:', e.message); } },
   // The estimate history and the ports, kept by the consignments module.
   logEstimate: _cgInternals.logEstimate,
   recordPorts: _cgInternals.recordPorts,
@@ -12515,10 +12524,13 @@ const iconicPublisher = require('./iconic_publish')({
 // at POST /elevate/run (same lane secret as the other scheduled jobs), or by hand from
 // Transit Movements → Daily tracker. Mounted here because it publishes through the same
 // SFTP client as the Advanced PO.
-app.use('/elevate', require('./elevate_routes')({
+const elevateRoutes = require('./elevate_routes')({
   express, db, authenticateRequest, requireRole, auditLog, curClient,
   sendViaResend, iconicPublisher, ExcelJS, logger: console,
-}));
+  reasons: delayReasons, delayAlerts,
+});
+app.use('/elevate', elevateRoutes);
+try { delayAlerts.setLastMile(elevateRoutes._internals.lastMileFor); } catch (_) {}
 
 // ── UID labels: ledger, delta issuance on plan upload, print queue ──
 // Replaces the two standalone label generators. Mounted after the plan routes are defined

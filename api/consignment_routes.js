@@ -1244,6 +1244,7 @@ module.exports = function mountConsignments(deps) {
         consignment_uid: c.consignment_uid, reference: c.reference || null, mode: c.mode, size_ft: c.size_ft || null,
         vessel: c.vessel || null, carrier: c.carrier || null, status: c.status,
         lanes: sh.lanes, health: { key: health.key, label: health.label, why: health.why, held: !!health.held, late: health.late, lfd_in: health.lfd_in },
+        delay: delayFor(c, sh, health),
         level, terminal: term ? { lfd: term.lfd || null, holds: term.holds || [], available_at: term.available_at || null } : null,
         milestones: sh.milestones, eta_fc: sh.eta_fc || null, confidence: sh.confidence || null,
         transit_confirmed: !!c.transit_confirmed, dates: manual,
@@ -1588,6 +1589,19 @@ module.exports = function mountConsignments(deps) {
   // behind, more than four is delayed — and a container held at the terminal with its last
   // free day two days out or less is delayed whatever the dates say, because that is when it
   // starts costing money.
+  // Why a late movement is late (delay_reasons.js, bound by server.js after mount). Only for a
+  // movement running late and not delivered; null otherwise, and null if the engine is absent.
+  let _reasons = null;
+  function setReasons(r) { _reasons = r || null; }
+  function delayFor(c, sh, health) {
+    try {
+      if (!_reasons || !health || health.delivered || !(health.late > 0)) return null;
+      const booked = sh && sh.booked_for ? String(sh.booked_for).slice(0, 10) : null;
+      const r = _reasons.explain(c, { expected: sh.eta_fc || null, lastMile: { booked, delivered: null } });
+      return r && r.headline ? { headline: r.headline, short: r.short, late: r.late, explained: r.explained, causes: (r.causes || []).map(x => ({ code: x.code, days: x.days, text: x.text })) } : null;
+    } catch (_) { return null; }
+  }
+
   function statusOf(c, sh, term, today) {
     const fc = (sh.milestones || []).find(m => m.stage === 'fc_receipt') || {};
     const delivered = !!fc.actual_at;
@@ -1781,6 +1795,7 @@ module.exports = function mountConsignments(deps) {
       terminal: term,
       // `status` is already the consignment's own planned | booked | closed; this is the reading.
       health,
+      delay: delayFor(c, sh, health),
       baseline_plan: baselinePlan(c),
       estimate_prev: { carrier_eta: prevOf('carrier_eta'), carrier_etd: prevOf('carrier_etd') },
       changed_24h: changed,
@@ -2725,7 +2740,7 @@ module.exports = function mountConsignments(deps) {
     }
   });
 
-  router._internals = { computePlanned, refreshPlanned, shape, STAGES, DEFAULT_RULES, rulesFor, migrateWeek, clearLegacy, weekStatus, CUTOVER_WEEK, milestonesFor, upsertMilestone,
+  router._internals = { setReasons, computePlanned, refreshPlanned, shape, STAGES, DEFAULT_RULES, rulesFor, migrateWeek, clearLegacy, weekStatus, CUTOVER_WEEK, milestonesFor, upsertMilestone,
     logEstimate, recordPorts, addViaPort, routeOf, statusOf, contentsFor, originFor, pulseTransit, weekFacts, verifySummary, plainSummary, baselinePlan, terminalFor };
   return router;
 };

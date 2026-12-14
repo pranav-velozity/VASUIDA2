@@ -37,6 +37,10 @@
 module.exports = function mountElevate(deps) {
   const { express, db, authenticateRequest, requireRole, auditLog, curClient,
           sendViaResend, iconicPublisher, ExcelJS, logger } = deps;
+  // Why a late movement is late, read from the carrier trail (delay_reasons.js). Optional: an
+  // older server.js that does not pass it gets the tracker exactly as before.
+  const REASONS = deps.reasons || null;
+  const delayAlerts = deps.delayAlerts || null;   // the immediate mails already sent — cited as "told <day>"
   const router = express.Router();
   const log = logger || console;
 
@@ -385,7 +389,14 @@ module.exports = function mountElevate(deps) {
           // where there is no baseline (no carrier quote was ever entered).
           _late: c.baseline_fc_at ? dayDiff(ymd(c.baseline_fc_at), delivered || booked || fcForecast) : null,
           _eta_basis: arrived ? 'confirmed' : (c.carrier_eta ? 'carrier estimate' : `plan: departed + ${c.transit_days} days`),
+          _promised: ymd(c.baseline_fc_at) || null,
+          _reason: null,
         };
+        // The reason, only where the movement is late and not yet delivered: a delivered line's
+        // lateness is history, and the sheet already shows the dates.
+        if (REASONS && piece._late > 0 && !delivered) {
+          try { piece._reason = REASONS.explain(c, { expected: booked || fcForecast, lastMile: { booked, delivered } }); } catch (e) { piece._reason = null; }
+        }
 
         // A Zendesk on two consignments of the same mode (the rare air split): earliest ETD,
         // latest ETA, latest delivery, the furthest-along status — the rule agreed for POs.
@@ -402,6 +413,8 @@ module.exports = function mountElevate(deps) {
         have.units = (have.units || 0) + (piece.units || 0) || null;
         have.weight_kg = (have.weight_kg || 0) + (piece.weight_kg || 0) || null;
         have._late = [have._late, piece._late].filter(x => x != null).sort((x, y) => y - x)[0] ?? null;
+        if (piece._reason && (!have._reason || (piece._reason.late || 0) > (have._reason.late || 0))) have._reason = piece._reason;
+        if (piece._promised && (!have._promised || piece._promised < have._promised)) have._promised = piece._promised;
         have._binned = have._binned || piece._binned;
         have._eta_actual = have._eta_actual && piece._eta_actual;
         have._delivery_actual = have._delivery_actual && piece._delivery_actual;
@@ -453,6 +466,8 @@ module.exports = function mountElevate(deps) {
       consignment_uids: r._uids || [],
       eta: r.eta || '',                        // the page sees it even when the file will not
       late_days: r._late,
+      promised: r._promised || '',
+      reason: r._reason ? { headline: r._reason.headline, short: r._reason.short, causes: r._reason.causes, explained: r._reason.explained } : null,
       eta_impossible: !!r._eta_impossible,
       eta_basis: r._eta_basis,
       qty_source: r._binned ? 'bins' : (r.units ? 'plan' : ''),
@@ -566,6 +581,31 @@ module.exports = function mountElevate(deps) {
     return changes;
   }
 
+  // The delays as they stand: every open line later than first promised, the reason the
+  // carrier trail gives, the team's note where one was written against the current delivery
+  // date, and when the client was told by the immediate mail. New = the delivery date the
+  // last send carried was earlier (or the line was not late then).
+  function delays(client, rows, last, changes) {
+    const out = [];
+    for (const r of rows) {
+      if (!(r._late > 0) || r.status === STATUS.delivered) continue;
+      const was = last && last.rows.get(r.row_key);
+      const wasLate = was && was._promised_hint ? null : null;   // the snapshot carries public fields only; newness is read from the delivery date
+      const isNew = !was || !was.delivery || (r.delivery && String(was.delivery).slice(0, 10) < String(r.delivery).slice(0, 10));
+      const change = changes.find(c => c.row_key === r.row_key && c.field === 'delivery');
+      const note = change && change.note ? change.note : '';
+      const uid = r._uids && r._uids[0];
+      let told = null;
+      if (delayAlerts && uid) { try { told = delayAlerts.lastTold(client, uid); } catch (_) { told = null; } }
+      out.push({ row_key: r.row_key, zendesk: r.zendesk, transport: r.transport, vendor: r.vendor, pos: r.pos, mbl: r.mbl, status: r.status,
+                 promised: r._promised, delivery: r.delivery, late: r._late, stage: r.status,
+                 reason: note || (r._reason && r._reason.headline) || null, reason_auto: !note && !!(r._reason && r._reason.headline), short: r._reason && r._reason.short || null,
+                 is_new: isNew, told, uid });
+    }
+    out.sort((a, b) => (b.is_new - a.is_new) || (b.late - a.late) || a.row_key.localeCompare(b.row_key));
+    return out;
+  }
+
   function stats(rows, changes) {
     const delivered = rows.filter(r => r.status === STATUS.delivered).length;
     const booked = rows.filter(r => r.status === STATUS.booked).length;
@@ -591,6 +631,9 @@ module.exports = function mountElevate(deps) {
       const bits = [c.context, c.note].filter(Boolean).join(' ');
       if (!bits) continue;
       noteFor.set(c.row_key, (noteFor.get(c.row_key) ? noteFor.get(c.row_key) + '\n' : '') + `${c.label}: ${bits}`);
+    }
+    for (const r of rows) {   // the reason for a late line, where nobody wrote a note for it
+      if (r._reason && r._reason.headline && !noteFor.get(r.row_key)) noteFor.set(r.row_key, `${r._late} d late: ${r._reason.headline}`);
     }
 
     const ws = wb.addWorksheet('VOZ FF Tracker', { views: [{ state: 'frozen', ySplit: 3 }] });
@@ -663,13 +706,20 @@ module.exports = function mountElevate(deps) {
                 || process.env.MONTHLY_CLIENT_REPORT_FROM || process.env.EXCEPTION_EMAIL_FROM || null };
   }
 
-  function emailBody(st, changes, forDate, filename) {
+  function emailBody(st, changes, forDate, filename, late) {
+    late = late || [];
+    const newLate = late.filter(d => d.is_new);
+    const dline = (d) => `${d.zendesk} ${d.transport}${d.vendor ? ' · ' + d.vendor : ''}${(d.pos || []).length ? ' · PO ' + (d.pos || []).slice(0, 4).join(', ') + ((d.pos || []).length > 4 ? ' +' + ((d.pos || []).length - 4) : '') : ''} · promised ${fmtDay(d.promised)} → now ${fmtDay(d.delivery)} (+${d.late} d) · ${String(d.stage).toLowerCase()}${d.reason ? ' — ' + d.reason : ''}${d.told ? ` · told ${fmtDay(d.told)}` : ''}${d.is_new ? ' · NEW' : ''}`;
     const line = (c) => `${c.zendesk} ${c.transport} · ${c.label}: ${c.old ? (DATE_KEYS.has(c.field) ? fmtDay(c.old) : String(c.old).trim()) + ' → ' : ''}${DATE_KEYS.has(c.field) ? fmtDay(c.new) : String(c.new).trim()}`;
     const top = changes.filter(c => !c.anomaly).slice(0, 12);
     const text = [
       `Daily FF tracker — ${fmtLong(forDate)}`, '',
       `${st.rows} lines: ${st.delivered} delivered, ${st.open} open (${st.shipped} shipped, ${st.landed} landed, ${st.booked} dock booked).`,
       '', `See every movement live in Pinpoint: ${boardUrl()}`, '',
+      late.length ? `${late.length} open line${late.length === 1 ? '' : 's'} running late against the date first promised${newLate.length ? ` (${newLate.length} new since the last update)` : ''}:` : 'Nothing open is running late against the date first promised.',
+      ...late.slice(0, 15).map(d => `  · ${dline(d)}`),
+      late.length > 15 ? `  … and ${late.length - 15} more on the tracker sheet (Notes column).` : '',
+      '',
       changes.length ? `${changes.length} change${changes.length === 1 ? '' : 's'} since the last update:` : 'No changes since the last update.',
       ...top.map(c => `  · ${line(c)}${c.context ? ' — ' + c.context : ''}${c.note ? ' (' + c.note + ')' : ''}${c.uid ? `\n    ${movementUrl(c.uid)}` : ''}`),
       changes.length > top.length ? `  … and ${changes.length - top.length} more on the Changes sheet.` : '',
@@ -691,6 +741,21 @@ module.exports = function mountElevate(deps) {
           </td>
           <td style="padding-left:14px;font-size:12.5px;color:#6E6E73;line-height:1.45;">Where each container is right now &mdash; status, carrier tracking and the date first promised, updated as the carrier reports.</td>
         </tr></table>
+        ${late.length ? `
+        <div style="font-size:13px;font-weight:600;margin:14px 0 6px;">${late.length} open line${late.length === 1 ? '' : 's'} running late against the date first promised${newLate.length ? ` <span style="color:#990033;">· ${newLate.length} new</span>` : ''}</div>
+        <table style="border-collapse:collapse;font-size:13px;width:100%;">
+          ${late.slice(0, 15).map(d => `<tr>
+            <td style="padding:6px 8px 6px 0;border-top:1px solid #EEE;white-space:nowrap;vertical-align:top;">${d.uid
+              ? `<a href="${esc(movementUrl(d.uid))}" style="color:#1C1C1E;font-weight:700;text-decoration:underline;text-decoration-color:#B8B8B4;">${esc(d.zendesk)}</a>`
+              : `<b>${esc(d.zendesk)}</b>`} <span style="color:#6E6E73;">${esc(d.transport)}</span>${d.is_new ? `<div style="font-size:10.5px;font-weight:700;letter-spacing:.06em;color:#990033;">NEW</div>` : ''}</td>
+            <td style="padding:6px 8px;border-top:1px solid #EEE;vertical-align:top;white-space:nowrap;"><span style="color:#6E6E73;">${esc(fmtDay(d.promised))}</span> → <b>${esc(fmtDay(d.delivery))}</b><div style="color:#990033;font-weight:600;">+${d.late} d</div></td>
+            <td style="padding:6px 0 6px 8px;border-top:1px solid #EEE;color:#48484A;vertical-align:top;">${esc(d.vendor || '')}${(d.pos || []).length ? ` · PO ${esc((d.pos || []).slice(0, 4).join(', '))}${(d.pos || []).length > 4 ? ' +' + ((d.pos || []).length - 4) : ''}` : ''} · ${esc(String(d.stage).toLowerCase())}
+              ${d.reason ? `<div style="color:#1C1C1E;margin-top:2px;">${esc(d.reason)}</div>` : `<div style="color:#6E6E73;margin-top:2px;">reason to follow</div>`}
+              ${d.told ? `<div style="font-size:11.5px;color:#6E6E73;margin-top:2px;">You were told on ${esc(fmtDay(d.told))}.</div>` : ''}</td>
+          </tr>`).join('')}
+        </table>
+        ${late.length > 15 ? `<div style="font-size:12px;color:#6E6E73;margin-top:6px;">… and ${late.length - 15} more on the tracker sheet (Notes column).</div>` : ''}
+        ` : `<p style="font-size:14px;color:#2E7D32;margin:14px 0 6px;">Nothing open is running late against the date first promised.</p>`}
         ${changes.length ? `
         <div style="font-size:13px;font-weight:600;margin:14px 0 6px;">${changes.length} change${changes.length === 1 ? '' : 's'} since the last update</div>
         <table style="border-collapse:collapse;font-size:13px;width:100%;">
@@ -729,13 +794,15 @@ module.exports = function mountElevate(deps) {
     }
     const { to, cc, from } = recipients();
     const xlsx = await workbook(rows, changes, forDate);
-    const body = emailBody(st, changes, forDate, xlsxName);
-    const subject = `ICONIC — Daily FF tracker — ${fmtLong(forDate)}${changes.length ? ` — ${changes.length} change${changes.length === 1 ? '' : 's'}` : ' — no changes'}`;
+    const late = delays(client, rows, last, changes);
+    const body = emailBody(st, changes, forDate, xlsxName, late);
+    const newLate = late.filter(d => d.is_new).length;
+    const subject = `ICONIC — Daily FF tracker — ${fmtLong(forDate)}${late.length ? ` — ${late.length} running late${newLate ? ` (${newLate} new)` : ''}` : ''}${changes.length ? ` — ${changes.length} change${changes.length === 1 ? '' : 's'}` : ' — no changes'}`;
 
     if (o.dryRun) {
       return { sent: false, dryRun: true, for_date: forDate, to, cc, from, subject,
-               stats: st, changes, xlsx_bytes: xlsx.length, filename: xlsxName,
-               sftp: SFTP_ENABLED ? csvName : 'disabled', text: body.text };
+               stats: st, changes, late, xlsx_bytes: xlsx.length, filename: xlsxName,
+               sftp: SFTP_ENABLED ? csvName : 'disabled', text: body.text, html: body.html };
     }
     if (!to.length || !from) {
       writeSnapshot({ client, at: new Date().toISOString(), for_date: forDate, trigger, sent: 0,
@@ -786,9 +853,10 @@ module.exports = function mountElevate(deps) {
       const rows = assemble(client);
       const last = lastSent(client);
       const changes = diff(client, rows, last);
+      const late = delays(client, rows, last, changes);
       const p = localParts();
       const forDate = p.h >= SEND_HOUR ? p.date : addDays(p.date, -1);
-      res.json({ ok: true, rows: rows.map(screenRow), changes, stats: stats(rows, changes),
+      res.json({ ok: true, rows: rows.map(screenRow), changes, late, stats: stats(rows, changes),
         last_sent: last ? { at: last.snapshot.taken_at, for_date: last.snapshot.for_date, rows: last.snapshot.row_count,
                             changes: last.snapshot.change_count, sftp: last.snapshot.sftp_path, trigger: last.snapshot.trigger } : null,
         schedule: { zone: TZ, hour: SEND_HOUR, local_now: `${p.date} ${String(p.h).padStart(2, '0')}:00`,
@@ -889,7 +957,7 @@ module.exports = function mountElevate(deps) {
     }
   });
 
-  router._internals = { assemble, diff, stats, workbook, csv, send, COLUMNS, STATUS, localParts };
+  router._internals = { assemble, diff, stats, workbook, csv, send, delays, lastMileFor, movementUrl, COLUMNS, STATUS, localParts };
   log.log(`[elevate] daily client tracker mounted — ${TZ} ${SEND_HOUR}:00, auto ${String(process.env.ELEVATE_AUTO_SEND || 'false')}, sftp ${SFTP_ENABLED}`);
   return router;
 };
