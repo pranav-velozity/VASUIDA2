@@ -69,7 +69,7 @@
   }
   async function open() {
     styles(); section(); st.err = null; if (!st.data) render();
-    try { st.data = await req('/bookings/performance?months=' + st.months); } catch (e) { st.err = e; }
+    try { st.data = await req((window.pinpointPartnerOps ? '/partner/ops/performance' : '/bookings/performance') + '?months=' + st.months); } catch (e) { st.err = e; }
     render();
   }
 

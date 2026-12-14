@@ -89,7 +89,6 @@
   // ── nav + route ──
   const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-pickups', 'page-shelf', 'page-insights'];
   function injectNav() {
-    if (window.pinpointPartnerOps) return;   // the partner's menu is Operations only (ops_additive)
     if (el('nav-home')) { gateNav(); return; } const nav = el('pn-nav-items'); if (!nav) return;
     const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-home'; a.href = '#home'; a.textContent = 'Dashboard'; a.style.display = 'none';
     a.onclick = (e) => { e.preventDefault(); window.show('#home'); }; nav.insertAdjacentElement('afterbegin', a); gateNav();
@@ -112,9 +111,10 @@
   }
 
   // ── data ──
+  const partnerView = () => !!window.pinpointPartnerOps;   // a partner organisation on a client with Operations on: reads through /partner/ops, never books
   async function open() {
     styles(); section(); st.loading = true; st.err = null; if (!st.data) render();
-    try { st.data = await req('/bookings/dashboard'); if (!st.focus || !st.data.items.some(i => i.id === st.focus)) st.focus = (st.data.items.find(i => i.state === 'late') || st.data.items.find(i => i.track && i.track.current > 0 && !i.track.stages[5].actual) || st.data.items.find(i => i.track) || st.data.items[0] || {}).id || null; }
+    try { st.data = await req(partnerView() ? '/partner/ops/dashboard' : '/bookings/dashboard'); if (!st.focus || !st.data.items.some(i => i.id === st.focus)) st.focus = (st.data.items.find(i => i.state === 'late') || st.data.items.find(i => i.track && i.track.current > 0 && !i.track.stages[5].actual) || st.data.items.find(i => i.track) || st.data.items[0] || {}).id || null; }
     catch (e) { st.err = e; }
     st.loading = false; render(); paintMap();
     clearTimeout(st.timer); if (st.isOpen) st.timer = setTimeout(() => { if (st.isOpen) open(); }, 60000);
@@ -123,7 +123,7 @@
   const ll = (a) => a && Number.isFinite(a.lat) && Number.isFinite(a.lng) && (a.lat || a.lng) ? [a.lng, a.lat] : null;
   function journeys() {
     return (st.data.items || []).map(it => ({ id: it.id, ref: it.ref, state: it.state, mode: it.mode, pickups: (it.pickups || []).map(p => ({ name: p.name, ll: ll(p), done: !!p.picked_up_at })), delivery: it.delivery ? { name: it.delivery.name, ll: ll(it.delivery) } : null, origin: it.origin, dest: it.dest, progress: it.progress, last_event: it.last_event,
-      caption: it.state === 'not_accepted' ? ({ requested: 'being priced', quoted: 'being priced', released: 'price ready — accept' }[it.status] || it.status) : it.last_event ? `${it.last_event.label.toLowerCase()} ${dmy(it.last_event.at)}` : it.track ? `pickup ${dmy(it.track.stages[0].planned)}` : '' }));
+      caption: it.state === 'not_accepted' ? ({ requested: 'being priced', quoted: 'being priced', released: partnerView() ? 'with the client' : 'price ready — accept' }[it.status] || it.status) : it.last_event ? `${it.last_event.label.toLowerCase()} ${dmy(it.last_event.at)}` : it.track ? `pickup ${dmy(it.track.stages[0].planned)}` : '' }));
   }
   async function paintMap(host) {
     host = host || el('dh-canvas'); if (!host || !window.BookingCanvas || !window.BookingCanvas.drawMany || !st.data) return;
@@ -140,7 +140,7 @@
       <button class="dh-tile t" data-modal="map"><div class="k">On the water</div><div class="v">${nf(T.on_water)}</div><div class="s">${T.on_water_containers} container${T.on_water_containers === 1 ? '' : 's'}${lands ? ' · lands ' + dmy(lands) : ''}</div></button>
       <button class="dh-tile t" data-modal="board"><div class="k">Landing this week</div><div class="v" style="color:${T.landing_week ? '#3E6B12' : C.ink}">${nf(T.landing_week)}</div><div class="s">${T.landing_week ? 'units by ' + dmy(addD(monday(d.today), 6)) : 'nothing due this week'}</div></button>
       <button class="dh-tile t" data-modal="attention"><div class="k">Running late</div><div class="v" style="color:${T.late_units ? C.wine : C.ink}">${nf(T.late_units)}</div><div class="s">${late}</div></button>
-      <button class="dh-tile t" data-modal="attention"><div class="k">Your decisions</div><div class="v" style="color:${T.decisions ? C.wine : C.ink}">${T.decisions}</div><div class="s">${dec ? esc(dec.title.toLowerCase()) + ' · ' + esc(dec.ref) : 'nothing waiting on you'}</div></button>
+      <button class="dh-tile t" data-modal="attention"><div class="k">${partnerView() ? 'With the client' : 'Your decisions'}</div><div class="v" style="color:${T.decisions ? C.wine : C.ink}">${T.decisions}</div><div class="s">${dec ? esc(dec.title.toLowerCase()) + ' · ' + esc(dec.ref) : 'nothing waiting on you'}</div></button>
     </div>`;
   }
   function tickerHtml(d) {
@@ -164,7 +164,7 @@
       // product first; under it, small and muted, the booking · route · status. The container lives on Operations, not here.
       const route = `${esc((it.origin && (it.origin.name || it.origin.code)) || '')} → ${esc((it.dest && (it.dest.name || it.dest.code)) || '')}`;
       const sub = tr ? `<b>${esc(it.ref)}</b> · ${route} · <span style="color:${S.text};font-weight:600">${esc(boardStatus(it))}</span>${it.last_event ? ` · ${esc(it.last_event.label.toLowerCase())} ${dmy(it.last_event.at)}` : ''}${it.documents && it.documents.required && !it.documents.complete ? ` · <span style="color:#B08400;font-weight:600">documents ${it.documents.done} of ${it.documents.required}</span>` : ''}`
-        : `<b>${esc(it.ref)}</b> · ${route} · <span style="color:${it.status === 'released' ? C.wine : C.mute};font-weight:600">${esc(it.status === 'released' ? 'price ready — accept to go ahead' : 'being priced')}</span>`;
+        : `<b>${esc(it.ref)}</b> · ${route} · <span style="color:${it.status === 'released' ? C.wine : C.mute};font-weight:600">${esc(it.status === 'released' ? (partnerView() ? 'with the client to accept' : 'price ready — accept to go ahead') : 'being priced')}</span>`;
       const start = tr ? tr.stages[0].planned : it.goods_ready_date, end = tr ? ((it.predicted && it.predicted.date) || tr.expected_delivery) : it.need_by_date;
       const x0 = start ? X(start) : 0, x1 = end ? X(end) : x0 + 10; const lastAt = it.last_event ? it.last_event.at : null; const xd = lastAt ? X(lastAt) : x0;
       const merged = []; for (const l of (it.lines && it.lines.length ? it.lines : [{ description: 'Goods', units: it.units }])) { const k = String(l.sku_code || l.description || l.po_number || 'Goods').toLowerCase(); const m = merged.find(x => x.k === k); if (m) { m.units = (m.units || 0) + (l.units || 0); m.n++; } else merged.push({ ...l, k, n: 1 }); }
@@ -198,10 +198,10 @@
   function passHtml(it) {
     const S = stateOf(it); const tr = it.track; const pr = it.progress || { leg: 'before', frac: 0 }; const pos = !tr ? 0 : pr.leg === 'depart' ? 20 + pr.frac * 60 : ['arrive', 'cleared'].includes(pr.leg) ? 88 : pr.leg === 'done' ? 100 : pr.leg === 'gate' ? 14 : 4;
     const icon = !tr ? ICON.clock : pr.leg === 'depart' ? (it.mode === 'Air' ? ICON.plane : ICON.ship) : ICON.truck;
-    const chip = !tr ? (it.status === 'released' ? 'price ready' : 'being priced') : it.state === 'late' ? `${tr.days_vs_need_by} d late` : it.state === 'at_risk' ? 'at risk · awaiting' : it.state === 'booked' ? 'booked · ' + dmy(tr.stages[0].planned) : tr.stages[5].actual ? 'delivered' : `${tr.stages[Math.max(0, tr.current - 1)].label.toLowerCase()}${pr.leg === 'depart' ? ` · day ${pr.day} of ${pr.of}` : ''}`;
+    const chip = !tr ? (it.status === 'released' ? (partnerView() ? 'with the client' : 'price ready') : 'being priced') : it.state === 'late' ? `${tr.days_vs_need_by} d late` : it.state === 'at_risk' ? 'at risk · awaiting' : it.state === 'booked' ? 'booked · ' + dmy(tr.stages[0].planned) : tr.stages[5].actual ? 'delivered' : `${tr.stages[Math.max(0, tr.current - 1)].label.toLowerCase()}${pr.leg === 'depart' ? ` · day ${pr.day} of ${pr.of}` : ''}`;
     const border = it.state === 'late' ? `1px solid ${C.red}` : it.state === 'at_risk' ? `1px solid ${C.amber}` : it.state === 'not_accepted' ? '1.5px dashed #9A9AA2' : `0.5px solid ${C.line}`;
     const chipStyle = it.state === 'late' ? `color:#fff;background:${C.red}` : it.state === 'booked' ? `color:${C.ink};background:#fff;border:1px solid #C7C7CC` : `color:${S.text};background:${S.soft}`;
-    const note = it.documents && it.documents.required && !it.documents.complete ? `<div class="note" style="color:#B08400">${it.documents.missing} of ${it.documents.required} documents awaited</div>` : it.status === 'released' ? `<div class="note" style="color:${C.wine}">price ready — nothing moves until you accept</div>` : '';
+    const note = it.documents && it.documents.required && !it.documents.complete ? `<div class="note" style="color:#B08400">${it.documents.missing} of ${it.documents.required} documents awaited</div>` : it.status === 'released' ? `<div class="note" style="color:${C.wine}">${partnerView() ? 'with the client — nothing moves until they accept' : 'price ready — nothing moves until you accept'}</div>` : '';
     const prod = (it.lines || []).slice(0, 2).map(l => `${l.description || l.sku_code} ${nf(l.units)}`).join(' · ') || nf(it.units) + ' u';
     return `<a class="dh-pass t" href="#bookings/${esc(it.id)}" data-go="${esc(it.id)}" style="border:${border}"><div class="top"><span class="ref">${esc(it.ref)}</span><span class="chip" style="${chipStyle}">${esc(chip)}</span></div>
       <div class="route"><div><div class="code">${esc(code3(it.origin))}</div><div class="city">${esc((it.origin && it.origin.name) || '')}</div></div><div class="ln"><span class="veh" style="left:${pos}%">${SVG(icon)}</span></div><div style="text-align:right"><div class="code">${esc(code3(it.dest))}</div><div class="city">${esc((it.dest && it.dest.name) || '')}</div></div></div>
@@ -243,7 +243,7 @@
         + card('trends', 'Trends', 'last 4 weeks · vs the 4 before', trendsHtml(d, false), 'How are we running against last month?');
     }
     s.innerHTML = `<div class="dh">${head}${body}</div>${st.modal ? modalHtml(d) : ''}`;
-    wire(s);
+    wire(s); if (partnerView()) s.querySelectorAll('[data-act="new"]').forEach(n => n.remove());
   }
   function wire(s) {
     s.querySelectorAll('[data-act="new"]').forEach(b => b.onclick = () => window.show('#bookings/new'));

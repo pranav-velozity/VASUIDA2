@@ -6,8 +6,10 @@
         colours — container / MBL or AWB, the six stages, what is still open. A card opens the
         Operations drawer: the container / AWB form (sea → Terminal49 follows departed / arrived) and
         the stage checklist with planned vs actual, each markable with a date and note.
-     3. The partner (Kerry): a partner organisation logs in, sees Operations only — Pickups and the
-        Bookings board — through /partner/ops/*. Nothing with a price reaches it.
+     3. The partner (Kerry): a partner organisation logs in and works the client's pages the Pages
+        card allows — Dashboard, Operations (Pickups · the board), Products, Reports & Insights —
+        through /partner/ops/*. Never the Bookings page; a booking's detail opens from the board,
+        price-free. Nothing with a price reaches it.
    Data: GET /bookings/ops, GET /bookings/:id/ops, POST /bookings/:id/ops/link|milestone (staff);
          the same under /partner/ops for the partner. Test hook: window._ops. */
 ;(function () {
@@ -42,6 +44,7 @@
       .ops-tabs{display:flex;gap:4px;padding:4px;background:#F2F2F4;border-radius:999px;width:max-content;margin:4px 0 14px;position:relative;z-index:1;} .ops-tabs a{font:600 12px Inter,inherit;color:${C.mute};text-decoration:none;padding:6px 14px;border-radius:999px;cursor:pointer;} .ops-tabs a.on{background:#fff;color:${C.ink};box-shadow:0 1px 3px rgba(0,0,0,.08);}
       #ops-board{margin:0 0 18px;} .ops-mapwrap{position:relative;min-height:420px;border-radius:14px;overflow:hidden;background:#141416;margin-bottom:14px;} #ops-map{position:absolute;inset:0;height:100%!important;border-radius:14px;} .ops-mapwrap .legend{top:auto!important;bottom:12px!important;background:rgba(20,20,22,.7);padding:4px 8px;border-radius:999px;} .ops-c.focus{box-shadow:0 0 0 2px ${C.ink};} .ops-eyebrow{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:${C.mute};font-weight:600;} .ops-h1{font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.15;margin:4px 0 14px;} .ops-h1 em{font-style:normal;color:${C.wine};}
       .ops-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;} .ops-chips{display:flex;gap:5px;flex-wrap:wrap;} .ops-chips button{font:inherit;font-size:11px;border:0.5px solid rgba(0,0,0,.14);background:#fff;border-radius:999px;padding:4px 11px;cursor:pointer;} .ops-chips button.on{background:${C.ink};color:#fff;border-color:${C.ink};}
+      .ops-sec{margin:22px 0 8px;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#6E6E73;display:flex;gap:8px;align-items:baseline;} .ops-sec span{font-weight:500;letter-spacing:0;text-transform:none;}
       .ops-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;} .t{transition:transform .18s ease,box-shadow .18s ease;} .t:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(0,0,0,.09);}
       .ops-c{background:#fff;border:0.5px solid ${C.line};border-left:4px solid #C7C7CC;border-radius:12px;padding:12px 14px;cursor:pointer;text-align:left;font:inherit;color:${C.ink};display:flex;flex-direction:column;gap:8px;} .ops-c .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;} .ops-c .ref{font-weight:700;font-size:13px;} .ops-c .pill{font-size:9.5px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap;} .ops-c .route{font-size:12px;color:${C.mute};} .ops-c .route b{color:${C.ink};font-weight:600;} .ops-c .cn{font-size:11.5px;} .ops-c .cn b{font-family:ui-monospace,Menlo,monospace;font-weight:600;} .ops-c .cn .need{color:${C.wine};font-weight:600;}
       .ops-st{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;} .ops-st div{font-size:8.5px;color:${C.dim};text-align:center;line-height:1.2;} .ops-st i{display:block;height:4px;border-radius:2px;background:#E5E5EA;margin-bottom:3px;} .ops-st i.on{background:${C.lime};} .ops-st i.due{background:${C.amber};} .ops-st i.late{background:${C.red};}
@@ -62,6 +65,10 @@
   // ── 1. the menu: Operations · Reports & Insights ──
   const SINGLE = ['nav-receiving', 'nav-map', 'nav-reports', 'nav-performance'];
   const OPS_HASHES = ['#receiving', '#pickups', '#map'], INS_HASHES = ['#reports', '#performance'];
+  const PARTNER_NAV = ['nav-home', 'nav-ops', 'nav-products', 'nav-insights', ...SINGLE];   // SINGLE stay in the DOM hidden: other modules anchor their items on them
+  // what the partner may open: Operations always; the rest as the client's Pages card allows. #bookings only as
+  // #bookings/<id> — the bookings module sends the list itself to Operations.
+  const partnerHash = (k) => { const c = caps() || []; return OPS_HASHES.includes(k) || k === '#bookings' || (k === '#home' && c.includes('dashboard')) || (k === '#products' && c.includes('bookings')) || (INS_HASHES.includes(k) && (c.includes('reports') || c.includes('dashboard'))); };
   function nav() {
     const bar = el('pn-nav-items'); if (!bar) return; const on = grouped();
     let ops = el('nav-ops'), ins = el('nav-insights');
@@ -70,10 +77,11 @@
     if (!ops) { ops = mk('nav-ops', 'Operations', '#receiving'); bar.appendChild(ops); }
     { const after = el('nav-bookings') || el('nav-home'); if (after && after.nextElementSibling !== ops) after.insertAdjacentElement('afterend', ops); }
     if (!ins) { ins = mk('nav-insights', 'Reports & Insights', '#reports'); const before = el('nav-aqi') || el('nav-finance'); if (before) before.insertAdjacentElement('beforebegin', ins); else bar.appendChild(ins); }
-    const c = caps() || []; const showOps = partner() || c.includes('bookings'); const showIns = !partner() && (c.includes('reports') || c.includes('dashboard'));
+    const c = caps() || []; const showOps = partner() || c.includes('bookings'); const showIns = c.includes('reports') || c.includes('dashboard');
     ops.style.display = showOps ? '' : 'none'; ins.style.display = showIns ? '' : 'none';
     SINGLE.forEach(id => { const n = el(id); if (n) { n.dataset.opsHidden = '1'; n.style.display = 'none'; } });
-    if (partner()) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => { if (n.id !== 'nav-ops') n.remove(); }); const k = location.hash.split('/')[0]; if (!OPS_HASHES.includes(k) && !st.redirecting) { st.redirecting = true; try { window.show('#receiving'); } finally { st.redirecting = false; } } }
+    // the partner's menu: the client's pages the Pages card allows, from the allow-list — never Bookings, Week Hub, Executive, Finance or the Simulator
+    if (partner()) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => { if (!PARTNER_NAV.includes(n.id)) n.remove(); }); const k = location.hash.split('/')[0]; if (!partnerHash(k) && !st.redirecting) { st.redirecting = true; try { window.show('#receiving'); } finally { st.redirecting = false; } } }
     const h = location.hash.split('/')[0]; const isOps = OPS_HASHES.includes(h), isIns = INS_HASHES.includes(h);
     if (isOps || isIns) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => n.classList.remove('active')); (isOps ? ops : ins).classList.add('active'); }
   }
@@ -105,15 +113,23 @@
       <div class="cn">${need}</div>${stages}${open}</button>`;
   }
   function boardHtml() {
-    const d = st.list; const who = partner() ? (window.pinpointClient || '') : (window.pinpointClient || '');
-    const head = `<div class="ops-eyebrow">Operations · ${esc(who)}${partner() ? ' · partner view' : ''}</div><h1 class="ops-h1">Confirmed bookings, <em>on the move</em></h1>`;
+    const d = st.list; const who = window.pinpointClient || (d && d.client) || '';
+    const head = `<div class="ops-eyebrow">Operations · ${esc(who)}${partner() ? ' · partner view' : ''}</div><h1 class="ops-h1">${partner() ? 'Open bookings, <em>and what is on the move</em>' : 'Confirmed bookings, <em>on the move</em>'}</h1>`;
     if (st.err) return head + `<div class="ops-empty">${esc(st.err.message || 'Could not load')}</div>`;
     if (!d) return head + `<div class="ops-empty">Loading…</div>`;
     const CH = [['live', 'Live'], ['todo', 'Something to add'], ['water', 'On the water'], ['late', 'Late'], ['delivered', 'Delivered'], ['all', 'All']];
     const rows = d.bookings.filter(b => st.chip === 'all' || (st.chip === 'live' && b.state !== 'delivered') || (st.chip === 'todo' && b.open.length) || (st.chip === 'water' && b.stages[2].actual && !b.stages[5].actual) || (st.chip === 'late' && b.state === 'late') || (st.chip === 'delivered' && b.state === 'delivered'));
     const bar = `<div class="ops-bar"><div class="ops-chips">${CH.map(([k, l]) => `<button data-chip="${k}" class="${st.chip === k ? 'on' : ''}">${l}</button>`).join('')}</div><span style="font-size:10.5px;color:${C.dim};margin-left:auto">${rows.length} of ${d.bookings.length} · click a booking to add the container, AWB or a milestone</span></div>`;
     const map = d.bookings.length ? `<div class="ops-mapwrap t"><div id="ops-map"></div></div>` : '';
-    return head + map + bar + (rows.length ? `<div class="ops-grid">${rows.map(b => cardHtml(b, d.today)).join('')}</div>` : `<div class="ops-empty">${d.bookings.length ? 'Nothing matches.' : 'No confirmed bookings yet — they appear here the moment the client accepts a price.'}</div>`);
+    // the partner also sees what is asked but not yet confirmed — the booking as placed, without the price — so nothing arrives unannounced
+    const pend = partner() && Array.isArray(d.pending) && d.pending.length ? `<div class="ops-sec">Not yet confirmed <span>${d.pending.length} · click to see the booking as placed</span></div><div class="ops-grid">${d.pending.map(b => pendingCard(b)).join('')}</div>` : '';
+    return head + map + bar + (rows.length ? `<div class="ops-grid">${rows.map(b => cardHtml(b, d.today)).join('')}</div>` : `<div class="ops-empty">${d.bookings.length ? 'Nothing matches.' : 'No confirmed bookings yet — they appear here the moment the client accepts a price.'}</div>`) + pend;
+  }
+  const PEND = { requested: 'asked', quoted: 'being priced', released: 'with the client' };
+  function pendingCard(b) {
+    return `<button class="ops-c t" data-detail="${esc(b.id)}" style="border-left-color:#C7C7CC"><div class="top"><span class="ref">${esc(b.ref)}</span><span class="pill" style="background:#fff;color:#1C1C1E;border:0.5px solid #C7C7CC">${esc(PEND[b.status] || b.status)}</span></div>
+      <div class="route"><b>${esc(b.origin && (b.origin.name || b.origin.code) || b.suppliers[0] || '')}</b> → <b>${esc(b.dest && (b.dest.name || b.dest.code) || '')}</b> · ${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment.length ? ' · ' + esc(b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ')) : ''}</div>
+      <div class="cn">${esc(b.suppliers.join(', ') || '—')}</div><div class="open">goods ready <b>${dmy(b.goods_ready_date)}</b>${b.need_by ? ` · needed by <b>${dmy(b.need_by)}</b>` : ''} · ${nf(b.units)} units · ${b.lines} line${b.lines === 1 ? '' : 's'}</div></button>`;
   }
   // the same map as the dashboard and the booking page: every confirmed booking's journey, the focused one on top
   const ll = (a) => a && Number.isFinite(a.lat) && Number.isFinite(a.lng) && (a.lat || a.lng) ? [a.lng, a.lat] : null;
@@ -129,6 +145,7 @@
   }
   function wireBoard(host) {
     host.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { st.chip = b.getAttribute('data-chip'); board(); });
+    host.querySelectorAll('[data-detail]').forEach(b => b.onclick = () => window.show('#bookings/' + b.getAttribute('data-detail')));
     host.querySelectorAll('[data-open]').forEach(b => b.onclick = () => { st.focus = b.getAttribute('data-open'); host.querySelectorAll('.ops-c').forEach(c => c.classList.toggle('focus', c === b)); paintMap(); open(st.focus); });
   }
   async function loadBoard() {
@@ -152,7 +169,7 @@
     const stages = o.stages.map(s => { const done = !!s.actual; const manual = canWrite && s.manual_key && cn; const tracked = s.source === 'tracking';
       return `<div class="ops-stage"><span class="dot" style="background:${done ? C.lime : s.overdue ? C.amber : '#fff'}">${done ? CHECK : ''}</span><div>${esc(s.label)}<small>${done ? esc(SRC[s.source] || 'recorded') + (s.by && s.source === 'person' ? ' · ' + esc(s.by) : '') + (s.note ? ' · ' + esc(s.note) : '') : s.overdue ? `planned ${dmy(s.planned)} · overdue` : s.planned ? 'planned ' + dmy(s.planned) : ''}</small></div><div class="d">${done ? dmy(s.actual) : s.planned ? `<span style="color:${C.dim};font-weight:500">${dmy(s.planned)}</span>` : ''}</div><div class="act">${s.key === 'pickup' ? (canWrite && !done ? `<button class="ops-btn ghost" data-go-pickups>Pickups</button>` : '') : manual ? (done && !tracked && s.source === 'person' ? `<button class="ops-btn ghost" data-clear="${esc(s.manual_key)}">undo</button>` : !done ? `<button class="ops-btn${s.state === 'next' ? ' wine' : ''}" data-mark="${esc(s.manual_key)}" data-label="${esc(s.label)}">mark</button>` : '') : ''}</div></div>`; }).join('');
     const picks = o.pickups.map(p => `<div class="ops-pk"><div>${esc(p.supplier)}<small>${esc(p.city || '')} · goods ready ${dmy(p.ready_date)}</small></div><div style="font-size:11.5px;color:${p.collected_at ? '#3E6B12' : C.mute};font-weight:600">${p.collected_at ? 'collected ' + dmy(p.collected_at) : 'not yet collected'}</div><div>${!p.collected_at && canWrite ? `<button class="ops-btn ghost" data-go-pickups>mark on Pickups</button>` : ''}</div></div>`).join('');
-    ov.innerHTML = `<div class="ops-dr"><div style="display:flex;justify-content:space-between;align-items:center"><span class="ops-eyebrow">Operations · ${esc(b.ref)}</span><div style="display:flex;gap:6px">${!partner() ? `<button class="ops-btn ghost" data-go-booking>Open booking</button>` : ''}<button class="ops-btn ghost" data-close>Close</button></div></div>
+    ov.innerHTML = `<div class="ops-dr"><div style="display:flex;justify-content:space-between;align-items:center"><span class="ops-eyebrow">Operations · ${esc(b.ref)}</span><div style="display:flex;gap:6px">${!partner() ? `<button class="ops-btn ghost" data-go-booking>Open booking</button>` : `<button class="ops-btn ghost" data-go-booking>Booking details</button>`}<button class="ops-btn ghost" data-close>Close</button></div></div>
       <h2>${esc(b.origin && (b.origin.name || b.origin.code) || '')} → ${esc(b.dest && (b.dest.name || b.dest.code) || '')}</h2><div style="font-size:12px;color:${C.mute}">${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment.length ? ' · ' + esc(b.equipment.map(e => e.qty + '×' + e.size_ft).join(', ')) : ''} · ${nf(b.units)} u${b.cartons ? ' · ' + nf(b.cartons) + ' ctn' : ''}${b.need_by_date ? ' · needed ' + dmy(b.need_by_date) : ''}${o.expected_delivery ? ' · expected ' + dmy(o.expected_delivery) : ''}${b.delivery ? ' · to ' + esc(b.delivery.name) : ''}</div>
       <div class="sec">${air ? 'AWB' : 'Container & bill'}</div>${refs}${refForm}
       ${o.documents && o.documents.length ? `<div class="sec">Documents <span style="font-weight:500;letter-spacing:0;text-transform:none">${partner() ? 'yours to send' : 'from the partner'}</span></div>${o.documents.map(d => `<div class="ops-cn" data-doc="${esc(d.id)}"><div><b>${esc(d.label)}</b><small>${d.status === 'missing' ? (d.due ? `<span style="color:${d.late ? '#B3261E' : C.mute};font-weight:${d.late ? 600 : 500}">${d.late ? 'was due ' : 'due '}${esc(d.due)}</span>` : 'date to follow') : d.status === 'waived' ? `not applicable${d.waived_reason ? ' · ' + esc(d.waived_reason) : ''}` : `received${d.file_name ? ' · ' + esc(d.file_name) : ''}`}</small></div>${canWrite && d.status === 'missing' ? `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><label class="ops-btn ghost" style="cursor:pointer;margin:0">Upload<input type="file" data-docup="${esc(d.id)}" accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.xlsx" style="display:none"></label>${partner() ? `<button class="ops-btn ghost" type="button" data-docna="${esc(d.id)}">Not applicable</button>` : ''}</div>` : ''}</div>`).join('')}` : ''}
@@ -180,7 +197,7 @@
     window.show = function (hash) {
       let h = String(hash || location.hash || '').trim(); if (h.startsWith('#/')) h = '#' + h.slice(2);
       if (h === '#ops' || h === '#operations') h = '#receiving'; if (h === '#insights') h = '#reports';
-      if (partner() && !OPS_HASHES.includes(h.split('/')[0])) h = '#receiving';
+      if (partner() && !partnerHash(h.split('/')[0])) h = '#receiving';
       const r = typeof orig === 'function' ? orig.call(this, h) : undefined;
       st.isMap = (h === '#map'); clearTimeout(st.timer);
       setTimeout(() => { try { nav(); const k = h.split('/')[0]; if (!OPS_HASHES.includes(k) && !INS_HASHES.includes(k)) document.querySelectorAll('[data-ops-tabs]').forEach(b => { b.style.display = 'none'; }); if (OPS_HASHES.includes(k)) placeTabs('ops', el(k === '#map' ? 'page-map' : 'page-pickups')); if (INS_HASHES.includes(k)) placeTabs('ins', el(k === '#reports' ? 'page-reports' : (el('page-insights') && el('page-insights').style.display !== 'none' ? 'page-insights' : 'page-performance'))); if (k === '#map' && grouped()) { board(); loadBoard(); } } catch (e) { console.warn('[ops]', e.message); } }, 60);
@@ -189,7 +206,7 @@
   }
   // a strip is only as visible as the page it sits before; other modules route with replaceState, so poll cheaply
   function tendStrips() { document.querySelectorAll('[data-ops-tabs]').forEach(bar => { const sec = bar.nextElementSibling; const shown = sec && sec.style.display !== 'none' && !sec.classList.contains('hidden'); const k = location.hash.split('/')[0]; const belongs = bar.getAttribute('data-ops-tabs') === 'ops' ? OPS_HASHES.includes(k) : INS_HASHES.includes(k); bar.style.display = shown && belongs ? '' : 'none'; }); }
-  function boot() { styles(); wrapRouter(); nav(); setInterval(nav, 1500); setInterval(tendStrips, 250); if (partner() && !OPS_HASHES.includes(location.hash.split('/')[0])) window.show('#receiving'); }
+  function boot() { styles(); wrapRouter(); nav(); setInterval(nav, 1500); setInterval(tendStrips, 250); if (partner() && !partnerHash(location.hash.split('/')[0])) window.show('#receiving'); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  window.addEventListener('tenancy:ready', () => { nav(); if (partner() && !OPS_HASHES.includes(location.hash.split('/')[0])) window.show('#receiving'); const k = location.hash.split('/')[0]; if (k === '#map' && grouped()) { board(); loadBoard(); } });
+  window.addEventListener('tenancy:ready', () => { nav(); if (partner() && !partnerHash(location.hash.split('/')[0])) window.show('#receiving'); const k = location.hash.split('/')[0]; if (k === '#map' && grouped()) { board(); loadBoard(); } });
 })();

@@ -92,7 +92,7 @@
   }
   function render() {
     const s = section(); styles(); const d = st.data;
-    const head = `<div class="pk-head"><div><div class="pk-eyebrow">Pickups · ${esc(window.pinpointClient || '')}${window.pinpointPartnerOps ? ' · partner view' : ''}</div><h1 class="pk-h1">What we collect, <em>and when</em></h1></div>${window.pinpointPartnerOps ? '' : `<button class="pk-btn wine" style="height:36px;padding:0 16px;font-size:12.5px" data-act="new">+ New booking</button>`}</div>`;
+    const head = `<div class="pk-head"><div><div class="pk-eyebrow">Pickups · ${esc(window.pinpointClient || (st.data && st.data.client) || '')}${window.pinpointPartnerOps ? ' · partner view' : ''}</div><h1 class="pk-h1">What we collect, <em>and when</em></h1></div>${window.pinpointPartnerOps ? '' : `<button class="pk-btn wine" style="height:36px;padding:0 16px;font-size:12.5px" data-act="new">+ New booking</button>`}</div>`;
     let body = '';
     if (st.err) body = `<div class="pk-empty">${esc(st.err.status === 404 ? 'Bookings are not switched on for this client.' : st.err.message || 'Could not load')}</div>`;
     else if (!d) body = `<div class="pk-empty">Loading…</div>`;
