@@ -25,7 +25,17 @@
   }
   window.pinpointClient = getActiveClient();
   // staff pages that work across clients (Quote Review) switch the active client and reload to open a booking
-  window.pinpointSwitchClient = (c, hash) => { setActiveClient(c || null); if (hash) location.hash = hash; location.reload(); };
+  // A client switch reloads the page — but never with the old client's page still in the URL. The hash is
+  // cleared first (or set to the page asked for), a flag marks the reload as a switch so index.html keeps
+  // the old layout from painting, and landOnOwnPage below picks the new client's own first page from its
+  // capabilities once whoami resolves. Carrying the hash over was the blank page after every switch: Iconic's
+  // #week-hub on Shelfbot, Shelfbot's #home on Iconic — a page the new client does not have, so nothing drew.
+  function reloadInto(hash) {
+    try { sessionStorage.setItem('pp_switching', '1'); } catch (e) {}
+    try { history.replaceState(null, '', location.pathname + location.search + (hash ? (hash.startsWith('#') ? hash : '#' + hash) : '')); } catch (e) { location.hash = hash || ''; }
+    location.reload();
+  }
+  window.pinpointSwitchClient = (c, hash) => { setActiveClient(c || null); reloadInto(hash || ''); };
 
   // ── fetch interceptor: attach the active client to API calls ──
   (function patchFetch() {
@@ -186,18 +196,70 @@
   // the first page their nav actually shows. Only the default landing is redirected — a page the
   // person chose is left alone.
   let _landed = null;
+  // Which page a hash needs. The static nav carries most of it (href → id → NAV_CAPS); module pages that
+  // mount later are listed here so a deep link into them can be judged before the module exists.
+  const HASH_CAPS = { '#home': 'dashboard', '#bookings': 'bookings', '#pickups': 'bookings', '#products': 'bookings', '#simulator': 'bookings', '#d2d': 'freight_d2d', '#performance': null, '#insights': null, '#finance': null, '#aqi': null, '#uid-labels': null };
+  function hashCap(h) {
+    const k = String(h || '').split('/')[0];
+    if (k in HASH_CAPS) return HASH_CAPS[k];
+    const a = document.querySelector(`#pn-nav-items a.pn-nav-item[href="${k}"]`);
+    return a ? (NAV_CAPS[a.id] === undefined ? null : NAV_CAPS[a.id]) : null;   // unknown hash: not judged
+  }
+  function defaultLanding(caps) {
+    if (window.pinpointPartnerOps) return '#receiving';
+    if (caps.includes('week_hub')) return '#week-hub';
+    if (caps.includes('dashboard')) return '#home';
+    if (caps.includes('freight_d2d')) return '#d2d';
+    if (caps.includes('bookings')) return '#bookings';
+    const first = [...document.querySelectorAll('#pn-nav-items a.pn-nav-item[href^="#"]')].find(a => a.id !== 'nav-weekhub' && getComputedStyle(a).display !== 'none');
+    return first ? first.getAttribute('href') : '#week-hub';
+  }
+  // Land once per client, deterministically: a page the client has is kept (a deep link into Bookings, say);
+  // the default-landing hashes and any page this client lacks go to the client's own first page. The page is
+  // shown when its module has drawn it — retried until a page element is visible — never on a timer alone.
   function landOnOwnPage(caps, active) {
     try {
       active = active || window.pinpointClient || 'default';
       if (_landed === active) return;
-      const h = String(location.hash || '');
-      if (h && h !== '#' && h !== '#week-hub' && h !== '#dashboard') { _landed = active; return; }
-      if (caps.includes('week_hub')) { _landed = active; return; }
       _landed = active;
-      let target = caps.includes('dashboard') ? '#home' : caps.includes('freight_d2d') ? '#d2d' : null;
-      if (!target) { const first = [...document.querySelectorAll('#pn-nav-items a.pn-nav-item[href^="#"]')].find(a => a.id !== 'nav-weekhub' && a.getBoundingClientRect().width > 0 && getComputedStyle(a).display !== 'none'); target = first ? first.getAttribute('href') : null; }
-      if (target && typeof window.show === 'function') setTimeout(() => { try { window.show(target); } catch (e) {} }, 120);
-    } catch (e) {}
+      const h = String(location.hash || ''); const k = h.split('/')[0];
+      const generic = !h || h === '#' || k === '#week-hub' || k === '#flow' || k === '#home' || k === '#dashboard' || k === '#operations' || k === '#ops';
+      const cap = generic ? undefined : hashCap(k);
+      const keep = !generic && (cap === null || caps.includes(cap));
+      const target = keep ? h : defaultLanding(caps);
+      window.__ppLanding = { client: active, from: h, target, keep, tries: 0, done: false };   // diagnostics: what the landing decided and why
+      // After landing, the legacy boot may still fire its own "initial route" (DOMContentLoaded + 50 ms shows the hash
+      // it captured — Week Hub) and flip the page back. For three seconds a flip to the legacy default is undone once.
+      const done = () => {
+        window.__ppLanding.done = true; document.documentElement.classList.remove('pp-switching'); try { sessionStorage.removeItem('pp_switching'); } catch (e) {}
+        const want = norm(target.split('/')[0]); const rejected = norm(k);   // the carried-over hash this client does not have
+        let n = 0; const guard = setInterval(() => {
+          const now = norm(String(location.hash || '').split('/')[0]);
+          const flipped = now !== want && (now === '#week-hub' || now === '' || now === '#' || (!keep && now === rejected));
+          if (flipped) { window.__ppLanding.undid = (window.__ppLanding.undid || 0) + 1; try { window.show(target); } catch (e) {} }
+          if (++n >= 20) clearInterval(guard);
+        }, 150);
+      };
+      if (keep && location.hash === target) { done(); return; }
+      let tries = 0, after = null; const norm = (x) => x === '#flow' ? '#week-hub' : x;   // the legacy router rewrites #week-hub to #flow
+      const legacy = (id) => id === 'page-flow' || id === 'page-dashboard';
+      // the page element each landing draws; unknown hashes count any module page
+      const PAGE_OF = { '#week-hub': ['page-flow', 'page-dashboard'], '#home': ['page-home'], '#bookings': ['page-bookings'], '#receiving': ['page-receiving', 'page-pickups'], '#pickups': ['page-pickups'], '#map': ['page-map'], '#reports': ['page-reports'], '#exec': ['page-exec'], '#d2d': ['page-d2d', 'page-sim'], '#products': ['page-shelf', 'page-products'], '#performance': ['page-insights', 'page-performance'], '#simulator': ['page-sim', 'page-simulator'], '#finance': ['page-finance'], '#uid-labels': ['page-uid-labels'] };
+      const own = PAGE_OF[norm(target.split('/')[0])] || null;
+      const shown = (p) => p.offsetHeight > 40 && getComputedStyle(p).display !== 'none';
+      const attempt = () => {
+        const now = norm(String(location.hash || '').split('/')[0]);
+        // the person moved on: the hash is neither the target nor what our own show() left behind (the legacy
+        // router answers an unknown page by staying on Week Hub, which must not count as the person's choice)
+        if (after !== null && now && now !== '#' && now !== norm(target.split('/')[0]) && now !== after) { done(); return; }
+        try { if (typeof window.show === 'function') window.show(target); } catch (e) {}
+        after = norm(String(location.hash || '').split('/')[0]);
+        const visible = own ? own.some(id => { const p = document.getElementById(id); return !!p && shown(p); }) : [...document.querySelectorAll('[id^="page-"]')].some(p => !legacy(p.id) && shown(p));
+        window.__ppLanding.tries = tries + 1; window.__ppLanding.last = { now, after, visible, hash: location.hash };
+        if ((visible && norm(location.hash.split('/')[0]) === norm(target.split('/')[0])) || ++tries > 40) done(); else setTimeout(attempt, 150);
+      };
+      attempt();
+    } catch (e) { document.documentElement.classList.remove('pp-switching'); }
   }
 
   // ── UI ──
@@ -268,14 +330,14 @@
       try {
         await window.Clerk.setActive({ organization: orgSel.value });
         setActiveClient(null);          // scope changed — drop any stale client pick
-        location.reload();
+        reloadInto('');
       } catch (e) { alert('Could not switch organisation: ' + (e.message || e)); }
     });
 
     const cliSel = document.getElementById('tn-client');
     if (cliSel) cliSel.addEventListener('change', () => {
       setActiveClient(cliSel.value || null);
-      location.reload();                // re-fetch everything under the new client
+      reloadInto('');                   // re-fetch everything under the new client, landing on its own first page
     });
   }
 

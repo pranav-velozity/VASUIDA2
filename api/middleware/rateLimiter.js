@@ -7,7 +7,7 @@ const rateLimit = require('express-rate-limit');
 // Admin and API roles are always skipped
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 500,
+  max: Number(process.env.RL_API_MAX) || 500,   // RL_API_MAX: the test harness loads the full page many times from one address
   message: { error: 'Too many requests, please try again later' },
   standardHeaders: true,
   legacyHeaders: false,
