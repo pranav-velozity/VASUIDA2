@@ -40,10 +40,15 @@ module.exports = function install(deps) {
     const dflt = aqMarkupDefault(clientId);
 
     // History: every quote on this client with a cost, plus the decided ones with a sell.
-    const hist = db.prepare(`SELECT q.id, q.state, q.vendor_key, q.vendor_raw, q.origin, q.destination, q.chargeable_kg, q.units,
+    const histAll = db.prepare(`SELECT q.id, q.state, q.vendor_key, q.vendor_raw, q.origin, q.destination, q.chargeable_kg, q.units,
                                     q.sell_amount, q.decided_at, q.created_at, k.cost_amount, k.transit_mode
                              FROM air_quote q LEFT JOIN air_quote_cost k ON k.quote_id = q.id
                              WHERE q.client_id = ? AND q.id <> ? AND q.chargeable_kg > 0 AND q.created_at >= ?`).all(clientId, q.id, since);
+    // Courier (DHL) and air freight are different products: a quote is benchmarked against its
+    // own kind only, so one courier price never lifts the air-freight average (or the reverse).
+    const isCourier = (x) => String((x && x.transit_mode) || '').toUpperCase() === 'DHL';
+    const thisCourier = isCourier(k);
+    const hist = histAll.filter(h => isCourier(h) === thisCourier);
     const costed = hist.filter(h => h.cost_amount != null && h.cost_amount > 0).map(h => ({ ...h, cost_kg: h.cost_amount / h.chargeable_kg }));
     const decided = hist.filter(h => (h.state === 'approved' || h.state === 'declined') && h.sell_amount > 0).map(h => ({ ...h, sell_kg: h.sell_amount / h.chargeable_kg, sell_unit: h.units > 0 ? h.sell_amount / h.units : null, won: h.state === 'approved' }));
     const approved = decided.filter(h => h.won);
@@ -151,7 +156,7 @@ module.exports = function install(deps) {
       quote: { id: q.id, ref: q.ref, state: q.state, vendor: q.vendor_raw, lane: bench.lane.label, chargeable_kg: kg, units: units || null, cost: r2(cost), cost_kg: r2(costKg), cost_unit: units > 0 && cost != null ? r4(cost / units) : null, markup_default_pct: dflt, current_markup_pct: k.markup_pct ?? null },
       window_days: DAYS, headline, kind,
       anchor: { sell_kg: r2(anchorKg), source: anchorSrc },
-      benchmarks: bench, partner, ceiling,
+      benchmarks: bench, partner, ceiling, product: thisCourier ? 'courier' : 'air freight', benchmark_basis: thisCourier ? 'courier quotes only' : 'air freight only — courier excluded',
       win_curve: { confidence, decided: decided.length, overall_win_pct: overall != null ? Math.round(overall * 100) : null, buckets: curve.map(c => ({ band: c.band, n: c.n, win_pct: c.win_pct })) },
       options: opts,
       recommended: (opts.find(o => o.key === 'best_ev' && !o.over_ceiling) || opts.find(o => o.key === 'hold_kg' && !o.over_ceiling) || opts.find(o => o.key === 'rate_card') || null)?.key || null,

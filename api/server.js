@@ -15314,6 +15314,8 @@ const AQ_TRANSIT = {
   DHL:    'Courier — DHL',
   VOZAIR: 'VOZAIR — VelOzity managed air',
 };
+// A courier quote: the partner marked the transit as DHL. Anything else — VOZAIR, or no cost row yet — is air freight.
+const aqIsCourier = (q) => String((q && q.transit_mode) || '').toUpperCase() === 'DHL';
 
 // ── Cost lines ──
 // The partner prices three components. Each carries its own markup so a reviewer can price
@@ -15619,7 +15621,15 @@ app.get('/air-quotes', authenticateRequest, requireClientOrInternal, (req, res) 
     // rates move seasonally, so a long average would flatter or punish unfairly.
     const weeks = Math.max(1, parseInt(req.query.weeks, 10) || 12);
     const since = new Date(Date.now() - weeks * 7 * 86400000).toISOString().slice(0, 10);
-    const appr = rows.filter(q => q.state === 'approved' && (q.decided_at || '').slice(0, 10) >= since);
+    const apprAll = rows.filter(q => q.state === 'approved' && (q.decided_at || '').slice(0, 10) >= since);
+    // Courier (DHL) is a different product — door-to-door, priced on its own basis, passed
+    // through — and under 1% of quotes. In a per-kg or per-unit average it moves every tile
+    // without saying anything about air freight, so the RATE tiles and the trend are air
+    // freight only (a quote with no transit mode recorded counts as air freight). The TOTALS
+    // stay all-in, with the courier share named, so the money still reconciles to Finance.
+    const appr = apprAll.filter(q => !aqIsCourier(q));
+    const courier = apprAll.filter(q => aqIsCourier(q));
+    const sumAll = (f) => apprAll.reduce((a, q) => a + (Number(f(q)) || 0), 0);
     const sum = (f) => appr.reduce((a, q) => a + (Number(f(q)) || 0), 0);
     const spend = sum(q => q.sell_amount);
     const kg = sum(q => q.chargeable_kg), ctn = sum(q => q.cartons);
@@ -15639,13 +15649,15 @@ app.get('/air-quotes', authenticateRequest, requireClientOrInternal, (req, res) 
       awaiting_approval: open.filter(q => q.state === 'quoted').length,
       tiles: {
         window_weeks: weeks,
-        approved_count: appr.length,
-        total_spend: r2(spend),
+        approved_count: apprAll.length,
+        total_spend: r2(sumAll(q => q.sell_amount)),
+        courier: { n: courier.length, spend: r2(courier.reduce((a, q) => a + (Number(q.sell_amount) || 0), 0)) },
+        rates_basis: 'air freight only — courier excluded',
         per_chargeable_kg: kg ? r2(spend / kg) : null,
         per_carton: ctn ? r2(spend / ctn) : null,
         per_unit: unitQty ? r2(unitSpend / unitQty) : null,
         per_unit_basis: withUnits.length,          // how many quotes carried a unit count
-        approval_rate_pct: decided.length ? Math.round(appr.length / decided.length * 100) : null,
+        approval_rate_pct: decided.length ? Math.round(apprAll.length / decided.length * 100) : null,
         avg_turnaround_hours: turn.length ? r2(turn.reduce((a, h) => a + h, 0) / turn.length) : null,
         // Air freight quotes are USD throughout — the partner form's currency selector was
         // removed for exactly that reason. Taking the label from rows[0] meant the tiles
@@ -15771,26 +15783,46 @@ app.get('/air-quotes/internal/weeks', authenticateRequest, requireRole(['admin']
     const n = Math.min(8, Math.max(1, parseInt(req.query.n, 10) || 4));
     const weeks = Array.from({ length: n }, (_, i) => addD(anchor, i * 7));
 
-    const rows = db.prepare(`SELECT q.week_start, q.state, q.sell_amount, k.cost_amount
+    const rows = db.prepare(`SELECT q.week_start, q.state, q.sell_amount, k.cost_amount, k.transit_mode
                              FROM air_quote q LEFT JOIN air_quote_cost k ON k.quote_id = q.id
                              WHERE q.client_id = ? AND q.week_start >= ? AND q.week_start <= ?`)
       .all(c, weeks[0], weeks[weeks.length - 1]);
     const OPEN = new Set(['submitted', 'rfq_sent', 'costed', 'pending_review', 'quoted']);
     const r2 = (v) => Math.round(v * 100) / 100;
+    // What Finance has invoiced for air against each execution week (the invoice's week_start),
+    // beside what was approved — the gap is what is quoted and not yet billed. Drafts shown apart.
+    let billed = {};
+    try {
+      for (const b of db.prepare(`SELECT week_start, status, COUNT(*) n, COALESCE(SUM(subtotal), 0) subtotal, COALESCE(SUM(total), 0) total
+                                  FROM fin_invoices WHERE client_id = ? AND UPPER(type) = 'AIR' AND week_start >= ? AND week_start <= ?
+                                  GROUP BY week_start, status`).all(c, weeks[0], weeks[weeks.length - 1])) {
+        const e = billed[b.week_start] || (billed[b.week_start] = { n: 0, amount: 0, draft_n: 0, draft_amount: 0 });
+        if (b.status === 'draft') { e.draft_n += b.n; e.draft_amount += b.subtotal; } else { e.n += b.n; e.amount += b.subtotal; }
+      }
+    } catch (e) { billed = {}; }
     const out = weeks.map(ws => {
       const mine = rows.filter(r => r.week_start === ws);
-      const won = mine.filter(r => r.state === 'approved');
+      // Revenue, cost and margin are air freight; courier (DHL, pass-through) is its own line. Billing
+      // is compared against both together, since Finance invoices the courier movement too.
+      const wonAll = mine.filter(r => r.state === 'approved');
+      const won = wonAll.filter(r => !aqIsCourier(r)), courierWon = wonAll.filter(r => aqIsCourier(r));
       const open = mine.filter(r => OPEN.has(r.state));
       const sell = won.reduce((a, r) => a + (Number(r.sell_amount) || 0), 0);
       const cost = won.reduce((a, r) => a + (Number(r.cost_amount) || 0), 0);
+      const courierSell = courierWon.reduce((a, r) => a + (Number(r.sell_amount) || 0), 0);
       const openSell = open.reduce((a, r) => a + (Number(r.sell_amount) || 0), 0);
       return {
         week_start: ws, iso_week: isoWeek(ws),
         rel: ws === thisWeek ? 0 : Math.round((Date.parse(ws) - Date.parse(thisWeek)) / (7 * 86400000)),
         approved: { n: won.length, revenue: r2(sell), cost: r2(cost), margin: r2(sell - cost),
                     margin_pct: sell > 0 ? Math.round((sell - cost) / sell * 1000) / 10 : null },
+        courier:  { n: courierWon.length, revenue: r2(courierSell) },
         pending:  { n: open.length, revenue: r2(openSell) },
         declined: mine.filter(r => r.state === 'declined').length,
+        billed: (() => { const b = billed[ws] || { n: 0, amount: 0, draft_n: 0, draft_amount: 0 };
+                         const approvedAll = sell + courierSell; const gap = r2(approvedAll - b.amount);
+                         return { n: b.n, amount: r2(b.amount), draft_n: b.draft_n, draft_amount: r2(b.draft_amount), approved_all: r2(approvedAll),
+                                  unbilled: gap, flag: approvedAll > 0 && Math.abs(gap) / approvedAll > 0.03 ? (gap > 0 ? 'under' : 'over') : null }; })(),
       };
     });
     res.json({ client_id: c, this_week: thisWeek, anchor, currency: 'USD', weeks: out });
@@ -15801,7 +15833,9 @@ app.get('/air-quotes/internal', authenticateRequest, requireRole(['admin']), req
   try {
     const c = String(req.query.client_id || curClient());
     aqExpireStale(c);
+    // Newest execution week first; within a week, what needs a decision before the rest.
     const rows = db.prepare(`SELECT * FROM air_quote WHERE client_id=? ORDER BY
+                             week_start DESC,
                              CASE state WHEN 'costed' THEN 0 WHEN 'pending_review' THEN 0
                                         WHEN 'submitted' THEN 1 WHEN 'rfq_sent' THEN 2 ELSE 3 END,
                              created_at DESC`).all(c);
@@ -15812,9 +15846,11 @@ app.get('/air-quotes/internal', authenticateRequest, requireRole(['admin']), req
     // Benchmark: what recently approved quotes cost per chargeable kg on the same vendor.
     // Two quotes at 6,400 and 9,100 say nothing until you see 3.35/kg against 4.80/kg.
     const bench = {};
-    for (const r of db.prepare(`SELECT vendor_key, SUM(sell_amount) s, SUM(chargeable_kg) k, COUNT(*) n
-                                FROM air_quote WHERE client_id=? AND state='approved' AND chargeable_kg>0
-                                GROUP BY vendor_key`).all(c)) {
+    for (const r of db.prepare(`SELECT q.vendor_key, SUM(q.sell_amount) s, SUM(q.chargeable_kg) k, COUNT(*) n
+                                FROM air_quote q LEFT JOIN air_quote_cost k ON k.quote_id = q.id
+                                WHERE q.client_id=? AND q.state='approved' AND q.chargeable_kg>0
+                                  AND COALESCE(UPPER(k.transit_mode), '') <> 'DHL'
+                                GROUP BY q.vendor_key`).all(c)) {
       if (r.k > 0) bench[r.vendor_key] = { per_kg: Math.round(r.s / r.k * 100) / 100, n: r.n };
     }
 
@@ -15887,7 +15923,7 @@ app.get('/air-quotes/internal', authenticateRequest, requireRole(['admin']), req
           sell_per_unit: (sell && q.units > 0) ? Math.round(sell / q.units * 10000) / 10000 : null,
           cost_per_kg: (k.cost_amount != null && q.chargeable_kg > 0) ? Math.round(k.cost_amount / q.chargeable_kg * 100) / 100 : null,
           cost_per_unit: (k.cost_amount != null && q.units > 0) ? Math.round(k.cost_amount / q.units * 10000) / 10000 : null,
-          vendor_benchmark_per_kg: (bench[q.vendor_key] || {}).per_kg ?? null,
+          vendor_benchmark_per_kg: aqIsCourier(k) ? null : ((bench[q.vendor_key] || {}).per_kg ?? null),   // a courier quote is compared to nothing — different product
         };
       }) });
   } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
@@ -16785,11 +16821,15 @@ function aqInternalTiles(clientId, weeks) {
   const w = Math.max(4, parseInt(weeks, 10) || 12);
   const since = new Date(Date.now() - w * 7 * 86400000).toISOString().slice(0, 10);
 
-  const rows = db.prepare(`SELECT q.week_start, q.state, q.sell_amount, q.chargeable_kg, q.cartons, q.units,
-                                  k.cost_amount
+  const rowsAll = db.prepare(`SELECT q.week_start, q.state, q.sell_amount, q.chargeable_kg, q.cartons, q.units,
+                                  k.cost_amount, k.transit_mode
                            FROM air_quote q LEFT JOIN air_quote_cost k ON k.quote_id=q.id
                            WHERE q.client_id=? AND q.state IN ('approved','declined')
                              AND COALESCE(q.decided_at, q.created_at) >= ?`).all(clientId, since);
+  // Courier (DHL) out of every rate and margin figure — see the client tiles for why. It is
+  // reported on its own line so the desk can still see it went through.
+  const rows = rowsAll.filter(r => !aqIsCourier(r));
+  const courierWon = rowsAll.filter(r => aqIsCourier(r) && r.state === 'approved');
   const won = rows.filter(r => r.state === 'approved');
 
   const sum = (a, f) => a.reduce((x, r) => x + (Number(f(r)) || 0), 0);
@@ -16821,6 +16861,9 @@ function aqInternalTiles(clientId, weeks) {
 
   return {
     window_weeks: w, approved_count: won.length, decided_count: rows.length,
+    courier: { n: courierWon.length, sell: Math.round(sum(courierWon, r => r.sell_amount) * 100) / 100,
+               cost: Math.round(sum(courierWon, r => r.cost_amount) * 100) / 100 },
+    rates_basis: 'air freight only — courier excluded',
     per_kg:        { value: div(sell, kg),        trend: trend(e => e.kg > 0 ? e.sell / e.kg : null) },
     per_carton:    { value: div(sell, ctn),       trend: trend(e => e.ctn > 0 ? e.sell / e.ctn : null) },
     per_unit:      { value: div(unitSell, unitQty), trend: trend(e => e.units > 0 ? e.unitSell / e.units : null) },
