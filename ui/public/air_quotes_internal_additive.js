@@ -204,7 +204,7 @@
     const m = v => v == null ? '—' : 'USD ' + Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
     return `<div class="aqi-card" style="margin-bottom:16px;">
-      <div class="aqi-sec">Performance &middot; last ${t.window_weeks} weeks &middot; ${t.approved_count} approved</div>
+      <div class="aqi-sec">Performance &middot; last ${t.window_weeks} weeks &middot; ${t.approved_count} approved &middot; <span style="font-weight:500;color:${MID};">air freight only</span>${t.courier && t.courier.n ? ` &middot; <span style="font-weight:500;color:${MID};" title="Courier (DHL) is a different product, passed through — it is left out of every rate and margin figure here">courier: ${t.courier.n} quote${t.courier.n === 1 ? '' : 's'}, ${m(t.courier.sell)} pass-through</span>` : ''}</div>
       <div class="aqi-tiles">
         ${card('Per chargeable kg', n2(t.per_kg.value), 'sell / chargeable kg', t.per_kg.trend, true)}
         ${card('Per carton', n2(t.per_carton.value), 'sell / carton', t.per_carton.trend, true)}
@@ -295,8 +295,25 @@
   // ── render ──
   // Same field set as the client screen, plus the internal figures — someone chasing a
   // margin query has a cost or a sell price to hand as often as a reference.
+  // A week-shaped query — "50", "W50", "week 50", "2026-W50", "7 Dec" — matches the WEEK field
+  // only, exactly, instead of every 50 in a weight or a cost. Anything else is free text.
+  function weekQuery(needle) {
+    const n = String(needle || '').trim().toLowerCase();
+    let m = n.match(/^(?:(\d{4})-?)?w(?:ee)?k?\s*(\d{1,2})$/) || n.match(/^(\d{1,2})$/);
+    if (m) return { week: Number(m[2] || m[1]), year: m[2] ? (m[1] ? Number(m[1]) : null) : null };
+    m = n.match(/^(\d{1,2})\s+([a-z]{3,9})$/);
+    if (m) return { day: Number(m[1]), month: m[2].slice(0, 3) };
+    return null;
+  }
+  function weekMatches(x, wq) {
+    const label = String(x.week_label || '').toLowerCase(); const ws = String(x.week_start || '');
+    if (wq.week != null) { const lm = label.match(/week\s+(\d{1,2})/); const wk = lm ? Number(lm[1]) : null; return wk === wq.week && (!wq.year || ws.startsWith(String(wq.year))); }
+    if (wq.day != null) { return new RegExp(`\\b${wq.day}\\s*(–|-|to)?\\s*\\d*\\s*${wq.month}`).test(label) || new RegExp(`\\(${wq.day}\\b[^)]*${wq.month}`).test(label); }
+    return false;
+  }
   function aqiMatches(x, needle) {
     if (!needle) return true;
+    const wq = weekQuery(needle); if (wq) return weekMatches(x, wq);
     const hay = [x.ref, x.zendesk_ticket, x.po_numbers, x.vendor, x.week_label, x.week_start,
                  x.state, x.transit_mode, x.partner_name, x.priced_by, x.client_note,
                  x.chargeable_kg, x.cost, x.sell, x.per_kg, x.per_unit]
@@ -326,11 +343,13 @@
       const mcol = a.margin_pct == null ? DARK : a.margin_pct >= 20 ? '#1B7F3B' : a.margin_pct >= 10 ? DARK : BRAND;
       return `<div class="aqi-wkt${w.rel === 0 ? ' now' : ''}">
         <div class="aqi-wkh"><span class="aqi-wkw">W${w.iso_week}</span><span class="aqi-wkr">${rel}</span></div>
-        <div class="aqi-wkd">w/c ${wkDay(w.week_start)} &middot; ${a.n} approved${w.declined ? ` &middot; ${w.declined} declined` : ''}</div>
+        <div class="aqi-wkd">w/c ${wkDay(w.week_start)} &middot; ${a.n} approved${w.courier && w.courier.n ? ` &middot; <span title="Courier (DHL), passed through — kept out of revenue, cost and margin; counted in billing">${w.courier.n} courier ${money0(w.courier.revenue)}</span>` : ''}${w.declined ? ` &middot; ${w.declined} declined` : ''}</div>
         <div class="aqi-wkl" style="margin-top:9px;">Revenue</div>
         <div class="aqi-wkv" style="margin-top:1px;">${a.n ? money0(a.revenue) : '<span style="color:' + LIGHT + ';font-weight:500;">nothing approved</span>'}</div>
         <div class="aqi-wkrow"><span class="k">Cost</span><span>${a.n ? money0(a.cost) : '—'}</span></div>
         <div class="aqi-wkrow"><span class="k">Margin</span><span style="font-weight:700;color:${mcol};">${a.n ? money0(a.margin) : '—'}${a.margin_pct != null ? ` <span style="font-weight:500;color:${MID};">&middot; ${a.margin_pct}%</span>` : ''}</span></div>
+        ${(() => { const b = w.billed; if (!b) return ''; const bc = b.flag === 'under' ? BRAND : b.flag === 'over' ? '#B45309' : MID;
+          return `<div class="aqi-wkrow" title="Finance invoices of type AIR carried against this execution week (sent, paid or overdue); drafts counted apart; compared with approved air + courier"><span class="k">Billed</span><span style="color:${bc};">${b.n ? money0(b.amount) : ((a.n || (w.courier && w.courier.n)) ? 'not yet' : '—')}${b.n ? ` <span style="font-weight:500;color:${MID};">&middot; ${b.n} inv</span>` : ''}${b.draft_n ? ` <span style="font-weight:500;color:${MID};">&middot; +${money0(b.draft_amount)} draft</span>` : ''}</span></div>${b.flag && (a.n || (w.courier && w.courier.n)) ? `<div class="aqi-wkp" style="color:${bc};">${b.flag === 'under' ? `${money0(b.unbilled)} approved, not yet invoiced` : `billed ${money0(-b.unbilled)} over the approved sell`}</div>` : ''}`; })()}
         ${p.n ? `<div class="aqi-wkp">+ ${p.n} awaiting decision &middot; ${money0(p.revenue)} if approved</div>` : ''}
       </div>`;
     };
@@ -373,7 +392,7 @@
       <div class="aqi-card">
         <div class="aqi-sec">Queue &middot; ${_q ? `${list.length} of ${all.length}` : list.length} quote(s)</div>
         <div style="display:flex;gap:9px;align-items:center;margin:0 0 9px;">
-          <input id="aqi-search" placeholder="Search ref, Zendesk, PO, vendor, cost, sell…"
+          <input id="aqi-search" placeholder="Search ref, Zendesk, PO, vendor, cost, sell… or a week: W50, 7 Dec"
                  value="${esc(_q)}" autocomplete="off"
                  style="flex:1;min-width:200px;padding:7px 10px;border:.5px solid rgba(0,0,0,.14);
                         border-radius:8px;font:inherit;font-size:12px;">
@@ -571,7 +590,8 @@
     const dflt = _data.markup_default_pct;
     const canReview = ['pending_review', 'costed', 'quoted', 'repricing'].includes(q.state) && q.cost != null;
     const canRfq = ['submitted', 'rfq_sent', 'costed', 'repricing'].includes(q.state);
-    const bench = q.vendor_benchmark_per_kg;
+    const courier = String(q.transit_mode || '').toUpperCase() === 'DHL';
+    const bench = courier ? null : q.vendor_benchmark_per_kg;   // a courier quote is compared to nothing — different product
     // Flag an outlier rather than expecting the reviewer to notice it. 25% is loose enough
     // not to cry wolf on ordinary rate movement.
     const off = (bench && q.sell_per_kg) ? (q.sell_per_kg - bench) / bench : null;
