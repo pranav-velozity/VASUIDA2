@@ -65,25 +65,27 @@
   // ── 1. the menu: Operations · Reports & Insights ──
   const SINGLE = ['nav-receiving', 'nav-map', 'nav-reports', 'nav-performance'];
   const OPS_HASHES = ['#receiving', '#pickups', '#map'], INS_HASHES = ['#reports', '#performance'];
-  const PARTNER_NAV = ['nav-home', 'nav-ops', 'nav-products', 'nav-insights', ...SINGLE];   // SINGLE stay in the DOM hidden: other modules anchor their items on them
   // what the partner may open: Operations always; the rest as the client's Pages card allows. #bookings only as
   // #bookings/<id> — the bookings module sends the list itself to Operations.
   const partnerHash = (k) => { const c = caps() || []; return OPS_HASHES.includes(k) || k === '#bookings' || (k === '#home' && c.includes('dashboard')) || (k === '#products' && c.includes('bookings')) || (INS_HASHES.includes(k) && (c.includes('reports') || c.includes('dashboard'))); };
-  function nav() {
+  // The groups are a hook on the menu's owner (tenancy_additive pinpointNav): run after every item's own
+  // visibility is settled, before ordering. Idempotent: it creates the two group items once, shows them
+  // from the client's pages, folds the single items away while grouped, and hands the active state to
+  // the group whose page is open. It removes nothing — the partner allow-list is the owner's.
+  function nav(I) {
     const bar = el('pn-nav-items'); if (!bar) return; const on = grouped();
     let ops = el('nav-ops'), ins = el('nav-insights');
-    if (!on) { if (ops) ops.style.display = 'none'; if (ins) ins.style.display = 'none'; SINGLE.forEach(id => { const n = el(id); if (n && n.dataset.opsHidden) { delete n.dataset.opsHidden; n.style.display = ''; } }); return; }
-    const mk = (id, label, hash) => { const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = id; a.href = hash; a.textContent = label; a.onclick = (e) => { e.preventDefault(); window.show(hash); }; return a; };
-    if (!ops) { ops = mk('nav-ops', 'Operations', '#receiving'); bar.appendChild(ops); }
-    { const after = el('nav-bookings') || el('nav-home'); if (after && after.nextElementSibling !== ops) after.insertAdjacentElement('afterend', ops); }
-    if (!ins) { ins = mk('nav-insights', 'Reports & Insights', '#reports'); const before = el('nav-aqi') || el('nav-finance'); if (before) before.insertAdjacentElement('beforebegin', ins); else bar.appendChild(ins); }
+    const show = (n, v) => { if (n && n.style.display !== (v ? '' : 'none')) n.style.display = v ? '' : 'none'; };
+    if (!on) { show(ops, false); show(ins, false); return; }   // ungrouped: the singles keep the visibility the owner gave them
+    const mk = (id, label, hash) => { const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = id; a.href = hash; a.textContent = label; a.onclick = (e) => { e.preventDefault(); window.show(hash); }; a.style.display = 'none'; bar.appendChild(a); return a; };
+    if (!ops) ops = mk('nav-ops', 'Operations', '#receiving');
+    if (!ins) ins = mk('nav-insights', 'Reports & Insights', '#reports');
     const c = caps() || []; const showOps = partner() || c.includes('bookings'); const showIns = c.includes('reports') || c.includes('dashboard');
-    ops.style.display = showOps ? '' : 'none'; ins.style.display = showIns ? '' : 'none';
-    SINGLE.forEach(id => { const n = el(id); if (n) { n.dataset.opsHidden = '1'; n.style.display = 'none'; } });
-    // the partner's menu: the client's pages the Pages card allows, from the allow-list — never Bookings, Week Hub, Executive, Finance or the Simulator
-    if (partner()) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => { if (!PARTNER_NAV.includes(n.id)) n.remove(); }); const k = location.hash.split('/')[0]; if (!partnerHash(k) && !st.redirecting) { st.redirecting = true; try { window.show('#receiving'); } finally { st.redirecting = false; } } }
+    show(ops, showOps); show(ins, showIns);
+    SINGLE.forEach(id => show(el(id), false));
+    if (partner()) { const k = location.hash.split('/')[0]; if (!partnerHash(k) && !st.redirecting) { st.redirecting = true; try { window.show('#receiving'); } finally { st.redirecting = false; } } }
     const h = location.hash.split('/')[0]; const isOps = OPS_HASHES.includes(h), isIns = INS_HASHES.includes(h);
-    if (isOps || isIns) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => n.classList.remove('active')); (isOps ? ops : ins).classList.add('active'); }
+    if (isOps || isIns) { const want = isOps ? ops : ins; if (!want.classList.contains('active')) { [...bar.querySelectorAll('.pn-nav-item')].forEach(n => n.classList.remove('active')); want.classList.add('active'); } }
   }
   function tabsHtml(kind) {
     if (!grouped()) return ''; const h = location.hash.split('/')[0];
@@ -200,13 +202,13 @@
       if (partner() && !partnerHash(h.split('/')[0])) h = '#receiving';
       const r = typeof orig === 'function' ? orig.call(this, h) : undefined;
       st.isMap = (h === '#map'); clearTimeout(st.timer);
-      setTimeout(() => { try { nav(); const k = h.split('/')[0]; if (!OPS_HASHES.includes(k) && !INS_HASHES.includes(k)) document.querySelectorAll('[data-ops-tabs]').forEach(b => { b.style.display = 'none'; }); if (OPS_HASHES.includes(k)) placeTabs('ops', el(k === '#map' ? 'page-map' : 'page-pickups')); if (INS_HASHES.includes(k)) placeTabs('ins', el(k === '#reports' ? 'page-reports' : (el('page-insights') && el('page-insights').style.display !== 'none' ? 'page-insights' : 'page-performance'))); if (k === '#map' && grouped()) { board(); loadBoard(); } } catch (e) { console.warn('[ops]', e.message); } }, 60);
+      setTimeout(() => { try { if (window.pinpointNav) window.pinpointNav.settle(); else nav(); const k = h.split('/')[0]; if (!OPS_HASHES.includes(k) && !INS_HASHES.includes(k)) document.querySelectorAll('[data-ops-tabs]').forEach(b => { b.style.display = 'none'; }); if (OPS_HASHES.includes(k)) placeTabs('ops', el(k === '#map' ? 'page-map' : 'page-pickups')); if (INS_HASHES.includes(k)) placeTabs('ins', el(k === '#reports' ? 'page-reports' : (el('page-insights') && el('page-insights').style.display !== 'none' ? 'page-insights' : 'page-performance'))); if (k === '#map' && grouped()) { board(); loadBoard(); } } catch (e) { console.warn('[ops]', e.message); } }, 60);
       return r;
     };
   }
   // a strip is only as visible as the page it sits before; other modules route with replaceState, so poll cheaply
   function tendStrips() { document.querySelectorAll('[data-ops-tabs]').forEach(bar => { const sec = bar.nextElementSibling; const shown = sec && sec.style.display !== 'none' && !sec.classList.contains('hidden'); const k = location.hash.split('/')[0]; const belongs = bar.getAttribute('data-ops-tabs') === 'ops' ? OPS_HASHES.includes(k) : INS_HASHES.includes(k); bar.style.display = shown && belongs ? '' : 'none'; }); }
-  function boot() { styles(); wrapRouter(); nav(); setInterval(nav, 1500); setInterval(tendStrips, 250); if (partner() && !partnerHash(location.hash.split('/')[0])) window.show('#receiving'); }
+  function boot() { styles(); wrapRouter(); if (window.pinpointNav) window.pinpointNav.onSettle(nav); else nav(); setInterval(tendStrips, 250); if (partner() && !partnerHash(location.hash.split('/')[0])) window.show('#receiving'); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  window.addEventListener('tenancy:ready', () => { nav(); if (partner() && !partnerHash(location.hash.split('/')[0])) window.show('#receiving'); const k = location.hash.split('/')[0]; if (k === '#map' && grouped()) { board(); loadBoard(); } });
+  window.addEventListener('tenancy:ready', () => { if (window.pinpointNav) window.pinpointNav.schedule(); else nav(); if (partner() && !partnerHash(location.hash.split('/')[0])) window.show('#receiving'); const k = location.hash.split('/')[0]; if (k === '#map' && grouped()) { board(); loadBoard(); } });
 })();

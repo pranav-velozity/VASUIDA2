@@ -88,12 +88,9 @@
 
   // ── nav + route ──
   const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-bookings', 'page-pickups', 'page-shelf', 'page-insights'];
-  function injectNav() {
-    if (el('nav-home')) { gateNav(); return; } const nav = el('pn-nav-items'); if (!nav) return;
-    const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-home'; a.href = '#home'; a.textContent = 'Dashboard'; a.style.display = 'none';
-    a.onclick = (e) => { e.preventDefault(); window.show('#home'); }; nav.insertAdjacentElement('afterbegin', a); gateNav();
-  }
-  function gateNav() { const a = el('nav-home'); if (!a) return; const caps = window.pinpointCaps; const want = Array.isArray(caps) && caps.includes('dashboard') ? '' : 'none'; if (a.style.display !== want) a.style.display = want; }
+  // The menu item is registered with the menu's owner (tenancy_additive): shown for a client with the
+  // dashboard page, placed by the fixed order, never touched here again.
+  function injectNav() { if (window.pinpointNav) window.pinpointNav.register({ id: 'nav-home', label: 'Dashboard', href: '#home', cap: 'dashboard', partner: 'ok' }); }
   function section() { let s = el('page-home'); if (!s) { s = document.createElement('section'); s.id = 'page-home'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main') || document.body; main.appendChild(s); } return s; }
   function wrapRouter() {
     if (window.__dhRouted) return; window.__dhRouted = true; const orig = window.show;
@@ -270,6 +267,6 @@
   // ── boot ──
   function boot() { styles(); injectNav(); wrapRouter(); if (/^#home$/.test(location.hash)) window.show('#home'); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  window.addEventListener('tenancy:ready', () => { injectNav(); gateNav(); }); setInterval(() => { injectNav(); }, 2000);
+  window.addEventListener('tenancy:ready', injectNav);
   window._dashboard.render = render; window._dashboard.openModal = openModal; window._dashboard.closeModal = closeModal;
 })();

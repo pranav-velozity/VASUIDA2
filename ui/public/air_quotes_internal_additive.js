@@ -266,30 +266,16 @@
   // treated as not entitled; the nav appears only once the server has confirmed internal.
   function entitled() { return window.pinpointIsInternal === true; }
 
-  function injectNav() {
-    if (!entitled()) { const a = el('nav-aqi'); if (a) a.remove(); return; }
-    if (el('nav-aqi')) return;
-    const after = el('nav-finance') || el('nav-reports') || el('nav-exec');
-    if (!after || !after.parentNode) return;
-    const a = document.createElement('a');
-    a.className = after.className; a.id = 'nav-aqi'; a.href = '#air-quote-review';
-    a.textContent = 'Quote Review';
-    a.style.display = 'none';
-    a.addEventListener('click', e => { e.preventDefault(); open(); });
-    after.parentNode.insertBefore(a, after.nextSibling);
-  }
+  // Registered with the menu's owner: VelOzity only, and only once the internal endpoint has answered
+  // (_on) — an authorisation failure switches it off rather than removing it.
+  function injectNav() { if (window.pinpointNav) window.pinpointNav.register({ id: 'nav-aqi', label: 'Quote Review', href: '#air-quote-review', internalOnly: true, when: () => _on, onClick: () => open() }); }
 
   function paintNav() {
     const a = el('nav-aqi'); if (!a) return;
     const n = _data ? (_data.quotes || []).filter(q => q.state === 'pending_review' || q.state === 'costed').length : 0;
-    a.textContent = 'Quote Review';
-    if (n) {
-      const b = document.createElement('span');
-      b.style.cssText = `background:${BRAND};color:#fff;font-size:9px;font-weight:700;border-radius:20px;padding:1px 6px;margin-left:6px;`;
-      b.textContent = String(n);
-      a.appendChild(b);
-    }
-    a.style.display = _on ? '' : 'none';
+    const want = n ? `Quote Review<span style="background:${BRAND};color:#fff;font-size:9px;font-weight:700;border-radius:20px;padding:1px 6px;margin-left:6px;">${n}</span>` : 'Quote Review';
+    if (a.innerHTML !== want) a.innerHTML = want;   // the badge; visibility is the owner's
+    if (window.pinpointNav) window.pinpointNav.schedule();
   }
 
   // ── render ──
@@ -910,14 +896,14 @@
   // ── load / gate ──
   async function load() {
     if (!entitled()) {
-      _on = false; const a = el('nav-aqi'); if (a) a.remove();
+      _on = false; if (window.pinpointNav) window.pinpointNav.schedule();
       const o = document.querySelector('.aqi-ov'); if (o) o.remove();
       return;
     }
     try { _data = await req('/air-quotes/internal'); _on = true; injectNav(); paintNav(); render(); }
     catch (e) {
       if (e.status === 403 || e.status === 401) {
-        _on = false; const a = el('nav-aqi'); if (a) a.style.display = 'none';
+        _on = false; if (window.pinpointNav) window.pinpointNav.schedule();
         return;
       }
       // Anything else is a real failure. Say so rather than leaving a spinner running.
@@ -1080,10 +1066,7 @@
     // entitled() is false until tenancy resolves, so the nav cannot be created on the first
     // pass. This must therefore ADD as well as remove — a gate that only ever removes would
     // leave internal staff with no Quote Review at all once identity arrives late.
-    setInterval(() => {
-      if (entitled()) { injectNav(); paintNav(); }
-      else { const a = el('nav-aqi'); if (a) a.remove(); }
-    }, 1500);
+    injectNav();
     window.openAirQuoteReview = open;
     load();
     window.addEventListener('state:ready', load);

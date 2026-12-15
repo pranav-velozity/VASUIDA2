@@ -125,13 +125,9 @@
   // v4: no top-nav item. Supplier performance lives under Reports & Downloads as its own section card.
   // Door-to-door clients (capability 'dashboard') get Performance on the top menu, after Bookings;
   // everyone else reaches it from Reports & Downloads as before.
-  function topNav() {
-    const caps = window.pinpointCaps; const want = Array.isArray(caps) && caps.includes('dashboard');
-    let a = el('nav-performance'); const ins = el('nav-insights'); const groupedAway = !!(ins && ins.style.display !== 'none');   // Reports & Insights carries Performance for bookings clients
-    if (!want || groupedAway) { if (a && a.style.display !== 'none') a.style.display = 'none'; return; }
-    if (!a) { const after = el('nav-bookings') || el('nav-products') || el('nav-map'); if (!after) return; a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-performance'; a.href = '#performance'; a.textContent = 'Performance'; a.onclick = (e) => { e.preventDefault(); window.show('#performance'); }; after.insertAdjacentElement('afterend', a); }
-    if (a.style.display !== '') a.style.display = '';
-  }
+  // Registered with the menu's owner: Performance for a client with the dashboard page; the Reports &
+  // Insights group (ops_additive) folds it away for bookings clients.
+  function topNav() { if (window.pinpointNav) window.pinpointNav.register({ id: 'nav-performance', label: 'Performance', href: '#performance', cap: 'dashboard', partner: 'ok' }); }
   function injectNav() {
     if (window.pinpointPartnerOps) return;
     topNav();
@@ -303,8 +299,7 @@
   // ── boot ──
   const boot = () => { styles(); injectNav(); section(); wrapRouter(); if (String(location.hash || '') === '#performance') setTimeout(() => { try { window.show('#performance'); } catch (_) {} }, 120); };
   if (document.body) boot(); else document.addEventListener('DOMContentLoaded', boot);
-  new MutationObserver(() => { try { injectNav(); } catch (_) {} }).observe(document.documentElement, { childList: true, subtree: true });
-  window.addEventListener('tenancy:ready', () => { _data = null; _sel = null; if (_isOpen) open(true).catch(() => {}); });
+  window.addEventListener('tenancy:ready', () => { injectNav(); _data = null; _sel = null; if (_isOpen) open(true).catch(() => {}); });
   window.renderPerformance = () => open(true);
   window.__perfBuild = BUILD;
   console.log('[performance] build ' + BUILD + ' loaded');

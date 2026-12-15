@@ -99,18 +99,15 @@
   }
 
   // ── nav + route (capability gated) ──
+  // Registered with the menu's owner: Bookings for a client with the page, not for a facility login, not in
+  // partner view. Door-to-door clients collect rather than receive, so the Receiving item reads "Pickups".
   function injectNav() {
-    if (el('nav-bookings')) { gateNav(); return; } const after = el('nav-products') || el('nav-map'); if (!after) return;
-    const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-bookings'; a.href = '#bookings'; a.textContent = 'Bookings'; a.style.display = 'none';
-    a.onclick = (e) => { e.preventDefault(); window.show('#bookings'); }; after.insertAdjacentElement('afterend', a); gateNav();
+    if (!window.pinpointNav) return;
+    window.pinpointNav.register({ id: 'nav-bookings', label: 'Bookings', href: '#bookings', cap: 'bookings', rolesNot: ['org:supplier_auth'], partner: 'ok' });
+    const rc = el('nav-receiving'); if (rc && !rc.dataset.bkLabel) rc.dataset.bkLabel = rc.textContent;
+    window.pinpointNav.register({ id: 'nav-receiving', labelFn: (I) => I.caps && I.caps.includes('pickup_receiving') ? 'Pickups' : ((el('nav-receiving') || {}).dataset || {}).bkLabel || null });
   }
-  function gateNav() {
-    const a = el('nav-bookings'); if (!a) return; const caps = window.pinpointCaps; const role = window._pnRoleKey || document.body.getAttribute('data-pn-role') || '';
-    const want = Array.isArray(caps) && caps.includes('bookings') && role !== 'org:supplier_auth' && !window.pinpointPartnerOps ? '' : 'none';
-    if (a.style.display !== want) a.style.display = want;
-    // Door-to-door clients collect rather than receive: the Receiving tab is where the forwarder records pickups.
-    const rc = el('nav-receiving'); if (rc) { const pick = Array.isArray(caps) && caps.includes('pickup_receiving'); const txt = pick ? 'Pickups' : (rc.dataset.bkLabel || rc.textContent); if (!rc.dataset.bkLabel) rc.dataset.bkLabel = rc.textContent; if (rc.textContent !== txt) rc.textContent = txt; }
-  }
+  function gateNav() { injectNav(); }
   function section() { let s = el('page-bookings'); if (!s) { s = document.createElement('section'); s.id = 'page-bookings'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main'); if (main) main.appendChild(s); } return s; }
   const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance', 'page-simulator', 'page-products', 'page-pickups', 'page-shelf', 'page-insights'];
   function wrapRouter() {
@@ -582,6 +579,5 @@
   // ── boot ──
   const boot = () => { styles(); injectNav(); section(); wrapRouter(); if (/^#bookings/.test(String(location.hash || ''))) setTimeout(() => { try { window.show(location.hash); } catch (_) {} }, 120); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  window.addEventListener('tenancy:ready', gateNav); setInterval(gateNav, 2000);
-  new MutationObserver(() => { try { injectNav(); } catch (_) {} }).observe(document.documentElement, { childList: true, subtree: true });
+  window.addEventListener('tenancy:ready', gateNav);
 })();
