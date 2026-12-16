@@ -19,7 +19,7 @@
    Internals: ensure(client, b) creates the checklist; summary(client, bookingId) → counts for timelines  */
 'use strict';
 
-module.exports = function ({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan, getAnthropic, ops, who }) {
+module.exports = function ({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan, getAnthropic, ops, who, RULE }) {
   const multer = require('multer');
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
   db.exec(`
@@ -53,7 +53,11 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     conformity: ['Declaration of conformity', 'electrical and electronic goods — Australian safety / EMC'],
     test_report: ['Test report', 'toys, children’s products, cosmetics'],
     arrival_notice: ['Arrival notice / delivery order', 'from the carrier before arrival, needed for clearance and delivery'],
+    // clearance evidence for the client (door-to-door clients): copies of what was lodged and paid, on the booking once cleared
+    import_declaration: ['Import declaration (finalised)', 'the entry as lodged with the Australian Border Force — duty, GST and the entry number'],
+    abf_receipt: ['Border Force receipt', 'the Australian Border Force receipt for the duty and GST paid'],
   };
+  const CLEARANCE_DOCS = ['import_declaration', 'abf_receipt'];
   const FAMILY = { apparel: ['dress', 'top', 'knit', 'outerwear', 'bottoms', 'swim', 'active'], footwear: ['shoes'], accessories: ['bag', 'accessory'], other: ['other'] };
   function checklistFor(b) {
     const types = new Set((b.lines || []).map(l => str(l.product_type).toLowerCase() || 'other')); const text = (b.lines || []).map(l => `${l.description || ''} ${l.sku_code || ''}`).join(' ').toLowerCase() + ' ' + str(b.notes).toLowerCase();
@@ -72,6 +76,9 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     for (const p of b.pickups || []) for (const d of want) { const r = ins.run(id('doc'), b.id, client, p.id, (p.address && (p.address.name || p.address.company)) || null, d.key, d.label, d.hint, d.required); made += r.changes; }
     return made;
   }
+  // both clearance documents on file → one 'cleared' event (→ booking.cleared on the client's webhook), once
+  function clearance(client, bookingId) { const r = rows(client, bookingId).filter(d => !d.pickup_id && CLEARANCE_DOCS.includes(d.doc_key)); if (!r.length) return null; const on = r.filter(d => ['uploaded', 'accepted'].includes(d.status)); return { required: r.length, on_file: on.length, complete: on.length === CLEARANCE_DOCS.length && r.length >= CLEARANCE_DOCS.length, documents: r.map(d => ({ key: d.doc_key, label: d.label, status: d.status, uploaded_at: d.uploaded_at || null })) }; }
+  function clearedCheck(client, b, doc) { try { if (!doc || !CLEARANCE_DOCS.includes(doc.doc_key)) return; const c = clearance(client, b.id); if (!c || !c.complete) return; const already = db.prepare("SELECT 1 x FROM booking_event WHERE booking_id = ? AND client_id = ? AND detail LIKE 'cleared: %'").get(b.id, client); if (already) return; event(client, b.id, { user: null, role: 'system' }, b.status, b.status, 'cleared: the import declaration and the Border Force receipt are on file'); } catch (e) { (log || console).warn('[documents] cleared', e.message); } }
   function rows(client, bookingId) { return db.prepare('SELECT d.* FROM booking_document d LEFT JOIN booking_pickup p ON p.id = d.pickup_id AND p.client_id = d.client_id WHERE d.client_id = ? AND d.booking_id = ? ORDER BY COALESCE(p.seq, 999), d.pickup_id, d.required DESC, d.created_at, d.id').all(client, bookingId); }
   function summary(client, bookingId) {
     const r = rows(client, bookingId); if (!r.length) return null;
@@ -180,6 +187,7 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     const doc = db.prepare('SELECT * FROM booking_document WHERE id = ? AND booking_id = ? AND pickup_id IS NULL').get(str(req.body.doc_id), look.b.id); if (!doc) return back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent('That document is not yours to upload.'));
     try { const r = await storeUpload(look.b.client_id, doc, req.file, 'partner'); if (r.error) return back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent(r.error));
       event(look.b.client_id, look.b.id, { user: null, role: 'partner' }, look.b.status, look.b.status, `${doc.label} received from the partner`);
+      clearedCheck(look.b.client_id, look.b, doc);
       back(res, '/bookings/partner-docs', look.tok.token, 'ok=1');
     } catch (e) { (log || console).error('[documents] partner upload', e); back(res, '/bookings/partner-docs', look.tok.token, 'err=' + encodeURIComponent('Upload failed — try again or send it to your VelOzity contact.')); }
   });
@@ -225,6 +233,7 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     try { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const doc = db.prepare('SELECT * FROM booking_document WHERE id = ? AND booking_id = ? AND client_id = ?').get(req.params.docId, b.id, client); if (!doc) return res.status(404).json({ error: 'not_found' });
       const r = await storeUpload(client, doc, req.file, req.bookingsInternal ? 'velozity' : 'client'); if (r.error) return res.status(400).json({ error: r.error });
       event(client, b.id, { user: (req.auth && req.auth.userId) || null, role: req.bookingsInternal ? 'internal' : 'client' }, b.status, b.status, `${doc.label} uploaded${doc.supplier_name ? ' for ' + doc.supplier_name : ''}`);
+      clearedCheck(client, b, doc);
       res.json({ ok: true, summary: summary(client, b.id) }); } catch (e) { (log || console).error('[documents] upload', e); res.status(500).json({ error: String(e.message || e) }); }
   });
   const setStatus = (status) => (req, res) => {
@@ -240,8 +249,8 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
   router.post('/:id/documents/:docId/accept', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_docs_accept'), setStatus('accepted'));
   router.post('/:id/documents/:docId/reset', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_docs_reset'), setStatus('missing'));
 
-  let CLOCK = null; function clock() { if (!CLOCK) CLOCK = require('./booking_doc_clock')({ db, log, mail, mailCfg, makeToken, apiBase, appBase, esc, event, load, datedPlan, getAnthropic, rows, DOCS }); return CLOCK; }
+  let CLOCK = null; function clock() { if (!CLOCK) CLOCK = require('./booking_doc_clock')({ db, log, mail, mailCfg, makeToken, apiBase, appBase, esc, event, load, datedPlan, getAnthropic, rows, DOCS, RULE }); return CLOCK; }
   clock();
-  router._internals = { ensure, summary, rows, requestDocs, checklistFor, DOCS, supplierLinks, clock, linksMail, storeUpload };
+  router._internals = { ensure, summary, rows, requestDocs, checklistFor, DOCS, CLEARANCE_DOCS, clearance, supplierLinks, clock, linksMail, storeUpload, link };
   return router;
 };

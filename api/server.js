@@ -7475,6 +7475,8 @@ function genInvoiceRef(type, weekStart, existingCount) {
   const prefix = type === 'VAS' ? `INVVAS_${code}`
                : type === 'SEA' ? `VOZ_${code}_INSD2D`
                : type === 'MISC' ? `VOZ_${code}_MISC`
+               : type === 'D2D' ? `VOZ_${code}_D2D`        // door-to-door, per booking
+               : type === 'GST' ? `VOZ_${code}_GSTADV`     // import GST disbursement advice, per booking
                                 : `VOZ_${code}_INAD2D`;
   const pattern = `${prefix}_${weekCode}-%`;
   const existing = db.prepare(
@@ -8682,7 +8684,7 @@ function renderInvoicePdfBuffer(inv) {
     doc.fontSize(22).font('Helvetica-Bold').fillColor(BRAND).text('Oz', { continued: true });
     doc.fontSize(22).font('Helvetica').fillColor('#3A3A3C').text('ity', { continued: true });
     doc.fontSize(16).font('Helvetica-Bold').fillColor(BRAND).text('»', { continued: false });
-    doc.fontSize(16).font('Helvetica-Bold').fillColor(DARK).text('TAX INVOICE', 400, 50, { align: 'right', width: 145 });
+    doc.fontSize(type === 'GST' ? 12 : 16).font('Helvetica-Bold').fillColor(DARK).text(type === 'GST' ? 'DISBURSEMENT ADVICE' : 'TAX INVOICE', 380, type === 'GST' ? 54 : 50, { align: 'right', width: 165 });
 
     // Rule
     doc.moveTo(50, 80).lineTo(545, 80).lineWidth(2).strokeColor(BRAND).stroke();
@@ -8696,17 +8698,18 @@ function renderInvoicePdfBuffer(inv) {
 
     // Invoice meta (right side)
     doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text('Invoice No:', 370, 92);
-    doc.fontSize(8).font('Helvetica').fillColor(DARK).text(inv.ref_number || '—', 440, 92);
+    doc.fontSize(String(inv.ref_number || '').length > 22 ? 6.5 : 8).font('Helvetica').fillColor(DARK).text(inv.ref_number || '—', 440, String(inv.ref_number || '').length > 22 ? 93 : 92, { width: 105, lineBreak: false });
     doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text('Invoice Date:', 370, 104);
     doc.fontSize(8).font('Helvetica').fillColor(DARK).text(fmtDate(inv.invoice_date), 440, 104);
     doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text('Due Date:', 370, 114);
     doc.fontSize(8).font('Helvetica').fillColor(DARK).text(fmtDate(inv.due_date), 440, 114);
-    doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text('Week:', 370, 124);
-    doc.fontSize(8).font('Helvetica').fillColor(DARK).text(inv.week_start || '—', 440, 124);
+    // a booking's document names the booking where the weekly ones name the week
+    doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text(inv.booking_ref ? 'Booking:' : 'Week:', 370, 124);
+    doc.fontSize(8).font('Helvetica').fillColor(DARK).text(inv.booking_ref || inv.week_start || '—', 440, 124);
     doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text('Payment Terms:', 370, 134);
     // Misc terms are whatever the due date says; the others keep their fixed wording.
     const _termDays = (() => { try { const a = new Date(inv.invoice_date + 'T00:00:00Z'), b = new Date(inv.due_date + 'T00:00:00Z'); const d = Math.round((b - a) / 86400000); return isFinite(d) && d > 0 ? d : null; } catch (_) { return null; } })();
-    doc.fontSize(8).font('Helvetica').fillColor(DARK).text(type === 'MISC' ? (_termDays ? `${_termDays} Days` : 'On receipt') : (type === 'VAS' ? '30 Days' : '7 Days'), 440, 134);
+    doc.fontSize(8).font('Helvetica').fillColor(DARK).text((type === 'MISC' || type === 'D2D' || type === 'GST') ? (_termDays ? `${_termDays} Days` : 'On receipt') : (type === 'VAS' ? '30 Days' : '7 Days'), 440, 134);
 
     // Thin rule
     doc.moveTo(50, 148).lineTo(545, 148).lineWidth(0.5).strokeColor('#E5E5EA').stroke();
@@ -8747,7 +8750,12 @@ function renderInvoicePdfBuffer(inv) {
                           : type === 'SEA' ? _bill.desc_sea
                           : type === 'MISC' ? _bill.desc_misc
                           : _bill.desc_air) || '').trim();
+    const _meta = (() => { try { return inv.meta ? (typeof inv.meta === 'string' ? JSON.parse(inv.meta) : inv.meta) : {}; } catch (_) { return {}; } })();
     const descText = _custom ? _custom
+      : type === 'D2D'
+      ? `Door-to-door freight services provided to ${_party} by VelOzity for booking ${inv.booking_ref || ''}: pickup, export clearance, international carriage, import clearance and delivery${_to}. Import GST and duty are not part of this invoice; they are paid at clearance and advised separately at cost.`
+      : type === 'GST'
+      ? `Import GST${_meta.duty_aud > 0 ? ' and duty' : ''} paid to the Australian Border Force on behalf of ${_party} for booking ${inv.booking_ref || ''}${_meta.entry_number ? ` (entry ${_meta.entry_number})` : ''}, recharged at cost: AUD ${Number(_meta.aud_paid || 0).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at ${Number(_meta.fx_rate || 0)} AUD per USD. No GST applies to this recharge. The finalised import declaration and the Border Force receipt are attached.`
       : type === 'MISC'
       ? `Services provided to ${_party} by VelOzity as detailed below.`
       : type === 'VAS'
@@ -8781,7 +8789,8 @@ function renderInvoicePdfBuffer(inv) {
 
     // Draw line rows
     function drawLine(l, idx) {
-      const rowH = 18;
+      doc.fontSize(8).font('Helvetica');
+      const rowH = Math.max(18, Math.ceil(doc.heightOfString(l.description || '', { width: type === 'VAS' ? 160 : 210 })) + 10);
       if (idx % 2 === 1) { doc.rect(50, y, W, rowH).fillColor('#FAFAFA').fill(); }
       doc.moveTo(50, y + rowH).lineTo(545, y + rowH).lineWidth(0.3).strokeColor('#E5E5EA').stroke();
       doc.fontSize(8).font('Helvetica').fillColor(DARK);
@@ -20474,6 +20483,9 @@ try {
   if (!c.includes('sent_by'))  db.exec("ALTER TABLE fin_invoices ADD COLUMN sent_by TEXT");
   if (!c.includes('sent_to'))  db.exec("ALTER TABLE fin_invoices ADD COLUMN sent_to TEXT");
   if (!c.includes('send_count')) db.exec("ALTER TABLE fin_invoices ADD COLUMN send_count INTEGER NOT NULL DEFAULT 0");
+  if (!c.includes('booking_id')) db.exec("ALTER TABLE fin_invoices ADD COLUMN booking_id TEXT");       // door-to-door: one invoice per booking
+  if (!c.includes('booking_ref')) db.exec("ALTER TABLE fin_invoices ADD COLUMN booking_ref TEXT");
+  if (!c.includes('meta')) db.exec("ALTER TABLE fin_invoices ADD COLUMN meta TEXT");                   // GST advice: entry number, AUD paid, rate
 } catch (e) { console.error('[fin_invoices:send-migration]', e.message); }
 
 const INVOICE_REMITTANCE = [
@@ -20487,15 +20499,15 @@ const INVOICE_REMITTANCE = [
 
 // Same rule as the PDF, taken from one place so the covering email and the attachment can
 // never state different terms.
-const invoiceTerms = (type) => (type === 'VAS' ? '30 Days' : '7 Days');
+const invoiceTerms = (type, inv) => { if (inv && (type === 'D2D' || type === 'GST' || type === 'MISC')) { try { const a = new Date(inv.invoice_date + 'T00:00:00Z'), b = new Date(inv.due_date + 'T00:00:00Z'); const d = Math.round((b - a) / 86400000); if (isFinite(d) && d > 0) return `${d} Days`; if (d === 0) return 'On receipt'; } catch (_) {} } return type === 'VAS' ? '30 Days' : '7 Days'; };
 
 function invoiceEmailHtml(inv, bill) {
   const money = (n) => `${inv.currency || 'USD'} ${Number(n || 0).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const rows = [
     ['Invoice number', inv.ref_number],
     ['Invoice date', inv.invoice_date || '—'],
-    ['Week', inv.week_start || '—'],
-    ['Payment terms', invoiceTerms(inv.type)],
+    inv.booking_ref ? ['Booking', inv.booking_ref] : ['Week', inv.week_start || '—'],
+    ['Payment terms', invoiceTerms(inv.type, inv)],
     ['Due date', inv.due_date || '—'],
     ['Amount due', money(inv.total)],
   ];
@@ -20517,9 +20529,9 @@ function invoiceEmailHtml(inv, bill) {
       </tr>`).join('')}
     </table>`;
   return aqMailShell(`Invoice ${inv.ref_number}`,
-    [['Billed to', bill.legal_name || inv.client_id], ['Service', inv.type]],
+    [['Billed to', bill.legal_name || inv.client_id], ['Service', inv.type === 'D2D' ? 'Door to door' + (inv.booking_ref ? ' · ' + inv.booking_ref : '') : inv.type === 'GST' ? 'Import GST disbursement' + (inv.booking_ref ? ' · ' + inv.booking_ref : '') : inv.type]],
     body,
-    `Please reply to this email with any questions. Payment terms are ${invoiceTerms(inv.type)} from the invoice date.`);
+    inv.type === 'GST' ? `This is a disbursement advice, not a tax invoice: import GST and duty paid to the Australian Border Force on your behalf, recharged at cost. Please reply to this email with any questions.` : `Please reply to this email with any questions. Payment terms are ${invoiceTerms(inv.type, inv)} from the invoice date.`);
 }
 
 // What WOULD be sent, so the confirmation can state recipients and attachments rather than
@@ -20544,22 +20556,21 @@ app.get('/finance/invoice/:id/send-preview', authenticateRequest, requireRole(['
   } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
 });
 
-app.post('/finance/invoice/:id/send', authenticateRequest, requireRole(['admin']), requireInternalOrg,
-  writeOpLimiter, auditLog('send_invoice'), async (req, res) => {
-  try {
+// The send, as a function: the route below and the door-to-door booking invoice both use it, so a
+// booking's invoice goes out exactly as a weekly one does (same PDF, same covering mail, same log).
+async function sendInvoiceCore(id, req, extra) {
     const inv = db.prepare('SELECT * FROM fin_invoices WHERE id = ? AND client_id = ?')
-                  .get(req.params.id, curClient());
-    if (!inv) return res.status(404).json({ error: 'Not found' });
-    if (inv.status === 'paid')
-      return res.status(409).json({ error: 'already_paid', message: 'This invoice is already marked paid.' });
+                  .get(id, curClient());
+    if (!inv) return { status: 404, body: { error: 'Not found' } };
+    if (inv.status === 'paid') return { status: 409, body: { error: 'already_paid', message: 'This invoice is already marked paid.' } };
 
     const bill = clientBilling(inv.client_id);
-    const to = parseEmailList(bill.invoice_emails);
+    let to = parseEmailList(bill.invoice_emails);
     const cc = parseEmailList(bill.invoice_cc);
-    if (!to.length) return res.status(400).json({ error: 'no_recipients',
-      message: `No invoice recipients are set for ${inv.client_id}. Add them under Finance → Rates.` });
-    if (!bill.legal_name) return res.status(400).json({ error: 'no_billing_details',
-      message: `No billing name is set for ${inv.client_id}. The invoice would be addressed to nobody.` });
+    // a booking's invoice falls back to the booking recipients (Finance → Clients → Mail) when no invoice recipients are set
+    if (!to.length && inv.booking_id) { try { to = parseEmailList((clientMail._internals.resolve(inv.client_id) || {}).client_to); } catch (_) {} }
+    if (!to.length) return { status: 400, body: { error: 'no_recipients', message: `No invoice recipients are set for ${inv.client_id}. Add them under Finance → Rates.` } };
+    if (!bill.legal_name) return { status: 400, body: { error: 'no_billing_details', message: `No billing name is set for ${inv.client_id}. The invoice would be addressed to nobody.` } };
 
     const from = process.env.INVOICE_EMAIL_FROM || 'accounts@velozity.au';
     const attachments = [];
@@ -20583,15 +20594,15 @@ app.post('/finance/invoice/:id/send', authenticateRequest, requireRole(['admin']
       } catch (e) {
         // A missing allocation must not silently drop out of an email the client expects it in.
         console.error('[invoice:send] allocation failed:', e.message);
-        return res.status(500).json({ error: 'allocation_failed',
-          message: `The supplier cost allocation could not be built: ${e.message}. Nothing was sent.` });
+        return { status: 500, body: { error: 'allocation_failed', message: `The supplier cost allocation could not be built: ${e.message}. Nothing was sent.` } };
       }
     }
 
-    const subject = `VelOzity invoice ${inv.ref_number} — ${bill.legal_name}`;
+    for (const x of (extra || [])) attachments.push(x);   // the GST advice carries the entry and the receipt
+    const subject = inv.type === 'GST' ? `VelOzity disbursement advice ${inv.ref_number} — import GST for ${inv.booking_ref || bill.legal_name}` : inv.type === 'D2D' ? `VelOzity invoice ${inv.ref_number} — ${inv.booking_ref || ''} door to door`.trim() : `VelOzity invoice ${inv.ref_number} — ${bill.legal_name}`;
     const html = invoiceEmailHtml(inv, bill);
-    const text = `Invoice ${inv.ref_number}\nDate: ${inv.invoice_date || '—'}\nWeek: ${inv.week_start || '—'}\n`
-      + `Terms: ${invoiceTerms(inv.type)}\nDue: ${inv.due_date || '—'}\n`
+    const text = `Invoice ${inv.ref_number}\nDate: ${inv.invoice_date || '—'}\n${inv.booking_ref ? 'Booking: ' + inv.booking_ref : 'Week: ' + (inv.week_start || '—')}\n`
+      + `Terms: ${invoiceTerms(inv.type, inv)}\nDue: ${inv.due_date || '—'}\n`
       + `Amount due: ${inv.currency || 'USD'} ${Number(inv.total || 0).toFixed(2)}\n\n`
       + INVOICE_REMITTANCE.map(([k, v]) => `${k}: ${v}`).join('\n');
 
@@ -20603,13 +20614,12 @@ app.post('/finance/invoice/:id/send', authenticateRequest, requireRole(['admin']
       .run(aqUserEmail(req) || null, to.concat(cc).join(', '), inv.id);
 
     console.log(`[invoice:send] ${inv.ref_number} -> ${to.join(', ')}${allocationAttached ? ' (with allocation)' : ''}`);
-    res.json({ ok: true, ref_number: inv.ref_number, to, cc,
-               attachments: attachments.map(a => a.filename), resend_id: r.id,
-               resend: (inv.send_count || 0) > 0 });
-  } catch (e) {
-    console.error('[POST /finance/invoice/:id/send]', e);
-    res.status(500).json({ error: String(e.message || e) });
-  }
+    return { status: 200, body: { ok: true, ref_number: inv.ref_number, to, cc, attachments: attachments.map(a => a.filename), resend_id: r.id, resend: (inv.send_count || 0) > 0 } };
+}
+app.post('/finance/invoice/:id/send', authenticateRequest, requireRole(['admin']), requireInternalOrg,
+  writeOpLimiter, auditLog('send_invoice'), async (req, res) => {
+  try { const r = await sendInvoiceCore(req.params.id, req, null); res.status(r.status).json(r.body); }
+  catch (e) { console.error('[POST /finance/invoice/:id/send]', e); res.status(500).json({ error: String(e.message || e) }); }
 });
 
 // ── Client billing details ──
@@ -20801,6 +20811,86 @@ try {
   BI.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, { dashboardData: BI.dashboardData, productsOverview: BI.productsOverview, performance: BI.PERF && BI.PERF.build, reports: BI.REPORTS, forClient: BI.forClient, ref: partnerRef, receiving: partnerReceiving });
 } catch (e) { console.error('[partner ops] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
+
+// ── Door-to-door invoicing, per booking (Finance, admin only) ──
+// One invoice from the released price: line 1 door to door, line 2 the VelOzity service charge, GST-free
+// by the client's rule. With gst_advice, a second document — a disbursement advice for the import GST
+// and duty paid to the Australian Border Force on the client's behalf, AUD recharged in USD at the
+// day's rate, with the finalised entry and the receipt attached. Both go out through the invoice mail
+// the weekly invoices use, to the same recipients, and are logged on the booking (→ invoice.issued).
+app.get('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['admin']), requireInternalOrg, (req, res) => {
+  try {
+    const client = curClient(); const BI = bookingRoutes._internals; const b = BI.load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+    const invs = db.prepare('SELECT * FROM fin_invoices WHERE client_id = ? AND booking_id = ? ORDER BY created_at').all(client, b.id);
+    for (const i of invs) i.lines = db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(i.id);
+    const rule = BI.RULE(client); const pre = d2dInvoiceLines(b, rule);
+    res.json({ booking: { id: b.id, ref: b.ref, status: b.status, price_amount: b.price_amount, delivered: !!(b.delivered_at || (b.stages_actual && b.stages_actual.delivered)) }, invoices: invs, preview: pre, gst_estimate: BI.gstEstimate(client, b), terms_days: Number(rule.payment_terms_days) || 0, gst_free: Number(rule.invoice_gst_free) !== 0,
+      clearance: BI.docs() && BI.docs().clearance ? BI.docs().clearance(client, b.id) : null });
+  } catch (e) { console.error('[GET /finance/bookings/:id/invoice]', e); res.status(500).json({ error: String(e.message || e) }); }
+});
+function d2dInvoiceLines(b, rule) {
+  const opt = (b.options || []).find(o => o.accepted) || (b.options || []).find(o => o.recommended) || (b.options || [])[0];
+  const lines = (opt && opt.price_lines_list) || (b.price_lines_list && b.price_lines_list.lines) || [];
+  const d2d = lines.find(l => l.key === 'door_to_door'), svc = lines.find(l => l.key === 'service');
+  if (!d2d) return null;   // not a door-to-door priced booking
+  const gstFree = Number(rule.invoice_gst_free) !== 0;
+  return [{ description: `Door to door, all inclusive — ${b.ref}`, unit_label: 'shipment', rate: d2d.amount, quantity: 1, total: d2d.amount, gst_free: gstFree ? 1 : 0 },
+          ...(svc && svc.amount > 0 ? [{ description: `VelOzity service charge — ${b.ref}${svc.note ? ' (' + svc.note + ')' : ''}`, unit_label: 'shipment', rate: svc.amount, quantity: 1, total: svc.amount, gst_free: gstFree ? 1 : 0 }] : [])];
+}
+app.post('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['admin']), requireInternalOrg, writeOpLimiter, auditLog('booking_invoice'), async (req, res) => {
+  try {
+    const client = curClient(); const BI = bookingRoutes._internals; const b = BI.load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+    const x = req.body || {}; const rule = BI.RULE(client);
+    if (b.status !== 'confirmed') return res.status(409).json({ error: 'wrong_state', message: 'Only a confirmed booking can be invoiced.' });
+    const today = new Date().toISOString().slice(0, 10); const terms = Number(rule.payment_terms_days) || 0;
+    const due = new Date(Date.now() + terms * 86400000).toISOString().slice(0, 10);
+    const week = b.week_start || today; const out = { invoice: null, gst_advice: null, sent: [] };
+    const have = db.prepare("SELECT * FROM fin_invoices WHERE client_id = ? AND booking_id = ? AND type = 'D2D'").get(client, b.id);
+    const mk = (type, lines, meta, notes) => {
+      const n = db.prepare('SELECT COUNT(*) n FROM fin_invoices WHERE type = ? AND week_start = ? AND client_id = ?').get(type, week, client).n;
+      const ref = genInvoiceRef(type, week, n); const id = uuidv4();
+      const taxable = lines.filter(l => !l.gst_free).reduce((a, l) => a + (Number(l.total) || 0), 0); const subtotal = Math.round(lines.reduce((a, l) => a + (Number(l.total) || 0), 0) * 100) / 100;
+      const gst = Math.round(taxable * 0.10 * 100) / 100; const total = Math.round((subtotal + gst) * 100) / 100;
+      db.prepare(`INSERT INTO fin_invoices (id, client_id, type, week_start, ref_number, status, invoice_date, due_date, subtotal, gst, customs, misc_total, total, notes, booking_id, booking_ref, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, client, type, week, ref, 'draft', today, due, subtotal, gst, 0, 0, total, notes || null, b.id, b.ref, meta ? JSON.stringify(meta) : null);
+      lines.forEach((l, i) => db.prepare(`INSERT INTO fin_invoice_lines (id, invoice_id, sort_order, description, unit_label, rate, quantity, total, gst_free, is_misc) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), id, i, l.description, l.unit_label || '', Number(l.rate) || 0, Number(l.quantity) || 0, Number(l.total) || 0, l.gst_free ? 1 : 0, 0));
+      const inv = db.prepare('SELECT * FROM fin_invoices WHERE id = ?').get(id); inv.lines = db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(id);
+      BI.event(client, b.id, { user: null, role: 'system' }, b.status, b.status, `invoice issued ${ref} · ${type === 'GST' ? 'gst_advice' : 'invoice'} · USD ${total.toFixed(2)}`);
+      return inv;
+    };
+    // 1. the invoice (once per booking; "again" reissues only if the first is still a draft)
+    if (!x.gst_only) {
+      if (have && have.status !== 'draft') out.invoice = have;
+      else if (have && have.status === 'draft' && !x.reissue) out.invoice = have;
+      else {
+        const lines = Array.isArray(x.lines) && x.lines.length ? x.lines.map(l => ({ description: String(l.description || '').slice(0, 200), unit_label: 'shipment', rate: Number(l.total) || 0, quantity: 1, total: Number(l.total) || 0, gst_free: l.gst_free != null ? (l.gst_free ? 1 : 0) : (Number(rule.invoice_gst_free) !== 0 ? 1 : 0) })) : d2dInvoiceLines(b, rule);
+        if (!lines || !lines.length) return res.status(409).json({ error: 'no_price', message: 'This booking has no door-to-door price to invoice from.' });
+        if (have) { db.prepare('DELETE FROM fin_invoices WHERE id = ?').run(have.id); }
+        out.invoice = mk('D2D', lines, null, String(x.notes || '').slice(0, 500) || null);
+      }
+    }
+    // 2. the import GST disbursement advice (the checkbox): entry number, AUD paid, the day's rate
+    let extra = [];
+    if (x.gst_advice) {
+      const g = x.gst_advice; const aud = Number(g.aud_paid), rate = Number(g.fx_rate);
+      if (!(aud > 0) || !(rate > 0)) return res.status(400).json({ error: 'invalid', message: 'The GST advice needs the AUD amount paid and the AUD-per-USD rate of the day.' });
+      const usd = Math.round(aud / rate * 100) / 100; const entry = String(g.entry_number || '').trim().slice(0, 40); const dutyAud = Number(g.duty_aud) || 0;
+      const lines = [{ description: `Import GST${dutyAud > 0 ? ' and duty' : ''} paid to the Australian Border Force on your behalf — ${b.ref}${entry ? ' · entry ' + entry : ''} · AUD ${aud.toFixed(2)} @ ${rate}`, unit_label: 'disbursement', rate: usd, quantity: 1, total: usd, gst_free: 1 }];
+      out.gst_advice = mk('GST', lines, { entry_number: entry || null, aud_paid: aud, fx_rate: rate, usd, duty_aud: dutyAud || null }, null);
+      // the entry and the receipt ride along when they are on file
+      try { const D = BI.docs(); const rows = D && D.rows ? D.rows(client, b.id).filter(d => !d.pickup_id && (D.CLEARANCE_DOCS || []).includes(d.doc_key) && d.file_key && ['uploaded', 'accepted'].includes(d.status)) : [];
+        for (const d of rows) { try { const o = await r2Client.send(new (require('@aws-sdk/client-s3').GetObjectCommand)({ Bucket: R2_BUCKET, Key: d.file_key })); const buf = Buffer.from(await o.Body.transformToByteArray()); extra.push({ filename: d.file_name || (d.doc_key + '.pdf'), content: buf.toString('base64') }); } catch (e) { console.warn('[booking invoice] attach', d.doc_key, e.message); } }
+        out.gst_advice.attached = extra.map(a => a.filename); } catch (e) { console.warn('[booking invoice] clearance docs', e.message); }
+    }
+    // 3. send both, like the weekly invoices
+    if (x.send) {
+      if (out.invoice) { const r = await sendInvoiceCore(out.invoice.id, req, null); out.sent.push({ ref_number: out.invoice.ref_number, ...r.body, status: r.status }); }
+      if (out.gst_advice) { const r = await sendInvoiceCore(out.gst_advice.id, req, extra); out.sent.push({ ref_number: out.gst_advice.ref_number, ...r.body, status: r.status }); }
+      for (const k of ['invoice', 'gst_advice']) if (out[k]) out[k] = Object.assign(db.prepare('SELECT * FROM fin_invoices WHERE id = ?').get(out[k].id), { lines: out[k].lines, attached: out[k].attached });
+    }
+    res.json(out);
+  } catch (e) { console.error('[POST /finance/bookings/:id/invoice]', e); res.status(500).json({ error: String(e.message || e) }); }
+});
 
 // ── Per-user preferences (keyed on the Clerk user id, not the org): the Dashboard / Half /
 // Conversational layout for now. Defaults by organisation type — clients land on the dashboard,

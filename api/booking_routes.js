@@ -32,6 +32,7 @@ module.exports = function mountBookings(deps) {
   const router = express.Router();
   const esc = escHtml || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
+  const hsClean = (h) => { const d = str(h).replace(/[^0-9]/g, ''); return d.length >= 4 && d.length <= 10 ? d : null; };
   const num = (v) => { if (v === '' || v == null) return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
   const id = (p) => p + '_' + crypto.randomBytes(9).toString('hex');
   const now = () => new Date().toISOString();
@@ -97,7 +98,10 @@ module.exports = function mountBookings(deps) {
   try { db.exec(`ALTER TABLE booking ADD COLUMN split_from TEXT`); } catch (_) {}
   try { db.exec(`ALTER TABLE booking ADD COLUMN revised_at TEXT`); } catch (_) {}
   try { db.exec(`ALTER TABLE booking ADD COLUMN client_ref TEXT`); db.exec(`CREATE INDEX IF NOT EXISTS idx_booking_client_ref ON booking(client_id, client_ref)`); } catch (_) {}   // the client's own reference (public API)
-  for (const c of ['released_at TEXT', 'released_by TEXT', 'accepted_at TEXT', 'accepted_by TEXT', 'accepted_role TEXT', 'cost_legs TEXT', 'price_lines TEXT']) { try { db.exec(`ALTER TABLE booking ADD COLUMN ${c}`); } catch (_) {} }            // last freight-changing edit after submission; cleared when re-priced            // the ref this booking was split from (sea/air, or a second delivery)
+  for (const c of ['released_at TEXT', 'released_by TEXT', 'accepted_at TEXT', 'accepted_by TEXT', 'accepted_role TEXT', 'cost_legs TEXT', 'price_lines TEXT']) { try { db.exec(`ALTER TABLE booking ADD COLUMN ${c}`); } catch (_) {} }
+  // customs on the line: HS code and unit purchase price, so duty and GST are checked before a price goes out (the catalogue fills in what the line leaves blank)
+  for (const c of ['hs_code TEXT', 'unit_value REAL', 'value_currency TEXT']) { try { db.exec(`ALTER TABLE booking_line ADD COLUMN ${c}`); } catch (_) {} }
+  try { db.exec(`ALTER TABLE booking ADD COLUMN release_note TEXT`); } catch (_) {}   // what the client reads with the price: validity, GST at clearance, DG — written at release            // last freight-changing edit after submission; cleared when re-priced            // the ref this booking was split from (sea/air, or a second delivery)
 
   // ── ports: the ones these lanes actually use. UN/LOCODE for sea, IATA for air. ──
   const PORTS = {
@@ -217,6 +221,7 @@ module.exports = function mountBookings(deps) {
     b.events = db.prepare('SELECT at, by_role, from_status, to_status, detail FROM booking_event WHERE client_id = ? AND booking_id = ? ORDER BY at').all(client, bid);
     b.cost_legs_list = parseLegs(b); b.price_lines_list = parsePriceLines(b);
     try { b.documents = DOCS ? DOCS.summary(client, bid) : null; } catch (_) { b.documents = null; }
+    try { b.invoices = db.prepare("SELECT id, ref_number, type, total, currency, invoice_date, due_date, status, sent_at FROM fin_invoices WHERE booking_id = ? AND client_id = ? ORDER BY created_at").all(bid, client).map(i => ({ ...i, kind: i.type === 'GST' ? 'gst_advice' : 'invoice' })); } catch (_) { b.invoices = []; }
     try { const opts = OPTS.list(client, bid); b.options = OPTS.forInternal(b, opts); b.options_client = OPTS.forClient(b, opts); b.recommendation = OPTS.recommendationFor(b, opts); } catch (e) { (log || console).warn('[bookings] options', e.message); b.options = []; b.options_client = []; b.recommendation = null; }
     return b;
   }
@@ -224,7 +229,7 @@ module.exports = function mountBookings(deps) {
     // options: only released ones, without cost; the internal note never leaves
     o.options = o.options_client || []; delete o.options_client; delete o.pulse_note_internal; delete o.pulse_option_id; if (o.status !== 'released' && o.status !== 'confirmed') { o.options = []; o.recommendation = null; }
     // A price exists for VelOzity from the moment it is set; the client sees it only once it is released to them.
-    if (o.status === 'quoted') { o.status = 'requested'; o.price_amount = null; o.price_note = null; o.quoted_at = null; o.quoted_by = null; } o.events = (o.events || []).filter(e => !['partner', 'internal-cost', 'internal-price', 'system'].includes(e.by_role)); return o; }
+    if (o.status === 'quoted') { o.status = 'requested'; o.price_amount = null; o.price_note = null; o.quoted_at = null; o.quoted_by = null; } if (!['released', 'confirmed'].includes(o.status)) o.release_note = null; o.invoices = (o.invoices || []).filter(i => i.status !== 'draft').map(i => ({ ref_number: i.ref_number, kind: i.kind, total: i.total, currency: i.currency || 'USD', invoice_date: i.invoice_date, due_date: i.due_date, status: i.status })); o.events = (o.events || []).filter(e => !['partner', 'internal-cost', 'internal-price', 'system'].includes(e.by_role)); return o; }
   function event(client, bid, w, from, to, detail) { db.prepare('INSERT INTO booking_event (id, booking_id, client_id, at, by_user, by_role, from_status, to_status, detail) VALUES (?,?,?,?,?,?,?,?,?)').run(id('bke'), bid, client, now(), w.user, w.role, from, to, detail || null); }
   // Reference: <client code>-<yymm>-<nnn>, e.g. SHB-2612-001. The code is the client's invoice code (Finance → Clients),
   // falling back to the first three letters of the client id. Counted per client and month; the loop guarantees the
@@ -271,7 +276,7 @@ module.exports = function mountBookings(deps) {
     });
     // lines
     out.lines = (Array.isArray(b.lines) ? b.lines : []).map((l, i) => ({ id: id('bkl'), seq: i + 1, pickup_id: pidMap[str(l.pickup_id)] || null, po_number: str(l.po_number) || null, sku_code: str(l.sku_code) || null, description: str(l.description) || null,
-      product_type: PRODUCT_TYPES.includes(str(l.product_type)) ? str(l.product_type) : 'other', brand: str(l.brand) || null, style: str(l.style) || null, units: Math.max(0, Math.round(num(l.units) || 0)), cartons: num(l.cartons), weight_kg: num(l.weight_kg), cbm: num(l.cbm), length_cm: num(l.length_cm), width_cm: num(l.width_cm), height_cm: num(l.height_cm) }))
+      product_type: PRODUCT_TYPES.includes(str(l.product_type)) ? str(l.product_type) : 'other', brand: str(l.brand) || null, style: str(l.style) || null, units: Math.max(0, Math.round(num(l.units) || 0)), cartons: num(l.cartons), weight_kg: num(l.weight_kg), cbm: num(l.cbm), hs_code: hsClean(l.hs_code), unit_value: num(l.unit_value) > 0 ? num(l.unit_value) : null, value_currency: /^[A-Z]{3}$/.test(str(l.value_currency).toUpperCase()) ? str(l.value_currency).toUpperCase() : null, length_cm: num(l.length_cm), width_cm: num(l.width_cm), height_cm: num(l.height_cm) }))
       .filter(l => l.po_number || l.sku_code || l.description || l.units);
     // a line's pickup must be one of this booking's pickups
     const pids = new Set(out.pickups.map(p => p.id)); for (const l of out.lines) if (l.pickup_id && !pids.has(l.pickup_id)) l.pickup_id = null;
@@ -306,9 +311,9 @@ module.exports = function mountBookings(deps) {
     db.prepare('DELETE FROM booking_line WHERE client_id = ? AND booking_id = ?').run(client, bid);
     const ip = db.prepare('INSERT INTO booking_pickup (id, booking_id, client_id, seq, address_id, address_json, ready_date, ready_note, cartons, weight_kg, cbm) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
     for (const p of o.pickups) ip.run(p.id, bid, client, p.seq, p.address_id, JSON.stringify(p.address), p.ready_date, p.ready_note, p.cartons, p.weight_kg, p.cbm);
-    const il = db.prepare('INSERT INTO booking_line (id, booking_id, client_id, pickup_id, seq, po_number, sku_code, description, product_type, brand, style, units, cartons, weight_kg, cbm, length_cm, width_cm, height_cm) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-    try { const byPid = Object.fromEntries(o.pickups.map(p => [p.id, p.address])); for (const l of o.lines) PRODUCTS.learn(client, l, byPid[l.pickup_id] || o.pickups[0] && o.pickups[0].address, { source: 'booking' }); } catch (_) {}
-    for (const l of o.lines) il.run(l.id, bid, client, l.pickup_id, l.seq, l.po_number, l.sku_code, l.description, l.product_type, l.brand, l.style, l.units, l.cartons, l.weight_kg, l.cbm, l.length_cm, l.width_cm, l.height_cm);
+    const il = db.prepare('INSERT INTO booking_line (id, booking_id, client_id, pickup_id, seq, po_number, sku_code, description, product_type, brand, style, units, cartons, weight_kg, cbm, length_cm, width_cm, height_cm, hs_code, unit_value, value_currency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    try { const byPid = Object.fromEntries(o.pickups.map(p => [p.id, p.address])); for (const l of o.lines) PRODUCTS.learn(client, { ...l, currency: l.value_currency }, byPid[l.pickup_id] || o.pickups[0] && o.pickups[0].address, { source: 'booking' }); } catch (_) {}
+    for (const l of o.lines) il.run(l.id, bid, client, l.pickup_id, l.seq, l.po_number, l.sku_code, l.description, l.product_type, l.brand, l.style, l.units, l.cartons, l.weight_kg, l.cbm, l.length_cm, l.width_cm, l.height_cm, l.hs_code, l.unit_value, l.value_currency);
   }
 
   // ── the plan: written once, at confirmation ──
@@ -398,7 +403,7 @@ module.exports = function mountBookings(deps) {
   // duty & taxes estimate (duty.js): HS code and unit value from the line or the catalogue, origin from the pickup
   const DUTY = require('./duty')({ db, log });
   function catalogueLookup(client) { const q = db.prepare('SELECT sku_code, hs_code, unit_value, value_currency FROM client_product WHERE client_id = ? AND product_key = ? ORDER BY CASE WHEN supplier_key = ? THEN 0 ELSE 1 END, CASE WHEN hs_code IS NOT NULL THEN 0 ELSE 1 END LIMIT 1'); return (l, addr) => { try { return q.get(client, PRODUCTS.productKey(l), PRODUCTS.supplierKey(addr)); } catch (_) { return null; } }; }
-  function dutyEstimate(client, b) { const PL = b.price_lines_list || parsePriceLines(b); const fr = PL && (PL.find(x => x.key === 'freight') || {}).amount; return DUTY.estimate(client, b, catalogueLookup(client), fr); }
+  function dutyEstimate(client, b) { const PL = b.price_lines_list || parsePriceLines(b); const L = (PL && PL.lines) || PL || []; const fr = Array.isArray(L) ? ((L.find(x => x.key === 'freight') || L.find(x => x.key === 'door_to_door') || L.find(x => x.key === 'carriage') || {}).amount || null) : null; return DUTY.estimate(client, b, catalogueLookup(client), fr); }
   // the client's duty-rate table (Finance → Clients → Duty rates); staff write, anyone with bookings reads
   // staff may name the client (?client=) so Finance → Clients can edit any bookings client's table
   function dutyClient(req, res) { const q = str(req.query.client).toUpperCase(); if (!q) return curClient(); if (!req.bookingsInternal) { res.status(403).json({ error: 'internal_only' }); return null; } if (!/^[A-Z0-9_-]{2,24}$/.test(q) || !db.prepare(`SELECT 1 x FROM client_capability WHERE client_id = ? AND capability = 'bookings' AND enabled = 1`).get(q)) { res.status(404).json({ error: 'not_found' }); return null; } return q; }
@@ -408,7 +413,7 @@ module.exports = function mountBookings(deps) {
   const REPORTS = require('./booking_reports')({ db, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), pickupRows: (c) => pickupRows(c), dutyEstimate: (c, b) => dutyEstimate(c, b), dayDiff: (a, b) => dayDiff(a, b), today: () => today(), TYPE_LABEL, log });
   REPORTS.mount(router, authenticateRequest, requireBookings, auditLog, curClient);
   router.post('/duty-estimate', authenticateRequest, requireBookings, (req, res) => { try { const client = curClient(); const { out } = readBody(req.body || {}, client); res.json({ duty_estimate: dutyEstimate(client, { ...out, client_id: client }) }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
-  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, margin_floor_pct: MARGIN_FLOOR_OF(curClient()), rules: RULE(curClient()), port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
+  router.get('/ports', authenticateRequest, requireBookings, (req, res) => res.json({ ports: PORTS, ...(req.bookingsInternal ? { margin_floor_pct: MARGIN_FLOOR_OF(curClient()), rules: RULE(curClient()) } : { rules: (({ pricing_hours, docs_lead_days }) => ({ pricing_hours, docs_lead_days }))(RULE(curClient())) }), port_ll: PORT_LL, product_types: PRODUCT_TYPES.map(k => ({ key: k, label: TYPE_LABEL[k] })), equipment: Object.keys(EQUIP), equipment_capacity: EQUIP, geocoding: !!process.env.GOOGLE_MAPS_SERVER_KEY }));
 
   // ── lanes: readable by anyone who can book (the dates come from them), editable by VelOzity ──
   router.get('/lanes', authenticateRequest, requireBookings, (req, res) => res.json({ lanes: db.prepare('SELECT origin_port, dest_port, mode, transit_days, source, updated_at FROM booking_lane ORDER BY mode, origin_port, dest_port').all() }));
@@ -506,7 +511,7 @@ module.exports = function mountBookings(deps) {
   router.get('/partner', (req, res) => {
     const look = tokenLookup(req.query.token);
     if (look.error) return res.status(look.error === 'expired' ? 410 : 404).send(pageShell('Link', `<div class="card"><h1>${look.error === 'expired' ? 'This link has expired' : 'This link is not valid'}</h1><p class="muted">Ask your VelOzity contact to send a fresh one.</p></div>`));
-    const { tok, b } = look;
+    const { tok, b } = look; const d2d = Number(RULE(tok.client_id).cost_model_d2d) === 1;   // one door-to-door rate instead of legs (Finance → Clients → Rules)
     if (tok.used_at || b.status === 'cancelled') return res.send(pageShell(b.ref, `<div class="card"><h1>${esc(b.ref)} — ${b.status === 'cancelled' ? 'cancelled' : 'thank you'}</h1><p class="muted">${b.status === 'cancelled' ? 'This booking was cancelled.' : 'Your cost has been received. VelOzity will be in touch if anything changes.'}</p></div>`));
     const pick = b.pickups.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(addrLine(p.address))}${p.address && p.address.contact_name ? `<div class="muted">${esc([p.address.contact_name, p.address.contact_phone].filter(Boolean).join(' · '))}</div>` : ''}${p.address && p.address.hours_note ? `<div class="muted">${esc(p.address.hours_note)}</div>` : ''}</td><td>${esc(p.ready_date || 'tbc')}</td><td>${[p.cartons ? p.cartons + ' ctn' : '', p.weight_kg ? p.weight_kg + ' kg' : '', p.cbm ? p.cbm + ' cbm' : ''].filter(Boolean).join(' · ') || '—'}</td></tr>`).join('');
     res.send(pageShell(b.ref, `<div class="card"><h1>${esc(b.ref)} — please cost this movement</h1><p class="muted">${esc(b.mode)}${b.load_type ? ' · ' + esc(b.load_type) : ''}${b.equipment.length ? ' · ' + esc(b.equipment.map(e => `${e.qty} × ${e.size_ft}'`).join(', ')) : ''} · goods ready ${esc(b.goods_ready_date || 'tbc')}${b.need_by_date ? ' · needed by ' + esc(b.need_by_date) : ''}${b.origin_port || b.dest_port ? ' · ' + esc([b.origin_port_name || b.origin_port, b.dest_port_name || b.dest_port].filter(Boolean).join(' → ')) : ''}</p>
@@ -514,15 +519,18 @@ module.exports = function mountBookings(deps) {
       <p style="margin-top:10px"><b>Deliver to</b> ${esc(addrLine(b.delivery))}${b.delivery_date ? ' by ' + esc(b.delivery_date) : ''}</p>
       <p class="muted">${b.lines.length} line${b.lines.length === 1 ? '' : 's'} · ${(b.units || 0).toLocaleString()} units · ${b.cartons || '—'} cartons · ${b.weight_kg || '—'} kg · ${b.cbm ? b.cbm.toFixed(2) : '—'} cbm${b.notes ? ' · ' + esc(b.notes) : ''}</p></div>
       <form class="card" method="post" action="${esc(apiBase() + '/bookings/partner')}" id="pf"><input type="hidden" name="token" value="${esc(tok.token)}">
-        <p class="muted" style="margin:0 0 4px"><b>Your cost, leg by leg (USD).</b> Leave a leg blank if it is not yours; add a line for anything else. If you can offer more than one routing or service — a direct sailing and one via a hub, a priority service — add it as a second option: VelOzity will put the choice to the client.</p>
+        <p class="muted" style="margin:0 0 4px"><b>${d2d ? 'Your cost, door to door (USD).' : 'Your cost, leg by leg (USD).'}</b> Leave a leg blank if it is not yours; add a line for anything else. If you can offer more than one routing or service — a direct sailing and one via a hub, a priority service — add it as a second option: VelOzity will put the choice to the client.</p>
         <div id="opts"></div>
         <p><a href="#" id="addopt" style="color:#990033;font-weight:600;text-decoration:none;font-size:12.5px">+ offer another option</a></p>
         <template id="opt-t"><div class="opt" style="border:.5px solid rgba(0,0,0,.1);border-radius:12px;padding:12px 14px;margin:10px 0"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><b class="opt-name" style="font-size:13px">Option A</b><a href="#" class="opt-rm muted" style="text-decoration:none;display:none">remove</a></div>
           <div class="g2"><div><label>Service / routing</label><input data-n="label" placeholder="e.g. Direct sailing · Via Singapore · Priority"></div><div><label>Carrier</label><input data-n="carrier" placeholder="e.g. COSCO, Maersk, Cathay"></div></div>
-          <table style="margin-top:8px"><thead><tr><th>Leg</th><th style="width:130px">Cost (USD)</th><th style="width:80px">Days</th></tr></thead><tbody>
+          ${d2d ? `<table style="margin-top:8px"><thead><tr><th>Door to door, all inclusive</th><th style="width:130px">Cost (USD)</th><th style="width:80px">Days</th></tr></thead><tbody>
+            <tr><td><b>One rate, door to door</b><div class="muted">pickup, export clearance, carrier, import clearance and delivery — everything but duty and GST</div></td><td><input data-n="cost_amount" type="number" step="0.01" min="0" placeholder="0.00" data-amt></td><td><input data-n="transit_days" type="number" min="0" placeholder="door to door"></td></tr>
+            <tr><td><label style="margin:0">Valid until</label></td><td colspan="2"><input data-n="valid_until" type="date"></td></tr>
+            <tr><td></td><td><b class="total">USD 0.00</b></td><td></td></tr></tbody></table>` : `          <table style="margin-top:8px"><thead><tr><th>Leg</th><th style="width:130px">Cost (USD)</th><th style="width:80px">Days</th></tr></thead><tbody>
             ${COST_LEGS.map(([k, label, hint]) => `<tr><td><b>${esc(label)}</b><div class="muted">${esc(hint)}</div></td><td><input data-n="leg_${k}_amount" type="number" step="0.01" min="0" placeholder="0.00" data-amt></td><td><input data-n="leg_${k}_days" type="number" min="0" step="1" placeholder="${k === 'carriage' ? 'port to port' : ''}"></td></tr>`).join('')}
             ${[0, 1, 2].map(i => `<tr class="extra" style="display:none"><td><input data-n="extra_label_${i}" placeholder="what it is (e.g. origin fumigation)"></td><td><input data-n="extra_amount_${i}" type="number" step="0.01" min="0" data-amt></td><td><input data-n="extra_days_${i}" type="number" min="0" step="1"></td></tr>`).join('')}
-            <tr><td><a href="#" class="addline" style="color:#990033;font-weight:600;text-decoration:none;font-size:12.5px">+ add a line</a></td><td><b class="total">USD 0.00</b></td><td></td></tr></tbody></table>
+            <tr><td><a href="#" class="addline" style="color:#990033;font-weight:600;text-decoration:none;font-size:12.5px">+ add a line</a></td><td><b class="total">USD 0.00</b></td><td></td></tr></tbody></table>`}
           <div class="g2"><div><label>Sails / flies on (optional)</label><input data-n="etd" type="date"></div><div><label>Arrives (optional)</label><input data-n="eta" type="date"></div></div>
           <label>Notes on this option (surcharges, validity, anything we should know)</label><textarea data-n="note" rows="2"></textarea></div></template>
         <script>(function(){var host=document.getElementById('opts'),tpl=document.getElementById('opt-t'),n=0;function fmt(t){return 'USD '+t.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});}
@@ -538,7 +546,8 @@ module.exports = function mountBookings(deps) {
   function partnerOptions(body) {
     const idx = [...new Set(Object.keys(body || {}).map(k => (k.match(/^opt_(\d+)_/) || [])[1]).filter(Boolean))].map(Number).sort((a, b) => a - b);
     const one = (pre) => { const g = (k) => body[pre + k]; const legs = COST_LEGS.map(([k, label]) => ({ key: k, label, amount: num(g('leg_' + k + '_amount')), days: num(g('leg_' + k + '_days')), note: null })); for (let i = 0; i < 10; i++) { const lb = str(g('extra_label_' + i)), am = num(g('extra_amount_' + i)); if (lb || am != null) legs.push({ key: 'extra' + i, label: lb || 'Other', amount: am, days: num(g('extra_days_' + i)), note: null }); }
-      return { label: str(g('label')), carrier: str(g('carrier')), legs, cost_amount: num(g('cost_amount')), transit_days: num(g('transit_days')), etd: str(g('etd')), eta: str(g('eta')), note: str(g('note')) }; };
+      const vu = isYmd(str(g('valid_until'))) ? str(g('valid_until')) : null;
+      return { label: str(g('label')), carrier: str(g('carrier')), legs, cost_amount: num(g('cost_amount')), transit_days: num(g('transit_days')), etd: str(g('etd')), eta: str(g('eta')), note: [vu ? 'Valid until ' + vu + '.' : '', str(g('note'))].filter(Boolean).join(' ') }; };
     const src = idx.length ? idx.map(i => one('opt_' + i + '_')) : [one('')];
     return src.filter(o => o.legs.some(l => l.amount != null && l.amount > 0) || (o.cost_amount != null && o.cost_amount > 0));
   }
@@ -566,7 +575,7 @@ module.exports = function mountBookings(deps) {
   const DIGEST = require('./booking_digest')({ express, db, authenticateRequest, requireInternalOrg: (req, res, next) => orgType(req) === 'internal' ? next() : res.status(403).json({ error: 'internal_only' }), auditLog, writeOpLimiter, log, mail, mailCfg, rules: RULE, dashboardData, appBase, esc, getAnthropic, clients: () => { const q = (sql) => { try { return db.prepare(sql).all().map(x => x.client_id); } catch (_) { return []; } }; return [...new Set([...q('SELECT DISTINCT client_id FROM booking'), ...q('SELECT DISTINCT client_id FROM client_rule')])].filter(Boolean); } });
   router.use('/digest', DIGEST);
   // documents per supplier (booking_documents.js): /supplier (token pages) and /:id/documents
-  const DOCS_ROUTER = require('./booking_documents')({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan: (b) => datedPlan(b), getAnthropic, ops: () => OPS, who });
+  const DOCS_ROUTER = require('./booking_documents')({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan: (b) => datedPlan(b), getAnthropic, ops: () => OPS, who, RULE });
   DOCS = DOCS_ROUTER._internals; router.use(DOCS_ROUTER);
   // ── bookings ──
   // ?all=1 (VelOzity staff): every client's bookings in one list — the Quote Review queue
@@ -774,7 +783,7 @@ module.exports = function mountBookings(deps) {
   router.get('/:id/ops', authenticateRequest, requireBookings, (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); try { res.json({ ops: OPS.view(client, b), internal: !!req.bookingsInternal }); } catch (e) { (log || console).error('[bookings] ops view', e); res.status(500).json({ error: String(e.message || e) }); } });
   router.post('/:id/ops/link', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_ops_link'), async (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); try { const out = await OPS.linkAndTrack(client, b, req.body, who(req)); res.status(out.status).json(out.body); } catch (e) { (log || console).error('[bookings] ops link', e); res.status(500).json({ error: String(e.message || e) }); } });
   router.post('/:id/ops/milestone', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_ops_milestone'), (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); try { const out = OPS.milestone(client, b, req.body, who(req)); res.status(out.status).json(out.body); } catch (e) { (log || console).error('[bookings] ops milestone', e); res.status(500).json({ error: String(e.message || e) }); } });
-  router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); let de = null; try { de = dutyEstimate(client, b); } catch (e) { (log || console).warn('[bookings] duty estimate', e.message); } res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b), duty_estimate: de }); });
+  router.get('/:id', authenticateRequest, requireBookings, (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); let de = null; try { de = dutyEstimate(client, b); } catch (e) { (log || console).warn('[bookings] duty estimate', e.message); } let ge = null, bl = []; if (req.bookingsInternal) { ge = gstEstimate(client, b); bl = ['requested', 'quoted'].includes(b.status) ? releaseBlockers(client, b) : []; } res.json({ booking: forClient(b, req.bookingsInternal), submit_errors: submitErrors(b), duty_estimate: de, gst_estimate: ge, release_blockers: bl }); });
 
   router.post('/', authenticateRequest, requireBookings, writeOpLimiter, auditLog('booking_create'), async (req, res) => {
     try {
@@ -909,6 +918,8 @@ module.exports = function mountBookings(deps) {
       body = { options: [{ id: prim.id, price_amount: amt, lines: PL ? PL.lines : undefined }] };
     }
     const r = OPTS.price(client, b, body, who(req)); if (r.errs.length && !r.results.length) return res.status(400).json({ error: 'invalid', message: r.errs.join(' ') });
+    // the "not included" estimate once the price exists: freight joins the GST base, so the figure matches the GST line the client reads
+    try { const fb = load(client, b.id); fb.duty_estimate = dutyEstimate(client, fb); OPTS.refreshExclusions(client, fb); } catch (_) {}
     if (str(x.price_note)) db.prepare('UPDATE booking SET price_note = ? WHERE id = ?').run(str(x.price_note), b.id);
     db.prepare('UPDATE booking SET status = ?, quoted_at = ?, quoted_by = ?, revised_at = NULL, released_at = NULL, released_by = NULL, updated_at = ? WHERE id = ?').run('quoted', now(), who(req).user, now(), b.id);
     const floor = MARGIN_FLOOR_OF(client); const low = r.results.filter(o => o.margin_pct != null && o.margin_pct < floor);
@@ -942,30 +953,94 @@ module.exports = function mountBookings(deps) {
   });
   router.post('/:id/notes', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_notes'), async (req, res) => {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const x = req.body || {};
+    if (x.release_note !== undefined) { const t = str(x.release_note).slice(0, 2000) || null; db.prepare('UPDATE booking SET release_note = ?, updated_at = ? WHERE id = ?').run(t, now(), b.id); event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, b.status, t ? 'note to the client set' : 'note to the client cleared'); }
     if (x.client_note !== undefined) { OPTS.setClientNote(client, b, x.client_note); event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, b.status, str(x.client_note) ? 'client note edited' : 'client note cleared — Pulse will write it again'); }
     if (x.regenerate) { db.prepare('UPDATE booking SET pulse_note_client_edited = 0 WHERE id = ?').run(b.id); try { await OPTS.notes(client, load(client, b.id), x.regenerate === 'internal' || x.regenerate === 'client' ? x.regenerate : 'both'); } catch (e) { return res.status(500).json({ error: String(e.message || e) }); } }
     res.json({ booking: load(client, b.id) });
   });
   router.get('/:id/insights', authenticateRequest, requireBookings, requireInternal, (req, res) => { const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); try { res.json({ insights: OPTS.insights(client, b) }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
+  // import GST and duty beside the price: estimated from the lines' HS codes and unit values (the catalogue fills blanks),
+  // GST base = customs value + duty + international freight. Shown as an estimate; the entry decides the figure.
+  function gstEstimate(client, b) {
+    try {
+      const PL = b.price_lines_list || parsePriceLines(b); const prim = (b.options || []).find(o => o.recommended) || (b.options || [])[0];
+      const lines = (prim && Array.isArray(prim.price_lines_list) && prim.price_lines_list) || (prim && Array.isArray(prim.basis) && prim.basis) || (PL && PL.lines) || (Array.isArray(PL) ? PL : []);
+      const fr = (lines.find(l => l.key === 'door_to_door') || lines.find(l => l.key === 'freight') || lines.find(l => l.key === 'carriage') || {}).amount || null;
+      const d = DUTY.estimate(client, b, catalogueLookup(client), fr); if (!d) return null;
+      const t = d.totals || {}; return { value: t.value || 0, duty: d.complete ? (t.duty || 0) : null, gst: t.gst || 0, freight_in_base: t.freight_in_base || null, gst_base: t.gst_base || 0, complete: !!d.complete, missing: d.missing || [], currency: d.currency || 'USD', duty_free: d.complete && !(t.duty > 0) };
+    } catch (e) { (log || console).warn('[bookings] gst estimate', e.message); return null; }
+  }
+  // what blocks a release: every line needs an HS code and a unit purchase price when the client's rules say so
+  function releaseBlockers(client, b) {
+    const errs = []; const rule = RULE(client);
+    if (Number(rule.hs_required) === 1) { const cat = catalogueLookup(client); const byPid = Object.fromEntries((b.pickups || []).map(p => [p.id, p.address]));
+      for (const l of (b.lines || [])) { const c = cat(l, byPid[l.pickup_id]) || {}; const name = l.sku_code || l.description || ('line ' + l.seq); if (!(l.hs_code || c.hs_code)) errs.push(`${name}: HS code`); if (!((l.unit_value ?? c.unit_value) > 0)) errs.push(`${name}: unit purchase price`); } }
+    return errs;
+  }
+  // the booking as the client will see it once released (status, options, note) — for the preview, nothing is written
+  function asReleased(client, b) {
+    if (!b || ['released', 'confirmed'].includes(b.status)) return b;
+    const c = { ...b, status: 'released', released_at: b.released_at || now() };
+    const opts = OPTS.list(client, b.id).map(o => (o.price_amount != null && !o.hold) ? { ...o, released_at: o.released_at || c.released_at } : o);
+    c.options_client = OPTS.forClient(c, opts); c.recommendation = OPTS.recommendationFor(c, opts); c.options = c.options_client;
+    return c;
+  }
+  // the release mail, built once so "Preview as client" shows the exact mail the client will get
+  function releaseMail(client, nb, b) {
+    const opts = nb.options_client || []; const rec = opts.find(o => o.recommended) || opts[0]; if (!rec) return null;
+      const money = (v) => 'USD ' + Number(v).toLocaleString();
+      const pleaseNote = str(nb.release_note) ? `<div style="background:#FFF8E6;border:1px solid #F2D27A;border-radius:12px;padding:12px 16px;margin:14px 0 0;"><div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#8A6D00;font-weight:700;margin-bottom:4px;">Please note</div><div style="font-size:13px;line-height:1.5;white-space:pre-wrap;">${esc(nb.release_note)}</div></div>` : '';
+      const gstEst = nb.gst_estimate && nb.gst_estimate.gst > 0 ? `<div style="font-size:11.5px;color:#6E6E73;margin-top:6px;">Import GST, estimated ${money(Math.round(nb.gst_estimate.gst))}, is paid at clearance and invoiced separately at cost${nb.gst_estimate.duty > 0 ? `; duty estimated ${money(Math.round(nb.gst_estimate.duty))}` : nb.gst_estimate.duty === 0 ? '; no duty applies' : ''}.</div>` : '';
+      const optRows = opts.map(o => `<tr><td style="padding:8px 12px 8px 0;vertical-align:top;"><b>${esc(o.label)}</b>${o.recommended ? ' <span style="font-size:10px;background:#C8F902;border-radius:999px;padding:1px 7px;font-weight:700;">Recommended</span>' : ''}<div style="font-size:12px;color:#6E6E73;">${o.transit_days != null ? o.transit_days + ' days port to port' : ''}${o.lands ? ` · lands ${esc(o.lands)}` : ''}${o.days_before_need_by != null ? ` · ${o.days_before_need_by} days before you need it` : ''}</div></td><td style="padding:8px 0;text-align:right;font-weight:700;font-size:16px;white-space:nowrap;vertical-align:top;">${money(o.price)}</td></tr>`).join('');
+      const basis = rec && rec.basis && rec.basis.length ? `<div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#990033;font-weight:700;margin:14px 0 6px;">What the price covers${opts.length > 1 ? ' · ' + esc(rec.label) : ''}</div><table style="border-collapse:collapse;font-size:12.5px;">${rec.basis.map(l => `<tr><td style="padding:3px 14px 3px 0;color:#6E6E73;">${esc(l.label)}</td><td style="padding:3px 0;text-align:right;font-weight:600;white-space:nowrap;">${money(l.amount)}</td></tr>`).join('')}</table>${(rec.excluded || []).length ? `<div style="font-size:11.5px;color:#6E6E73;margin-top:6px;">Not included: ${rec.excluded.map(x => esc(x.item) + (x.estimate != null ? ` (estimated ${money(x.estimate)})` : '')).join('; ')}.</div>` : ''}` : '';
+      const note = nb.recommendation && nb.recommendation.reason ? `<div style="background:#1C1C1E;color:#fff;border-radius:12px;padding:14px 16px;margin:0 0 14px;"><div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#C8F902;font-weight:700;margin-bottom:4px;">Pulse recommends · ${esc(nb.recommendation.headline)}</div><div style="font-size:13.5px;line-height:1.5;">${esc(nb.recommendation.reason)}</div></div>` : '';
+      const subject = opts.length === 1 ? `Your price for ${b.ref} is ready — ${money(rec.price)}` : `Your options for ${b.ref} are ready — ${opts.length} to choose from`;
+      const html = shell(`${b.ref} — ${opts.length === 1 ? 'your price is ready' : 'your options are ready'}`, note + `<table style="border-collapse:collapse;width:100%;margin:0 0 6px;">${optRows}</table>` + basis + gstEst + pleaseNote + facts(summaryRows(b).filter(x => x[0] !== 'Notes')) + `<p style="font-size:13px;margin-top:14px;">Open the booking and tap <b>Accept</b>${opts.length > 1 ? ' on the option you want' : ''} to go ahead. Nothing moves until you do.</p><p><a href="${esc(appBase() + '/#bookings/' + b.id)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Review and accept</a></p>`);
+      const text = `${opts.length === 1 ? 'Price' : 'Options'} for ${b.ref}: ${opts.map(o => o.label + ' ' + money(o.price)).join('; ')}.${str(nb.release_note) ? ' Please note: ' + str(nb.release_note) : ''} Open Pinpoint to accept: ${appBase()}/#bookings/${b.id}`;
+      return { subject, html, text, to: mailCfg(client).client_to, options: opts.length };
+  }
+  // ── customs on the lines: HS code and unit purchase price, set from the desk; the catalogue learns them ──
+  router.put('/:id/lines/customs', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_lines_customs'), (req, res) => {
+    const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); if (['cancelled'].includes(b.status)) return res.status(409).json({ error: 'wrong_state' });
+    const x = req.body || {}; const rows = Array.isArray(x.lines) ? x.lines : []; const errs = []; let n = 0;
+    const up = db.prepare('UPDATE booking_line SET hs_code = ?, unit_value = ?, value_currency = ? WHERE id = ? AND booking_id = ? AND client_id = ?');
+    const byPid = Object.fromEntries(b.pickups.map(p => [p.id, p.address]));
+    for (const r of rows) { const l = b.lines.find(q => q.id === str(r.id)); if (!l) { errs.push(`${r.id}: not on this booking`); continue; }
+      const hs = r.hs_code === '' || r.hs_code == null ? null : hsClean(r.hs_code); if (r.hs_code && !hs) { errs.push(`${l.sku_code || l.description || 'line'}: HS code is 4–10 digits`); continue; }
+      const uv = r.unit_value === '' || r.unit_value == null ? null : num(r.unit_value); if (r.unit_value != null && r.unit_value !== '' && !(uv > 0)) { errs.push(`${l.sku_code || l.description || 'line'}: unit price must be above zero`); continue; }
+      const cur = /^[A-Z]{3}$/.test(str(r.value_currency).toUpperCase()) ? str(r.value_currency).toUpperCase() : (l.value_currency || 'USD');
+      up.run(hs, uv, uv != null ? cur : l.value_currency, l.id, b.id, client); n++;
+      try { PRODUCTS.learn(client, { ...l, hs_code: hs, unit_value: uv, currency: cur }, byPid[l.pickup_id] || (b.pickups[0] && b.pickups[0].address), { source: 'desk' }); } catch (_) {} }
+    if (n) event(client, b.id, { ...who(req), role: 'internal-price' }, b.status, b.status, `customs details set on ${n} line${n === 1 ? '' : 's'}`);
+    if (n) { try { const fb = load(client, b.id); fb.duty_estimate = dutyEstimate(client, fb); OPTS.refreshExclusions(client, fb); } catch (_) {} }
+    const nb = load(client, b.id); res.json({ booking: nb, updated: n, errors: errs, gst_estimate: gstEstimate(client, nb), release_blockers: releaseBlockers(client, nb) });
+  });
+  // ── preview before release: the client's page, the mail, and the API payload, exactly as they will go out. Reads only. ──
+  router.get('/:id/preview', authenticateRequest, requireBookings, requireInternal, (req, res) => {
+    try {
+      const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
+      const nb = asReleased(client, b); nb.gst_estimate = gstEstimate(client, nb);
+      const cl = forClient(nb, false); const mail = releaseMail(client, nb, b);
+      const price = clientPrice(client, b.id, nb);
+      const api = price ? { event: 'price.released', booking: { id: b.id, ref: b.ref, client_ref: b.client_ref || null, status: 'released', mode: b.mode, load_type: b.load_type, need_by_date: b.need_by_date, units: b.units, cartons: b.cartons, cbm: b.cbm, weight_kg: b.weight_kg, price: { amount: (price.options.find(o => o.recommended) || price.options[0] || {}).price || null, currency: 'USD', ...price } } } : null;
+      res.json({ client: cl, mail: mail ? { to: mail.to, subject: mail.subject, html: mail.html, text: mail.text } : null, api, blockers: releaseBlockers(client, b), gst_estimate: nb.gst_estimate, release_note: b.release_note || null, released: ['released', 'confirmed'].includes(b.status) });
+    } catch (e) { (log || console).error('[bookings] preview', e); res.status(500).json({ error: String(e.message || e) }); }
+  });
   // ── release: the price goes to the client. Until now only VelOzity could see it. ──
   router.post('/:id/release', authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog('booking_release'), async (req, res) => {
     try {
       const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
       if (b.status !== 'quoted') return res.status(409).json({ error: 'wrong_state', message: b.status === 'released' ? 'Already released.' : 'Set a price first.' });
       const rel = OPTS.releasable(client, b.id); if (!rel.length) return res.status(409).json({ error: 'wrong_state', message: OPTS.priced(client, b.id).length ? 'Every priced option is on hold — release at least one.' : 'Set a price first.' });
+      const blockers = releaseBlockers(client, b); if (blockers.length) return res.status(409).json({ error: 'customs_incomplete', message: 'Before the price goes out, every line needs an HS code and a unit purchase price: ' + blockers.join('; ') + '.', missing: blockers });
+      const x = req.body || {}; if (x.release_note !== undefined) { db.prepare('UPDATE booking SET release_note = ? WHERE id = ?').run(str(x.release_note).slice(0, 2000) || null, b.id); b.release_note = str(x.release_note).slice(0, 2000) || null; }
       if (!b.pulse_note_client) { try { await OPTS.notes(client, b, 'client'); } catch (_) {} }
       OPTS.release(client, b.id, who(req));
       db.prepare('UPDATE booking SET status = ?, released_at = ?, released_by = ?, updated_at = ? WHERE id = ?').run('released', now(), who(req).user, now(), b.id);
-      const nb = load(client, b.id); const opts = nb.options_client || []; const rec = opts.find(o => o.recommended) || opts[0];
+      const nb = load(client, b.id); nb.gst_estimate = gstEstimate(client, nb); const opts = nb.options_client || []; const rec = opts.find(o => o.recommended) || opts[0];
       event(client, b.id, who(req), 'quoted', 'released', opts.length === 1 ? `price USD ${rec.price} released to the client` : `${opts.length} options released to the client: ${opts.map(o => `${o.label} USD ${o.price}`).join(', ')}`);
-      const cfg = mailCfg(client); const money = (v) => 'USD ' + Number(v).toLocaleString();
-      const optRows = opts.map(o => `<tr><td style="padding:8px 12px 8px 0;vertical-align:top;"><b>${esc(o.label)}</b>${o.recommended ? ' <span style="font-size:10px;background:#C8F902;border-radius:999px;padding:1px 7px;font-weight:700;">Recommended</span>' : ''}<div style="font-size:12px;color:#6E6E73;">${o.transit_days != null ? o.transit_days + ' days port to port' : ''}${o.lands ? ` · lands ${esc(o.lands)}` : ''}${o.days_before_need_by != null ? ` · ${o.days_before_need_by} days before you need it` : ''}</div></td><td style="padding:8px 0;text-align:right;font-weight:700;font-size:16px;white-space:nowrap;vertical-align:top;">${money(o.price)}</td></tr>`).join('');
-      const basis = rec && rec.basis && rec.basis.length ? `<div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#990033;font-weight:700;margin:14px 0 6px;">What the price covers${opts.length > 1 ? ' · ' + esc(rec.label) : ''}</div><table style="border-collapse:collapse;font-size:12.5px;">${rec.basis.map(l => `<tr><td style="padding:3px 14px 3px 0;color:#6E6E73;">${esc(l.label)}</td><td style="padding:3px 0;text-align:right;font-weight:600;white-space:nowrap;">${money(l.amount)}</td></tr>`).join('')}</table>${(rec.excluded || []).length ? `<div style="font-size:11.5px;color:#6E6E73;margin-top:6px;">Not included: ${rec.excluded.map(x => esc(x.item) + (x.estimate != null ? ` (estimated ${money(x.estimate)})` : '')).join('; ')}.</div>` : ''}` : '';
-      const note = nb.recommendation && nb.recommendation.reason ? `<div style="background:#1C1C1E;color:#fff;border-radius:12px;padding:14px 16px;margin:0 0 14px;"><div style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#C8F902;font-weight:700;margin-bottom:4px;">Pulse recommends · ${esc(nb.recommendation.headline)}</div><div style="font-size:13.5px;line-height:1.5;">${esc(nb.recommendation.reason)}</div></div>` : '';
-      const subject = opts.length === 1 ? `Your price for ${b.ref} is ready — ${money(rec.price)}` : `Your options for ${b.ref} are ready — ${opts.length} to choose from`;
-      const r = await mail(cfg.client_to, subject,
-        shell(`${b.ref} — ${opts.length === 1 ? 'your price is ready' : 'your options are ready'}`, note + `<table style="border-collapse:collapse;width:100%;margin:0 0 6px;">${optRows}</table>` + basis + facts(summaryRows(b).filter(x => x[0] !== 'Notes')) + `<p style="font-size:13px;margin-top:14px;">Open the booking and tap <b>Accept</b>${opts.length > 1 ? ' on the option you want' : ''} to go ahead. Nothing moves until you do.</p><p><a href="${esc(appBase() + '/#bookings/' + b.id)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Review and accept</a></p>`),
-        `${opts.length === 1 ? 'Price' : 'Options'} for ${b.ref}: ${opts.map(o => o.label + ' ' + money(o.price)).join('; ')}. Open Pinpoint to accept: ${appBase()}/#bookings/${b.id}`, client, 'client_to');
+      const cfg = mailCfg(client); const m = releaseMail(client, nb, b);
+      const r = await mail(cfg.client_to, m.subject, m.html, m.text, client, 'client_to');
       event(client, b.id, { user: null, role: 'system' }, 'released', 'released', `client told: ${r.id ? 'sent' : (r.skipped ? 'skipped (' + r.reason + ')' : 'failed')}`);
       res.json({ booking: load(client, b.id), notify: r, released: opts.length });
     } catch (e) { (log || console).error('[bookings] release', e); res.status(500).json({ error: String(e.message || e) }); }
@@ -1021,8 +1096,8 @@ module.exports = function mountBookings(deps) {
   });
 
   // for webhooks: what /v1 gives as price.options / recommendation, from the client's side of the fence
-  function clientPrice(client, bid) { const b = forClient(load(client, bid), false); if (!b || !['released', 'confirmed'].includes(b.status)) return null; const opts = b.options || []; return { options: opts.map(o => ({ id: o.id, label: o.label, carrier: o.carrier || null, price: o.price, currency: 'USD', transit_days: o.transit_days, etd: o.etd || null, eta: o.eta || null, lands: o.lands || null, days_before_need_by: o.days_before_need_by, recommended: !!o.recommended, accepted: !!o.accepted, basis: (o.basis || []).map(l => ({ key: l.key, item: l.label, amount: l.amount })), excluded: o.excluded || [] })), recommended_option_id: b.recommendation ? b.recommendation.option_id : ((opts.find(o => o.recommended) || {}).id || null), accepted_option_id: (opts.find(o => o.accepted) || {}).id || null, recommendation: b.recommendation ? { option_id: b.recommendation.option_id, headline: b.recommendation.headline, reason: b.recommendation.reason, author: b.recommendation.author } : null }; }
-  router._internals = { OPS, clientPrice, dashboardData, productsOverview, PERF, REPORTS, RULE, mailCfg, laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
+  function clientPrice(client, bid, pre) { const b = forClient(pre || load(client, bid), false); if (!b || !['released', 'confirmed'].includes(b.status)) return null; const opts = b.options || []; return { note: b.release_note || null, options: opts.map(o => ({ id: o.id, label: o.label, carrier: o.carrier || null, price: o.price, currency: 'USD', transit_days: o.transit_days, etd: o.etd || null, eta: o.eta || null, lands: o.lands || null, days_before_need_by: o.days_before_need_by, recommended: !!o.recommended, accepted: !!o.accepted, basis: (o.basis || []).map(l => ({ key: l.key, item: l.label, amount: l.amount })), excluded: o.excluded || [] })), recommended_option_id: b.recommendation ? b.recommendation.option_id : ((opts.find(o => o.recommended) || {}).id || null), accepted_option_id: (opts.find(o => o.accepted) || {}).id || null, recommendation: b.recommendation ? { option_id: b.recommendation.option_id, headline: b.recommendation.headline, reason: b.recommendation.reason, author: b.recommendation.author } : null }; }
+  router._internals = { OPS, clientPrice, dashboardData, docs: () => DOCS, event, gstEstimate, releaseBlockers, productsOverview, PERF, REPORTS, RULE, mailCfg, laneDays, readBody, submitErrors, planRowsFor, writePlan, removePlan, forClient, load, PORTS, PORT_LL, PRODUCT_TYPES, TYPE_LABEL, addrLine, datedPlan, utilisation, cityGuess, EQUIP };
   (log || console).log('[bookings] v1 mounted');
   return router;
 };

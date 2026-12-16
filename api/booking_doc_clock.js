@@ -16,7 +16,7 @@
    GET/POST /bookings/partner-docs (the partner's link page). */
 'use strict';
 
-module.exports = function ({ db, log, mail, mailCfg, makeToken, apiBase, appBase, esc, event, load, datedPlan, getAnthropic, rows, DOCS, LEGACY_TOKEN_PURPOSE }) {
+module.exports = function ({ db, log, mail, mailCfg, makeToken, apiBase, appBase, esc, event, load, datedPlan, getAnthropic, rows, DOCS, RULE, LEGACY_TOKEN_PURPOSE }) {
   const L = log || console; const warn = (m) => L.warn && L.warn('[doc-clock] ' + m);
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
   const now = () => new Date().toISOString(); const today = () => now().slice(0, 10);
@@ -43,12 +43,16 @@ module.exports = function ({ db, log, mail, mailCfg, makeToken, apiBase, appBase
     test_report:           ['supplier', 'arrive', -8, 'arrive', -5],
     bill_of_lading:        ['partner', 'depart', 1, 'depart', 2],
     arrival_notice:        ['partner', 'arrive', -5, 'arrive', -3],
+    // clearance evidence: on by default only for door-to-door priced clients (Finance → Clients → Rules), or per client under document rules
+    import_declaration:    ['partner', 'arrive', 1, 'arrive', 3, 'd2d'],
+    abf_receipt:           ['partner', 'arrive', 1, 'arrive', 3, 'd2d'],
   };
-  const PARTNER_DOCS = ['bill_of_lading', 'arrival_notice'];
+  const PARTNER_DOCS = ['bill_of_lading', 'arrival_notice', 'import_declaration', 'abf_receipt'];
+  const defaultOn = (client, d) => d[5] === 'd2d' ? (() => { try { return Number((RULE ? RULE(client) : {}).d2d_pricing) === 1; } catch (_) { return false; } })() : true;
   function rulesFor(client) {
     const set = {}; try { for (const r of db.prepare('SELECT * FROM client_doc_rule WHERE client_id = ?').all(client)) set[r.doc_key] = r; } catch (_) {}
     return Object.entries(DOCS).map(([key, [label, hint]]) => { const d = DEFAULTS[key] || ['supplier', 'depart', -5, 'depart', -3]; const o = set[key];
-      return { doc_key: key, label, hint, owner: o ? o.owner : d[0], anchor_told: o ? o.anchor_told : d[1], told_days: o ? o.told_days : d[2], anchor_real: o ? o.anchor_real : d[3], real_days: o ? o.real_days : d[4], enabled: o ? !!o.enabled : true, source: o ? 'client' : 'default' }; });
+      return { doc_key: key, label, hint, owner: o ? o.owner : d[0], anchor_told: o ? o.anchor_told : d[1], told_days: o ? o.told_days : d[2], anchor_real: o ? o.anchor_real : d[3], real_days: o ? o.real_days : d[4], enabled: o ? !!o.enabled : defaultOn(client, d), source: o ? 'client' : 'default' }; });
   }
   function setRules(client, list) {
     const up = db.prepare(`INSERT INTO client_doc_rule (client_id, doc_key, owner, anchor_told, told_days, anchor_real, real_days, enabled, updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(client_id, doc_key) DO UPDATE SET owner=excluded.owner, anchor_told=excluded.anchor_told, told_days=excluded.told_days, anchor_real=excluded.anchor_real, real_days=excluded.real_days, enabled=excluded.enabled, updated_at=excluded.updated_at`);

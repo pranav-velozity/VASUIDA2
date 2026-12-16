@@ -36,6 +36,17 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     digest_hour:      [() => 7, 0, 23, 'Digest hour', 'Sydney time.', 'h'],
     margin_pct:       [() => 25, 0, 90, 'Target margin', 'Where Quote Review starts each option\'s price: cost ÷ (1 − margin). Editable per option before release.', '%'],
     handling_fee_usd: [() => 0, 0, 5000, 'Handling line', 'A fixed "VelOzity handling, document collection and tracking" line on every door-to-door price basis. 0 hides the line; the margin then spreads across the other lines.', 'USD'],
+    // ── Door-to-door pricing (Shelfbot shape): three lines the client reads, computed, not typed ──
+    d2d_pricing:      [() => 0, 0, 1, 'Door-to-door pricing', '1: the price is three lines — door to door all inclusive (the partner\'s cost plus the markup below), the VelOzity service charge (per kg or per unit, whichever is higher, within the floor and cap), and import GST estimated at cost. 0: the per-leg basis above.', 'on/off'],
+    cost_model_d2d:   [() => 0, 0, 1, 'Partner cost: one rate', '1: the partner is asked for one door-to-door amount (plus transit days and validity) instead of five legs.', 'on/off'],
+    d2d_markup_pct:   [() => 5, 0, 60, 'Door-to-door markup', 'Markup on the partner\'s door-to-door cost, inside line 1. The carrier portion is at published rate by agreement; the markup sits on the ends.', '%'],
+    service_per_kg:   [() => 0.5, 0, 50, 'Service charge per kg', 'The VelOzity service charge: per chargeable kg or per unit, whichever is higher.', 'USD'],
+    service_per_unit: [() => 0.5, 0, 50, 'Service charge per unit', 'See per kg.', 'USD'],
+    service_min_usd:  [() => 150, 0, 5000, 'Service charge floor', 'The least the service line can be on one shipment.', 'USD'],
+    service_cap_usd:  [() => 750, 0, 50000, 'Service charge cap', 'The most the service line can be on one shipment (a container).', 'USD'],
+    invoice_gst_free: [() => 1, 0, 1, 'Invoice lines GST-free', '1: the door-to-door and service lines carry no GST (international transport and arranging it, to the place of consignment). 0: 10% GST is added to the invoice. Confirm with the accountant.', 'on/off'],
+    payment_terms_days: [() => 14, 0, 90, 'Payment terms', 'Days from invoice date to due date on this client\'s invoices.', 'd'],
+    hs_required:      [() => 0, 0, 1, 'HS code and value before release', '1: a price cannot be released until every line carries an HS code and a unit purchase price, so duty and GST are checked before the client sees a number.', 'on/off'],
   };
   function rules(client) {
     const out = { client_id: client, source: {} }; let rows = []; try { rows = db.prepare('SELECT key, value FROM client_rule WHERE client_id = ?').all(client); } catch (_) {}
