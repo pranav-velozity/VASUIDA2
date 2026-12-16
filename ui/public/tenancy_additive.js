@@ -112,12 +112,6 @@
     const _wasInternal = window.pinpointIsInternal;
     window.pinpointOrgType = r.org_type || null;
     window.pinpointIsInternal = (r.org_type === 'internal');
-    for (const id of INTERNAL_ONLY) {
-      const n = document.getElementById(id);
-      if (!n) continue;
-      if (r.org_type !== 'internal') { n.dataset.ppHidden = '1'; n.style.display = 'none'; }
-      else if (n.dataset.ppHidden === '1') { delete n.dataset.ppHidden; n.style.display = ''; }
-    }
     window.pinpointIsPartner = (r.org_type === 'partner');
     // Operations-only partner mode (Kerry on a door-to-door client) needs the client's partner_ops AND bookings capabilities —
     // a partner on ICONIC keeps the app exactly as before
@@ -136,11 +130,7 @@
     }
 
     const caps = (r.capabilities && r.capabilities[active]) || null;
-    if (!caps) { document.documentElement.classList.remove('pp-booting'); return; }
-    for (const [id, cap] of Object.entries(NAV_CAPS)) {
-      const n = document.getElementById(id);
-      if (n && !caps.includes(cap)) n.style.display = 'none';
-    }
+    if (!caps) { window.pinpointCaps = null; navSchedule(); document.documentElement.classList.remove('pp-booting'); return; }
     // Hide what is not entitled. Only ever UN-hide something this function hid itself —
     // marked below. A blanket un-hide previously reversed a module's own decision to hide
     // an element after an authorisation failure, putting an internal-only nav item back in
@@ -159,37 +149,21 @@
     // Expose the resolved set so late-mounting modules can gate themselves without
     // re-fetching whoami, and re-apply when one of them appears.
     window.pinpointCaps = caps;
-    orderNav();
+    navSettle();   // the one pass: visibility, groups, order
     document.documentElement.classList.remove('pp-booting');
     landOnOwnPage(caps, active);
-    // If Labelling is hidden, only show the VAS Ops parent when Fulfilment is available.
-    const lab = document.getElementById('nav-vas-labelling');
-    const ful = document.getElementById('nav-vas-fulfilment');
-    const uid = document.getElementById('nav-vas-uidlabels');   // UID labels: staff and partner warehouses
-    const dd  = document.getElementById('nav-vas-dd');
-    // UID labels is an ICONIC warehouse tool: staff see it only while working as a client with VAS.
-    if (uid && !caps.includes('vas_labelling') && !caps.includes('vas_ops')) uid.style.display = 'none';
-    if (dd) {
-      const labOn = lab && lab.style.display !== 'none';
-      const fulOn = ful && ful.style.display !== 'none';
-      const uidOn = uid && uid.style.display !== 'none';
-      if (!labOn && !fulOn && !uidOn) dd.style.display = 'none';
-    }
   }
 
   // ── one menu order, whoever mounted the item and whenever ──
   // Modules add their nav items at boot in whatever order their scripts load; this puts the menu in
   // the order the pages are used: Dashboard · Week Hub · Bookings · Pickups/Receiving · Transit
   // Movements · Products · VAS Ops · Executive · Performance · Reports & Downloads · Quote Review · Finance.
-  const NAV_ORDER = ['nav-home', 'nav-weekhub', 'nav-bookings', 'nav-ops', 'nav-receiving', 'nav-map', 'nav-products', 'nav-vas-dd', 'nav-exec', 'nav-performance', 'nav-reports', 'nav-insights', 'nav-aqi', 'nav-finance'];
-  function orderNav() {
-    const nav = document.getElementById('pn-nav-items'); if (!nav) return;
-    const want = NAV_ORDER.map(id => document.getElementById(id)).filter(n => n && n.parentNode === nav);
-    const now = [...nav.children].filter(n => want.includes(n)); if (want.every((n, i) => n === now[i])) return;
-    for (const n of want) nav.appendChild(n);
-  }
+  // The menu itself — items, visibility, groups, order — has one owner: nav_owner_additive.js (loaded
+  // before this module). Tenancy resolves identity and hands over; it no longer touches the bar.
+  const navSettle = () => { if (window.pinpointNav) window.pinpointNav.settle(); };
+  const navSchedule = () => { if (window.pinpointNav) window.pinpointNav.schedule(); };
+  function orderNav() { navSettle(); }
   window.pinpointOrderNav = orderNav;
-  setInterval(orderNav, 1000);
 
   // A client with no Week Hub must never sit on the Week Hub page (it is the router's default, and
   // for them it is an empty frame). Their home is the door-to-door hub when they have it, otherwise

@@ -215,21 +215,12 @@
   }
 
   // ── nav + route ──
-  function injectNav() {
-    if (el('nav-products')) return;
-    const nav = el('pn-nav-items'); const after = el('nav-map'); if (!nav || !after) return;
-    const a = document.createElement('a'); a.className = 'pn-nav-item'; a.id = 'nav-products'; a.href = '#products'; a.textContent = 'Products';
-    a.onclick = (e) => { e.preventDefault(); window.show('#products'); };
-    after.insertAdjacentElement('afterend', a); gateNav();
-  }
+  // Registered with the menu's owner: Products goes with Transit Movements (live_map) or with Bookings
+  // (the shelf for a door-to-door client); a facility login does not see it, except the partner working
+  // a client's Operations.
+  function injectNav() { if (window.pinpointNav) window.pinpointNav.register({ id: 'nav-products', label: 'Products', href: '#products', caps: ['live_map', 'bookings'], rolesNot: ['org:supplier_auth'], partnerOpsRoleOk: true, partner: 'ok' }); }
   // Same audience as the API route: client and internal organisations. Suppliers see no Products item.
-  function gateNav() {
-    const a = el('nav-products'); if (!a) return;
-    const role = window._pnRoleKey || document.body.getAttribute('data-pn-role') || '';
-    const map = el('nav-map'); const ops = el('nav-ops'); const mapHidden = map && map.style.display === 'none' && !(ops && ops.style.display !== 'none');   // under the Operations group, Transit Movements hides but Products stays
-    const want = ((role === 'org:supplier_auth' && !window.pinpointPartnerOps) || mapHidden) ? 'none' : '';   // a facility login hides Products, except the partner working a client's Operations
-    if (a.style.display !== want) a.style.display = want;   // only touch the DOM on a change: the observer below would otherwise loop
-  }
+  function gateNav() { injectNav(); }
   function section() {
     let s = el('page-products');
     if (!s) { s = document.createElement('section'); s.id = 'page-products'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main'); if (main) main.appendChild(s); }
@@ -604,5 +595,5 @@
   // ── boot ──
   const boot = () => { styles(); injectNav(); section(); wrapRouter(); if (String(location.hash || '') === '#products') setTimeout(() => { try { window.show('#products'); } catch (_) {} }, 120); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
-  new MutationObserver(() => { try { injectNav(); gateNav(); } catch (_) {} }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'data-pn-role'] });
+  window.addEventListener('tenancy:ready', injectNav);
 })();
