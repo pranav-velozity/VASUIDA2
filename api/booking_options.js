@@ -143,14 +143,37 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
 
   // ── pricing: per option, by margin or by lines ──
   // body.options: [{id, margin_pct?, price_amount?, lines?, hold?}], body.recommended_option_id?
+  // ── Door-to-door pricing: three lines the client reads, computed from the rules, not typed ──
+  // line 1  door to door, all inclusive  = the partner's cost × (1 + markup)
+  // line 2  VelOzity service charge      = max(chargeable kg, units) × rate, within the floor and the cap
+  // Import GST is not a price line — it is estimated at cost beside the price and invoiced separately.
+  function basisD2D(b, legs, rule) {
+    const cost = (legs || []).reduce((a, l) => a + (Number(l.amount) || 0), 0);
+    const markup = Math.max(0, Number(rule.d2d_markup_pct) || 0);
+    const kg = Number(b.weight_kg) || 0, units = Number(b.units) || 0;
+    const perKg = Number(rule.service_per_kg) || 0, perUnit = Number(rule.service_per_unit) || 0;
+    const raw = Math.max(kg * perKg, units * perUnit);
+    const service = r0(Math.min(Math.max(raw, Number(rule.service_min_usd) || 0), Number(rule.service_cap_usd) > 0 ? Number(rule.service_cap_usd) : Infinity));
+    const d2d = r0(cost * (1 + markup / 100));
+    const price = d2d + service;
+    const basisNote = kg * perKg >= units * perUnit ? `${kg.toLocaleString()} kg × ${perKg}` : `${units.toLocaleString()} units × ${perUnit}`;
+    const lines = [
+      { key: 'door_to_door', label: 'Door to door, all inclusive', amount: d2d, note: 'pickup, export clearance, carrier at published rate, import clearance, delivery' },
+      { key: 'service', label: 'VelOzity service charge', amount: service, note: `${basisNote}${raw < (Number(rule.service_min_usd) || 0) ? ' (floor)' : ''}${Number(rule.service_cap_usd) > 0 && raw > Number(rule.service_cap_usd) ? ' (cap)' : ''}` },
+    ];
+    const m = price > 0 ? Math.round((price - cost) / price * 1000) / 10 : 0;
+    return { price, lines, margin_pct: m };
+  }
   function price(client, b, body, who) {
     const rule = RULE(client); const fee = Number(rule.handling_fee_usd) || 0; const dflt = Number(rule.margin_pct) > 0 ? Number(rule.margin_pct) : Math.max(rule.margin_floor_pct || 15, 25);
+    const d2dModel = Number(rule.d2d_pricing) === 1;
     const opts = list(client, b.id); const errs = []; const results = [];
     for (const x of (body.options || [])) {
       const o = opts.find(k => k.id === str(x.id)); if (!o) { errs.push(`option ${x.id} not on this booking`); continue; } if (o.accepted) continue;
       let lines = null, amt = null, m = null;
       if (Array.isArray(x.lines) && x.lines.length) { amt = r2(num(x.price_amount) != null ? num(x.price_amount) : x.lines.reduce((a, l) => a + (num(l.amount) || 0), 0)); const ck = checkLines(x.lines, amt); if (ck.error) { errs.push(`${o.label}: ${ck.error}`); continue; } lines = ck.lines; m = o.cost_amount != null && amt > 0 ? Math.round((amt - o.cost_amount) / amt * 1000) / 10 : null; }
       else if (num(x.price_amount) != null) { amt = r2(num(x.price_amount)); if (!(amt > 0)) { errs.push(`${o.label}: price must be above zero`); continue; } m = o.cost_amount != null ? Math.round((amt - o.cost_amount) / amt * 1000) / 10 : null; const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'carriage', amount: o.cost_amount || amt }]; const bl = basisFromLegs(b.mode, L, m != null ? m : 0, fee); const scale = bl.price > 0 ? amt / bl.price : 1; lines = bl.lines.map(l => ({ ...l, amount: r0(l.amount * scale) })); const s = lines.reduce((a, l) => a + l.amount, 0); if (lines.length && s !== amt) lines.sort((a, c) => c.amount - a.amount)[0].amount += amt - s; }
+      else if (d2dModel) { if (o.cost_amount == null) { errs.push(`${o.label}: no cost to price from`); continue; } const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'door_to_door', amount: o.cost_amount }]; const R = basisD2D(b, L, rule); amt = R.price; lines = R.lines; m = R.margin_pct; }
       else { m = num(x.margin_pct) != null ? num(x.margin_pct) : (o.margin_pct != null ? o.margin_pct : dflt); if (o.cost_amount == null) { errs.push(`${o.label}: no cost to price from`); continue; } const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'carriage', amount: o.cost_amount }]; const bl = basisFromLegs(b.mode, L, m, fee); amt = bl.price; lines = bl.lines; }
       const hold = x.hold != null ? (x.hold ? 1 : 0) : (o.hold ? 1 : 0);
       db.prepare('UPDATE booking_option SET price_amount = ?, price_lines = ?, exclusions = ?, margin_pct = ?, priced_at = ?, priced_by = ?, hold = ?, released_at = NULL, updated_at = ? WHERE id = ?')
@@ -163,6 +186,8 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
     return { errs, results };
   }
   function exclusionsFor(b) { const out = []; const d = b.duty_estimate; if (d && d.totals && d.totals.total > 0) out.push({ item: 'Duty and GST, charged on clearance at the actual amount', estimate: r0(d.totals.total), note: d.complete ? null : 'partial estimate' }); else out.push({ item: 'Duty and GST, charged on clearance at the actual amount', estimate: null, note: null }); return out; }
+  // customs details changed after pricing: the "not included" estimate on every unreleased priced option follows
+  function refreshExclusions(client, b) { try { db.prepare('UPDATE booking_option SET exclusions = ?, updated_at = ? WHERE client_id = ? AND booking_id = ? AND price_amount IS NOT NULL AND released_at IS NULL').run(JSON.stringify(exclusionsFor(b)), now(), client, b.id); mirror(client, b.id); } catch (e) { (log || console).warn('[options] exclusions', e.message); } }
   const priced = (client, bid) => list(client, bid).filter(o => o.price_amount != null);
   const releasable = (client, bid) => priced(client, bid).filter(o => !o.hold);
   function release(client, bid, who) { const rel = releasable(client, bid); const t = now(); for (const o of rel) db.prepare('UPDATE booking_option SET released_at = ?, updated_at = ? WHERE id = ?').run(t, t, o.id); mirror(client, bid); return rel.map(o => ({ ...o, released_at: t })); }
@@ -241,5 +266,5 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
   }
   function setClientNote(client, b, text) { const t = str(text).slice(0, 1200); db.prepare('UPDATE booking SET pulse_note_client = ?, pulse_note_client_edited = ?, pulse_noted_at = ? WHERE id = ? AND client_id = ?').run(t || null, t ? 1 : 0, now(), b.id, client); }
 
-  return { list, get, primaryOf, ensurePrimary, addOption, mirror, replaceOptions, updateCost, pickRecommended, price, release, accept, setHold, releasable, priced, forClient, forInternal, recommendationFor, insights, notes, setClientNote, basisTemplate, basisFromLegs, planFor, BASIS };
+  return { list, get, primaryOf, ensurePrimary, addOption, mirror, replaceOptions, updateCost, pickRecommended, price, basisD2D, refreshExclusions, release, accept, setHold, releasable, priced, forClient, forInternal, recommendationFor, insights, notes, setClientNote, basisTemplate, basisFromLegs, planFor, BASIS };
 };
