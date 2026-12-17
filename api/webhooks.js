@@ -86,6 +86,7 @@ module.exports = function mountWebhooks({ app, db, PORT, authenticateRequest, re
     for (const e of rows) { last = e.at > last ? e.at : last; const name = mapEvent(e); if (!name) continue;
       const data = { detail: e.detail, by: e.by_role === 'internal' ? 'velozity' : e.by_role };
       if (name === 'pickup.collected') { const m = /collected at (.+?) on (\d{4}-\d{2}-\d{2})/.exec(str(e.detail)); if (m) { data.supplier = m[1]; data.collected_on = m[2]; } }
+      if (name === 'price.released') { const m = /\(revised, was USD ([\d.]+)\)/.exec(str(e.detail)); data.revised = !!m; if (m) data.previous_amount = Number(m[1]); }
       if (name === 'document.uploaded') { const m = /^(.+?) uploaded(?: for (.+))?$/.exec(str(e.detail)); if (m) { data.document = m[1]; data.supplier = m[2] || null; } }
       if (name === 'invoice.issued') { const m = /^invoice issued (\S+)(?: · (\S+))?(?: · USD ([\d.]+))?/.exec(str(e.detail)); if (m) { data.ref_number = m[1]; data.kind = m[2] || 'invoice'; data.amount = m[3] ? Number(m[3]) : null; data.currency = 'USD'; } }
       try { emit(e.client_id, name, e.booking_id, data, 'booking_event'); } catch (err) { L.warn('[webhooks] emit', err.message); } }
