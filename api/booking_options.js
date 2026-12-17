@@ -173,12 +173,17 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
       let lines = null, amt = null, m = null;
       if (Array.isArray(x.lines) && x.lines.length) { amt = r2(num(x.price_amount) != null ? num(x.price_amount) : x.lines.reduce((a, l) => a + (num(l.amount) || 0), 0)); const ck = checkLines(x.lines, amt); if (ck.error) { errs.push(`${o.label}: ${ck.error}`); continue; } lines = ck.lines; m = o.cost_amount != null && amt > 0 ? Math.round((amt - o.cost_amount) / amt * 1000) / 10 : null; }
       else if (num(x.price_amount) != null) { amt = r2(num(x.price_amount)); if (!(amt > 0)) { errs.push(`${o.label}: price must be above zero`); continue; } m = o.cost_amount != null ? Math.round((amt - o.cost_amount) / amt * 1000) / 10 : null; const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'carriage', amount: o.cost_amount || amt }]; const bl = basisFromLegs(b.mode, L, m != null ? m : 0, fee); const scale = bl.price > 0 ? amt / bl.price : 1; lines = bl.lines.map(l => ({ ...l, amount: r0(l.amount * scale) })); const s = lines.reduce((a, l) => a + l.amount, 0); if (lines.length && s !== amt) lines.sort((a, c) => c.amount - a.amount)[0].amount += amt - s; }
-      else if (d2dModel) { if (o.cost_amount == null) { errs.push(`${o.label}: no cost to price from`); continue; } const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'door_to_door', amount: o.cost_amount }]; const R = basisD2D(b, L, rule); amt = R.price; lines = R.lines; m = R.margin_pct; }
+      else if (d2dModel) { if (o.cost_amount == null) { errs.push(`${o.label}: no cost to price from`); continue; } const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'door_to_door', amount: o.cost_amount }]; const R = basisD2D(b, L, rule);
+        // the override: both lines typed by VelOzity with a reason (a revision, a match, a concession) — the computed figures stay in the note so the change is readable later
+        const ov = x.override && typeof x.override === 'object' ? x.override : null;
+        if (ov) { const d = num(ov.door_to_door), sv = num(ov.service); if (d == null || d < 0 || sv == null || sv < 0) { errs.push(`${o.label}: the override needs a door-to-door amount and a service charge`); continue; } if (!str(ov.reason)) { errs.push(`${o.label}: an override needs a reason`); continue; }
+          const cost = L.reduce((a, l) => a + (Number(l.amount) || 0), 0); amt = r0(d) + r0(sv); lines = [{ ...R.lines[0], amount: r0(d), note: (R.lines[0].note || '') + (r0(d) !== R.lines[0].amount ? ` · set to ${r0(d)} (computed ${R.lines[0].amount})` : '') }, { ...R.lines[1], amount: r0(sv), note: (R.lines[1].note || '') + (r0(sv) !== R.lines[1].amount ? ` · set to ${r0(sv)} (computed ${R.lines[1].amount})` : '') }]; m = amt > 0 ? Math.round((amt - cost) / amt * 1000) / 10 : 0; o._override_reason = str(ov.reason).slice(0, 300); }
+        else { amt = R.price; lines = R.lines; m = R.margin_pct; } }
       else { m = num(x.margin_pct) != null ? num(x.margin_pct) : (o.margin_pct != null ? o.margin_pct : dflt); if (o.cost_amount == null) { errs.push(`${o.label}: no cost to price from`); continue; } const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'carriage', amount: o.cost_amount }]; const bl = basisFromLegs(b.mode, L, m, fee); amt = bl.price; lines = bl.lines; }
       const hold = x.hold != null ? (x.hold ? 1 : 0) : (o.hold ? 1 : 0);
       db.prepare('UPDATE booking_option SET price_amount = ?, price_lines = ?, exclusions = ?, margin_pct = ?, priced_at = ?, priced_by = ?, hold = ?, released_at = NULL, updated_at = ? WHERE id = ?')
         .run(amt, JSON.stringify(lines), JSON.stringify(exclusionsFor(b)), m, now(), who && who.user || null, hold, now(), o.id);
-      results.push({ id: o.id, label: o.label, price_amount: amt, margin_pct: m, hold: !!hold, lines });
+      results.push({ id: o.id, label: o.label, price_amount: amt, margin_pct: m, hold: !!hold, lines, override_reason: o._override_reason || null });
     }
     if (body.recommended_option_id && opts.some(o => o.id === str(body.recommended_option_id))) db.prepare('UPDATE booking_option SET recommended = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE client_id = ? AND booking_id = ?').run(str(body.recommended_option_id), client, b.id);
     else if (!opts.some(o => o.recommended)) pickRecommended(client, b);
@@ -190,6 +195,8 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
   function refreshExclusions(client, b) { try { db.prepare('UPDATE booking_option SET exclusions = ?, updated_at = ? WHERE client_id = ? AND booking_id = ? AND price_amount IS NOT NULL AND released_at IS NULL').run(JSON.stringify(exclusionsFor(b)), now(), client, b.id); mirror(client, b.id); } catch (e) { (log || console).warn('[options] exclusions', e.message); } }
   const priced = (client, bid) => list(client, bid).filter(o => o.price_amount != null);
   const releasable = (client, bid) => priced(client, bid).filter(o => !o.hold);
+  // reopen: the client's acceptance is voided; the price goes back to VelOzity to revise and release again
+  function unaccept(client, bid) { db.prepare('UPDATE booking_option SET accepted = 0, updated_at = ? WHERE client_id = ? AND booking_id = ?').run(now(), client, bid); mirror(client, bid); }
   function release(client, bid, who) { const rel = releasable(client, bid); const t = now(); for (const o of rel) db.prepare('UPDATE booking_option SET released_at = ?, updated_at = ? WHERE id = ?').run(t, t, o.id); mirror(client, bid); return rel.map(o => ({ ...o, released_at: t })); }
   function accept(client, bid, optionId) {
     const opts = list(client, bid); const rel = opts.filter(o => o.released_at && !o.hold);
@@ -266,5 +273,5 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
   }
   function setClientNote(client, b, text) { const t = str(text).slice(0, 1200); db.prepare('UPDATE booking SET pulse_note_client = ?, pulse_note_client_edited = ?, pulse_noted_at = ? WHERE id = ? AND client_id = ?').run(t || null, t ? 1 : 0, now(), b.id, client); }
 
-  return { list, get, primaryOf, ensurePrimary, addOption, mirror, replaceOptions, updateCost, pickRecommended, price, basisD2D, refreshExclusions, release, accept, setHold, releasable, priced, forClient, forInternal, recommendationFor, insights, notes, setClientNote, basisTemplate, basisFromLegs, planFor, BASIS };
+  return { list, get, primaryOf, ensurePrimary, addOption, mirror, replaceOptions, updateCost, pickRecommended, price, basisD2D, refreshExclusions, release, unaccept, accept, setHold, releasable, priced, forClient, forInternal, recommendationFor, insights, notes, setClientNote, basisTemplate, basisFromLegs, planFor, BASIS };
 };
