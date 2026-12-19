@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
+<meta name="api-base" content="https://vasuida1.onrender.com">
+<meta name="theme-color" content="#F4F4F2">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Pinpoint Go">
+<link rel="manifest" href="/go/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/go/icon-192.png">
+<link rel="icon" href="/go/icon-192.png">
+<title>Pinpoint Go</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* ── Pinpoint Go: one login, Pulse-first, decisions as cards. White tiles on a light ground; the only colours
+   are the glass icon tiles the Pulse rail already uses (rose, amber, mint, ink) and wine for the brand. ── */
+:root{--ink:#1C1C1E;--mut:#8E8E93;--mid:#6E6E73;--line:rgba(0,0,0,.06);--wine:#990033;--ground:#F4F4F2;--card:#fff;--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--ground);color:var(--ink);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;overscroll-behavior-y:none}
+button{font:inherit;cursor:pointer;border:0;background:none;padding:0;color:inherit}input,select,textarea{font:inherit}
+#app{min-height:100%;display:flex;flex-direction:column;overflow-x:hidden}
+.top{padding:calc(16px + var(--sat)) 18px 6px;display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
+.eye{font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut);font-weight:600}
+.h1{font-size:20px;font-weight:800;letter-spacing:-.02em;margin-top:1px}
+.scroll{flex:1;padding:4px 14px calc(110px + var(--sab));display:flex;flex-direction:column;gap:8px}
+.card{background:var(--card);border-radius:16px;padding:12px;border:.5px solid var(--line);box-shadow:0 1px 2px rgba(0,0,0,.03);flex:none;min-width:0;max-width:100%}
+.row{display:flex;align-items:center;gap:10px;min-width:0}
+.g{width:30px;height:30px;border-radius:9px;flex:none;display:inline-flex;align-items:center;justify-content:center;position:relative;box-shadow:0 4px 10px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 4px rgba(0,0,0,.25)}
+.g::before{content:'';position:absolute;inset:1px;border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 55%);pointer-events:none}
+.g.rose{background:linear-gradient(145deg,#FF7FA6,#B8003F)}.g.amber{background:linear-gradient(145deg,#FFD27A,#D98A00)}.g.mint{background:linear-gradient(145deg,#8FEBC2,#17885A)}.g.ink{background:linear-gradient(145deg,#6B6B75,#1C1C1E)}.g.grey{background:linear-gradient(145deg,#E6E6E8,#BDBDC2)}.g.wine{background:linear-gradient(145deg,#E0407A,#7A0028)}
+.g svg{position:relative}.g.b{width:30px;height:30px;border-radius:10px;cursor:pointer;flex:none}.g.b:active{transform:translateY(1px)}.g.b[disabled]{opacity:.45;pointer-events:none}
+.g.xs{width:14px;height:14px;border-radius:50%;box-shadow:0 2px 5px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.5),inset 0 -1px 2px rgba(0,0,0,.25)}.g.xs::before{border-radius:50%}
+.ref{font-size:12px;font-weight:700}.mut{font-size:10.5px;color:var(--mut)}.mid{font-size:11px;color:var(--mid)}
+.amt{font-size:17px;font-weight:800;letter-spacing:-.02em;margin-left:auto;text-align:right;flex:none}.amt small{display:block;font-size:10.5px;color:var(--mut);font-weight:500}
+.chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:10px;font-size:10px;font-weight:600;background:#F2F2F0;color:#3A3A40;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.chip.good{background:#E4F5EC;color:#17885A}.chip.warn{background:#FFF4D6;color:#8A5A00}.chip.bad{background:#FBE9EE;color:#990033}.chip.sel{border:1px solid #990033;background:#FBE9EE;color:#990033}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:#EBEBED;margin-top:10px}.bar i{display:block;height:100%}
+.leg{display:flex;gap:10px;font-size:9.5px;color:var(--mut);margin-top:4px;flex-wrap:wrap}.leg b{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.t-grey{background:#C7C7CC}.t-wine{background:#990033}.t-amber{background:#F5BD25}
+.acts{display:flex;gap:6px;margin-top:10px;justify-content:flex-end;align-items:center}
+.in{flex:1;min-width:0;border:.5px solid rgba(0,0,0,.12);border-radius:11px;height:30px;display:flex;align-items:center;padding:0 10px;font-size:12px;font-weight:600;background:#fff}
+.in input,.in select{border:0;outline:0;background:none;width:100%;min-width:0;font-size:12px;font-weight:600;color:var(--ink)}
+.steps{display:flex;align-items:center}.steps s{flex:1;height:2px;background:#E3E3E6;text-decoration:none}.steps s.d{background:#5FCF9A}
+.lbl{display:flex;justify-content:space-between;font-size:9.5px;color:var(--mut);margin-top:4px}.lbl span{flex:1;text-align:center}.lbl span:first-child{text-align:left}.lbl span:last-child{text-align:right}.lbl .cur{color:#990033;font-weight:700}.lbl .late{color:#990033;font-weight:600}.lbl .warn{color:#8A5A00;font-weight:600}
+.sec{font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);font-weight:700;padding:6px 4px 0;display:flex;justify-content:space-between}
+.orb{width:26px;height:26px;border-radius:50%;position:relative;flex:none}.orb .c{position:absolute;inset:5px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#FF9BBB,#B8003F 55%,#4A0019);box-shadow:0 0 12px rgba(255,90,140,.6);animation:br 3.2s ease-in-out infinite}.orb .r{position:absolute;inset:0;border-radius:50%;border:1.5px solid rgba(255,120,160,.55);animation:rp 3.2s ease-out infinite}.orb .r.two{animation-delay:1.6s}
+.orb.busy .c{animation-duration:.9s}.orb.busy .r{animation-duration:.9s}
+@keyframes br{0%,100%{transform:scale(.92)}50%{transform:scale(1.08)}}@keyframes rp{0%{transform:scale(.6);opacity:.9}100%{transform:scale(1.35);opacity:0}}
+@media (prefers-reduced-motion:reduce){.orb .c,.orb .r{animation:none}}
+.rec{display:grid;grid-template-columns:2fr auto;gap:8px;align-items:center;margin-top:10px}.rec .s{display:flex;align-items:center;gap:8px;font-size:11px;color:#3A3A40;min-width:0}
+.opts{display:grid;gap:6px;margin-top:10px}.opt{position:relative;border-radius:13px;padding:10px 9px 9px;background:#fff;border:.5px solid rgba(0,0,0,.1);text-align:left;min-width:0}
+.opt.pick{background:linear-gradient(145deg,#FF7FA6,#B8003F);color:#fff;border-color:transparent;box-shadow:0 6px 14px rgba(153,0,51,.3),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 4px rgba(0,0,0,.25)}
+.opt .chip{margin-bottom:6px}.opt.pick .chip{background:rgba(255,255,255,.22);color:#fff}.opt .p{font-size:17px;font-weight:800;letter-spacing:-.02em}.opt .p small{font-size:9.5px;font-weight:600;color:var(--mut);margin-left:3px}.opt.pick .p small{color:rgba(255,255,255,.8)}
+.opt .ln{position:relative;height:2px;background:#E3E3E6;margin:12px 2px 5px;border-radius:1px}.opt.pick .ln{background:rgba(255,255,255,.35)}.opt .ln i{position:absolute;top:-4px;width:10px;height:10px;margin-left:-5px;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,.3)}.opt .ln b{position:absolute;top:-4px;width:1.5px;height:10px;background:#3A3A40}.opt.pick .ln b{background:#fff}
+.opt .dl{display:flex;justify-content:space-between;font-size:9px;color:var(--mut);white-space:nowrap;gap:4px}.opt.pick .dl{color:rgba(255,255,255,.85)}
+.opt.sel:not(.pick){border:1.5px solid #990033}
+.dock{position:fixed;left:14px;right:14px;bottom:calc(18px + var(--sab));background:#fff;border-radius:20px;padding:8px 8px 8px 16px;display:flex;align-items:center;gap:10px;box-shadow:0 10px 30px rgba(0,0,0,.12);border:.5px solid var(--line);z-index:5}
+.dock input{flex:1;min-width:0;border:0;outline:0;font-size:12px;background:none}.dock input::placeholder{color:var(--mut)}
+.mic{width:40px;height:40px;border-radius:50%;background:var(--wine);display:flex;align-items:center;justify-content:center;flex:none;touch-action:none;-webkit-user-select:none;user-select:none;transition:box-shadow .2s}.mic.on{box-shadow:0 0 0 8px rgba(153,0,51,.12),0 0 0 16px rgba(153,0,51,.06)}
+.talk{position:fixed;left:14px;right:14px;bottom:calc(74px + var(--sab));display:flex;flex-direction:column;gap:8px;z-index:4;pointer-events:none}.talk>*{pointer-events:auto}
+.me{align-self:flex-end;background:var(--ink);color:#fff;border-radius:14px 14px 4px 14px;padding:7px 11px;font-size:11.5px;max-width:80%}
+.say{display:flex;align-items:flex-start;gap:8px;background:#fff;border-radius:14px;padding:8px 10px;border:.5px solid var(--line);box-shadow:0 6px 20px rgba(0,0,0,.08);font-size:11.5px;color:#3A3A40}
+.say .acts{margin:0 0 0 auto;flex:none}.say .t{flex:1;min-width:0}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(130px + var(--sab));background:var(--ink);color:#fff;font-size:11.5px;padding:8px 14px;border-radius:14px;z-index:6;max-width:85%;opacity:0;transition:opacity .2s}.toast.on{opacity:1}
+.empty{text-align:center;padding:40px 20px;color:var(--mut);font-size:12px}
+.ring{position:relative;width:54px;height:54px;flex:none}.ring svg{display:block}.ring .n{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:800}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:flex-end;z-index:10}.sheet.on{display:flex}.sheet .pane{background:#fff;border-radius:20px 20px 0 0;padding:16px 16px calc(16px + var(--sab));width:100%;display:flex;flex-direction:column;gap:10px}
+.sheet .ttl{font-size:13px;font-weight:700}.sheet .in{height:36px}.sheet textarea{border:.5px solid rgba(0,0,0,.12);border-radius:11px;padding:8px 10px;font-size:12px;min-height:60px;resize:none;outline:0}
+.auth{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:30px 18px}.auth .mark{width:64px;height:64px;border-radius:18px;background:var(--wine);display:flex;align-items:center;justify-content:center}
+.cal{width:44px;height:48px;border-radius:10px;background:#F2F2F0;display:flex;flex-direction:column;align-items:center;justify-content:center;flex:none}.cal b{font-size:9px;font-weight:700;color:#990033;letter-spacing:.08em}.cal span{font-size:19px;font-weight:800;line-height:1}
+.pill{height:30px;padding:0 12px;border-radius:15px;background:#F2F2F0;font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:6px}.pill.sel{background:#FBE9EE;color:#990033;border:1px solid #990033}
+.hdr-right{display:flex;align-items:center;gap:8px}
+.who{width:28px;height:28px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;border:1px solid rgba(0,0,0,.08)}
+.cl{font-size:10px;font-weight:600;color:var(--mid);background:#fff;border:1px solid rgba(0,0,0,.08);border-radius:10px;height:22px;padding:0 8px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="top"><div><div class="eye" id="eye">Pinpoint Go</div><div class="h1" id="h1">…</div></div><div class="hdr-right" id="hdr"></div></div>
+  <div class="scroll" id="list"><div class="empty">Signing in…</div></div>
+</div>
+<div class="talk" id="talk"></div>
+<div class="dock" id="dock" style="display:none"><input id="ask" placeholder="Ask Pulse" autocomplete="off"><button class="mic" id="mic" aria-label="Hold to talk"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
+<div class="toast" id="toast"></div>
+<div class="sheet" id="sheet"><div class="pane" id="pane"></div></div>
+<script>
+window.__clerkOnLoad = function () { if (window.Clerk) GO.boot(); };
+</script>
+<script async crossorigin="anonymous" data-clerk-publishable-key="pk_live_Y2xlcmsudmVsb3ppdHkuY29tLmF1JA" onload="window.__clerkOnLoad()" src="https://clerk.velozity.com.au/npm/@clerk/clerk-js@latest/dist/clerk.browser.js"></script>
+<script>
+(function () {
+  'use strict';
+  const API = (document.querySelector('meta[name="api-base"]').content || '').replace(/\/+$/, '');
+  const $ = (s) => document.querySelector(s); const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money = (v) => Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  const fmtDay = (d) => d ? new Date(String(d).slice(0, 10) + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '';
+  const ago = (m) => m == null ? '' : m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' d';
+  const S = { me: null, q: null, client: null, sel: {}, hidden: new Set(), busy: false, history: [], pending: null, voice: { stt: false, tts: false }, audio: null };
+  const ICON = {
+    tick: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"><path d="M5 12l5 5 9-10"/></svg>',
+    x: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    tag: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M20 12l-8 8-9-9V3h8z"/><circle cx="7.5" cy="7.5" r="1.3" fill="#fff"/></svg>',
+    plus: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    doc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M6 3h8l5 5v13H6z M14 3v5h5 M9 13h7M9 17h7"/></svg>',
+    truck: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M3 7h11v9H3zM14 10h4l3 3v3h-7z"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/></svg>',
+    cal: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+    cam: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3"/></svg>',
+    link: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+  };
+  const SHORT = { magnetic_inspection: 'Magnetic', dg_inspection: 'DG check', customs_exam: 'Customs exam', remeasure: 'Re-measure', storage: 'Storage', fumigation: 'Fumigation', redelivery: 'Re-delivery', other: 'Other' };
+  const orb = (cls) => `<div class="orb ${cls || ''}"><span class="r"></span><span class="r two"></span><span class="c"></span></div>`;
+  const yesBtn = (id, extra) => `<button class="g b mint" data-yes="${id}" ${extra || ''} aria-label="Yes">${ICON.tick}</button>`;
+  const noBtn = (id, icon, extra) => `<button class="g b ${icon === 'cal' ? 'ink' : 'rose'}" data-no="${id}" ${extra || ''} aria-label="No">${ICON[icon || 'x']}</button>`;
+
+  // ── auth + api ──
+  async function token() { try { return window.Clerk && window.Clerk.session ? await window.Clerk.session.getToken() : null; } catch (_) { return null; } }
+  async function api(method, path, body, client, extraHeaders) {
+    const h = { 'content-type': 'application/json', 'x-pulse-enabled': '1', ...(extraHeaders || {}) }; const tk = await token(); if (tk) h.authorization = 'Bearer ' + tk;
+    if (client) h['x-pinpoint-client'] = client;
+    const r = await fetch(API + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined }); const txt = await r.text(); let j; try { j = JSON.parse(txt); } catch (_) { j = { raw: txt }; }
+    return { ok: r.ok, status: r.status, body: j };
+  }
+  function toast(msg, ms) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), ms || 2600); }
+
+  async function boot() {
+    try {
+      await window.Clerk.load();
+      const paint = async () => {
+        if (!window.Clerk.user) { $('#list').innerHTML = '<div class="auth"><div class="mark"><div class="orb"><span class="r"></span><span class="r two"></span><span class="c"></span></div></div><div class="h1">Pinpoint Go</div><div id="signin" style="width:100%;max-width:360px"></div></div>'; $('#dock').style.display = 'none';
+          try { window.Clerk.mountSignIn($('#signin'), { appearance: { elements: { formButtonPrimary: 'bg-[#990033] hover:bg-[#770022]', card: 'shadow-none' } } }); } catch (_) {} return; }
+        // the API reads the active organisation from the session; a fresh sign-in on a phone may have none yet
+        try { const ms = window.Clerk.user.organizationMemberships || []; if (!window.Clerk.organization && ms.length) await window.Clerk.setActive({ organization: ms[0].organization.id }); } catch (_) {}
+        await load();
+      };
+      window.Clerk.addListener(() => { paint(); });
+      await paint();
+    } catch (e) { $('#list').innerHTML = '<div class="empty">Could not sign in. ' + esc(e.message || e) + '</div>'; }
+  }
+  async function load() {
+    const me = await api('GET', '/go/me'); if (!me.ok) { $('#list').innerHTML = '<div class="empty">' + (me.body.error === 'no_access' ? 'This login has no Pinpoint Go access yet. Ask VelOzity.' : esc(me.body.message || me.body.error || 'Could not load')) + '</div>'; return; }
+    S.me = me.body; S.voice = me.body.voice || {}; if (!S.client && me.body.role !== 'admin') S.client = (me.body.clients[0] || {}).id || null;
+    $('#dock').style.display = ''; $('#ask').placeholder = me.body.role === 'client' ? 'Ask VelOzity — “where is 003?”' : me.body.role === 'partner' ? 'Tell Pulse — “delivered, signed by Sam”' : 'Ask Pulse — “what needs me?”';
+    await refresh();
+  }
+  async function refresh() {
+    const r = await api('GET', '/go/queue' + (S.client && S.me.role !== 'client' ? '?client=' + encodeURIComponent(S.client) : ''), null, null);
+    if (!r.ok) { toast(r.body.message || r.body.error || 'Could not load the queue'); return; }
+    S.q = r.body; render();
+  }
+
+  // ── render ──
+  function render() {
+    const q = S.q, me = S.me; const cards = q.cards.filter(c => !S.hidden.has(c.id));
+    const initials = (() => { try { const u = window.Clerk.user; return ((u.firstName || '')[0] || '') + ((u.lastName || '')[0] || '') || (u.primaryEmailAddress && u.primaryEmailAddress.emailAddress[0].toUpperCase()) || '·'; } catch (_) { return '·'; } })();
+    $('#eye').textContent = me.role === 'client' ? 'Pinpoint · ' + (me.clients[0] && me.clients[0].name || me.org) : me.role === 'partner' ? 'Pinpoint · ' + me.org : 'Pinpoint Go · VelOzity';
+    $('#h1').textContent = me.role === 'client' ? 'Your shipments' : me.role === 'partner' ? 'Your bookings' : 'Waiting on you';
+    let right = '';
+    if (me.role === 'admin') right = ring(cards);
+    else if (me.role === 'partner' && me.clients.length > 1) right = `<select class="cl" id="clsel">${me.clients.map(c => `<option value="${esc(c.id)}" ${S.client === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`;
+    else right = `<div class="who">${esc(initials)}</div>`;
+    $('#hdr').innerHTML = right; const sel = $('#clsel'); if (sel) sel.onchange = () => { S.client = sel.value; refresh(); };
+    let html = '';
+    if (me.role === 'admin') html = (cards.length ? cards.map(adminCard).join('') : '<div class="empty">Nothing waiting on you.</div>');
+    else if (me.role === 'client') { html = `<div class="sec"><span>Needs you</span><span style="color:#990033">${cards.length}</span></div>` + (cards.length ? cards.map(clientCard).join('') : '<div class="empty" style="padding:14px">Nothing to decide right now.</div>');
+      const m = q.motion || []; html += `<div class="sec"><span>In motion</span><span>${m.length}</span></div>` + (m.length ? m.map(motionRow).join('') : '<div class="empty" style="padding:14px">No live shipments.</div>'); }
+    else if (me.role === 'partner') html = (cards.length ? cards.map(partnerCard).join('') : '<div class="empty">No open bookings.</div>');
+    else html = '<div class="empty">Ask Pulse below — decisions here are for VelOzity admins.</div>';
+    $('#list').innerHTML = html;
+  }
+  function ring(cards) {
+    const n = cards.length; const groups = [['price', '#990033'], ['charge', '#C77A00'], ['invoice', '#3A3A40'], ['reschedule', '#8E8E93']]; const counts = groups.map(([k, col]) => [cards.filter(c => c.kind === k).length, col]);
+    const C = 2 * Math.PI * 22; let off = 0; const arcs = counts.filter(([c]) => c).map(([c, col]) => { const len = C * c / Math.max(1, n); const s = `<circle cx="27" cy="27" r="22" fill="none" stroke="${col}" stroke-width="6" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 27 27)" stroke-linecap="round"/>`; off += len; return s; }).join('');
+    return `<div class="ring"><svg width="54" height="54" viewBox="0 0 54 54"><circle cx="27" cy="27" r="22" fill="none" stroke="#EBEBED" stroke-width="6"/>${arcs}</svg><div class="n">${n}</div></div>`;
+  }
+  const head = (c, icon, cls) => `<div class="row"><span class="g ${cls}">${ICON[icon]}</span><div style="min-width:0"><div class="ref">${esc(c.title)}</div><div class="mut">${esc(c.sub)}${c.age_min != null ? ' · ' + ago(c.age_min) : ''}</div></div>${c.amount != null ? `<div class="amt">${money(c.amount)}<small>USD</small></div>` : ''}</div>`;
+  const bar = (c) => c.bar && c.bar.length ? `<div class="bar">${c.bar.map(b => `<i class="t-${b.tone}" style="width:${Math.max(2, b.value / Math.max(1, c.bar.reduce((a, x) => a + x.value, 0)) * 100)}%"></i>`).join('')}</div><div class="leg">${c.bar.map(b => `<span><b class="t-${b.tone}"></b>${esc(b.label)}</span>`).join('')}</div>` : '';
+  const chips = (c) => c.chips && c.chips.length ? `<div class="chips">${c.chips.map(x => `<span class="chip ${x.tone || ''}">${esc(x.text)}</span>`).join('')}</div>` : '';
+  function adminCard(c) {
+    const icon = c.kind === 'price' ? ['tag', 'rose'] : c.kind === 'charge' ? ['plus', 'amber'] : c.kind === 'invoice' ? ['doc', 'ink'] : ['truck', 'ink'];
+    const blocked = c.blocked ? `<div class="chips"><span class="chip bad">${esc(c.blocked)}</span></div>` : '';
+    return `<div class="card" data-card="${esc(c.id)}">${head(c, icon[0], icon[1])}${bar(c)}${chips(c)}${blocked}<div class="acts">${c.no ? noBtn(c.id, c.no.needs === 'date_window' ? 'cal' : 'x') : ''}${c.yes ? yesBtn(c.id, c.blocked ? 'disabled' : '') : ''}</div></div>`;
+  }
+  function clientCard(c) {
+    if (c.kind === 'accept') {
+      const sel = S.sel[c.id] || (c.options.find(o => o.recommended) || c.options[0] || {}).id;
+      const opts = c.options.map(o => optTile(c, o, o.id === sel)).join('');
+      return `<div class="card" data-card="${esc(c.id)}">${head(c, 'tag', 'rose')}<div class="opts" style="grid-template-columns:repeat(${Math.min(3, c.options.length)},1fr)">${opts}</div>
+        <div class="rec"><div class="s">${orb()}<span>${esc(String(c.pulse || 'Choose an option and accept.').replace(/\d{4}-\d{2}-\d{2}/g, m => fmtDay(m)))}</span></div>${yesBtn(c.id)}</div></div>`;
+    }
+    if (c.kind === 'delivery') {
+      const d = new Date(c.delivery.date + 'T00:00:00Z');
+      return `<div class="card" data-card="${esc(c.id)}"><div class="row"><div class="cal"><b>${d.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' }).toUpperCase()}</b><span>${d.getUTCDate()}</span></div><div style="min-width:0"><div class="ref">${esc(c.title)}</div><div class="mut">${esc(c.sub)}</div>${c.delivery.note ? `<div class="mut">${esc(c.delivery.note)}</div>` : ''}</div></div>
+        <div class="acts">${c.no ? `<span class="mut" style="margin-right:auto">${c.delivery.change_fee ? 'change slot · USD ' + money(c.delivery.change_fee) : 'ask for a change'}</span>${noBtn(c.id, 'cal')}` : ''}${yesBtn(c.id)}</div></div>`;
+    }
+    return `<div class="card" data-card="${esc(c.id)}">${head(c, 'plus', 'amber')}${chips(c)}<div class="acts">${yesBtn(c.id)}</div></div>`;
+  }
+  function optTile(c, o, selected) {
+    const today = S.q.today; const need = c.need_by; const span = Math.max(1, (need ? dayDiff(today, need) : dayDiff(today, o.lands || today)) * 1.25);
+    const pos = (d) => Math.max(2, Math.min(96, dayDiff(today, d) / span * 100));
+    const late = need && o.lands && o.lands > need; const pick = o.recommended;
+    return `<button class="opt ${pick ? 'pick' : ''} ${selected && !pick ? 'sel' : ''}" data-opt="${esc(c.id)}|${esc(o.id)}"><span class="chip">${esc(o.label)}</span><div class="p">${money(o.price)}<small>USD</small></div>
+      <div class="ln">${need ? `<b style="left:${pos(need)}%"></b>` : ''}${o.lands ? `<i style="left:${pos(o.lands)}%;background:${pick ? '#fff' : late ? '#B8003F' : '#17885A'}"></i>` : ''}</div>
+      <div class="dl"><span>${o.lands ? 'lands ' + fmtDay(o.lands) : '—'}</span>${need ? `<span>need ${fmtDay(need)}</span>` : ''}</div></button>`;
+  }
+  const dayDiff = (a, b) => Math.round((new Date(String(b).slice(0, 10) + 'T00:00:00Z') - new Date(String(a).slice(0, 10) + 'T00:00:00Z')) / 86400000);
+  function track(stages, current) {
+    const dot = (s, i) => s.state === 'done' || s.actual ? 'mint' : i === current ? 'wine' : s.overdue ? 'amber' : 'grey';
+    const steps = stages.map((s, i) => `<span class="g xs ${dot(s, i)}"></span>` + (i < stages.length - 1 ? `<s class="${s.state === 'done' || s.actual ? 'd' : ''}"></s>` : '')).join('');
+    const lbl = stages.map((s, i) => `<span class="${i === current ? 'cur' : s.overdue && !(s.state === 'done' || s.actual) ? 'warn' : ''}">${esc(s.label)}</span>`).join('');
+    return `<div class="steps" style="margin-top:10px">${steps}</div><div class="lbl">${lbl}</div>`;
+  }
+  function motionRow(m) {
+    return `<div class="card" style="padding:10px 12px"><div class="row"><div class="ref">${esc(m.ref)}</div><span class="chip">${esc([m.mode, m.load_type].filter(Boolean).join(' '))}</span><span class="chip ${m.tone}" style="margin-left:auto">${esc(m.headline)}</span></div>${track(m.stages, m.current)}${m.docs ? `<div class="mut" style="margin-top:6px">${esc(m.docs)}</div>` : ''}</div>`;
+  }
+  function partnerCard(c) {
+    const cur = c.stages.findIndex(s => !s.actual); const next = c.next;
+    const stage = `<div class="sec" style="padding:0 0 8px"><span>Stages</span><span>${next ? 'tap the next one' : ''}</span></div>${track(c.stages, cur < 0 ? 6 : cur)}`;
+    const nextRow = next ? `<div class="acts" style="margin-top:12px"><span class="chip" style="margin-right:auto">${esc(next.label)}${next.needs ? '' : ' · ' + fmtDay(S.q.today)}</span>${yesBtn(c.id)}</div>` : (c.delivery.book ? `<div class="mut" style="margin-top:10px">Book the delivery before it can be marked delivered.</div>` : '');
+    const carrierNote = c.stages.some(s => s.carrier) ? `<div class="mut" style="margin-top:6px">Arrived and Cleared come from the carrier once the container is linked.</div>` : '';
+    const del = c.delivery.book ? `<div class="card" style="border-left:3px solid #1C1C1E" data-card="${esc(c.id)}"><div class="row"><span class="g ink">${ICON.truck}</span><div><div class="ref">Delivery</div><div class="mut">${c.delivery.change_request ? 'client asks: ' + esc(c.delivery.change_request) : 'book before Delivered · client is told'}</div></div></div>
+        <div class="row" style="margin-top:10px;gap:6px"><div class="in"><input type="date" id="dd-${esc(c.booking_id)}" min="${S.q.today}"></div><div class="in" style="flex:0 0 auto"><select id="dw-${esc(c.booking_id)}"><option value="">any time</option><option>08:00–10:00</option><option>10:00–12:00</option><option>12:00–14:00</option><option>14:00–16:00</option></select></div><button class="g b mint" data-book="${esc(c.id)}">${ICON.tick}</button></div></div>`
+      : c.delivery.scheduled ? `<div class="chips"><span class="chip ${c.delivery.confirmed ? 'good' : ''}">Delivery ${fmtDay(c.delivery.scheduled)}${c.delivery.window ? ' ' + c.delivery.window : ''}${c.delivery.confirmed ? ' · acknowledged' : ''}</span></div>` : '';
+    const chg = `<div class="card" style="border-left:3px solid #C77A00" data-card="${esc(c.id)}"><div class="row"><span class="g amber">${ICON.plus}</span><div><div class="ref">Add a charge</div><div class="mut">VelOzity passes it to the client</div></div></div>
+        <div class="chips" id="cc-${esc(c.booking_id)}">${(c.charge.categories || []).map((k, i) => `<button class="chip ${i === 0 ? 'sel' : ''}" data-cat="${esc(k.key)}" title="${esc(k.label)}">${esc(SHORT[k.key] || k.label)}</button>`).join('')}</div>
+        <div class="row" style="margin-top:8px;gap:6px"><div class="in">USD&nbsp;<input type="number" inputmode="decimal" placeholder="0.00" id="ca-${esc(c.booking_id)}"></div><button class="g b mint" data-charge="${esc(c.id)}">${ICON.tick}</button></div>
+        <div class="row" style="margin-top:6px"><div class="in"><input placeholder="why — the client reads it" id="cn-${esc(c.booking_id)}"></div></div></div>`;
+    const docs = c.docs.length ? `<div class="card" style="padding:10px 12px"><div class="row">${ringSmall(c.docs_total - c.docs.length, c.docs_total)}<div><div class="ref">Documents</div><div class="mut">${esc(c.docs.map(d => d.label + (d.due ? ' due ' + fmtDay(d.due) : '')).join(' · '))}</div></div></div></div>` : '';
+    return `<div class="card" data-card="${esc(c.id)}"><div class="row" style="margin-bottom:8px"><div class="ref" style="font-size:14px">${esc(c.ref)}</div><span class="chip">${esc([c.mode, c.load_type].filter(Boolean).join(' '))}</span>${c.lane ? `<span class="mut" style="margin-left:auto">${esc(c.lane)}</span>` : ''}${c.late ? `<span class="chip bad">${c.late} d late</span>` : ''}</div>${stage}${nextRow}${carrierNote}</div>${del}${chg}${docs}`;
+  }
+  function ringSmall(done, total) { const C = 2 * Math.PI * 13; const len = total ? C * done / total : 0; return `<svg width="34" height="34" viewBox="0 0 34 34" style="flex:none"><circle cx="17" cy="17" r="13" fill="none" stroke="#EBEBED" stroke-width="4"/><circle cx="17" cy="17" r="13" fill="none" stroke="#F5BD25" stroke-width="4" stroke-dasharray="${len} ${C}" transform="rotate(-90 17 17)" stroke-linecap="round"/><text x="17" y="21" text-anchor="middle" font-size="10" font-weight="800" fill="#1C1C1E" font-family="Inter">${done}/${total}</text></svg>`; }
+
+  // ── taps ──
+  document.addEventListener('click', async (e) => {
+    const opt = e.target.closest('[data-opt]'); if (opt) { const [cid, oid] = opt.dataset.opt.split('|'); S.sel[cid] = oid; render(); return; }
+    const cat = e.target.closest('[data-cat]'); if (cat) { cat.parentElement.querySelectorAll('.chip').forEach(x => x.classList.toggle('sel', x === cat)); return; }
+    const y = e.target.closest('[data-yes]'); if (y) return decide(y.dataset.yes, 'yes');
+    const n = e.target.closest('[data-no]'); if (n) return decide(n.dataset.no, 'no');
+    const bk = e.target.closest('[data-book]'); if (bk) return bookDelivery(bk.dataset.book);
+    const ch = e.target.closest('[data-charge]'); if (ch) return addCharge(ch.dataset.charge);
+    const pc = e.target.closest('[data-pconfirm]'); if (pc) return pulseConfirm(pc.dataset.pconfirm === '1');
+  });
+  const cardById = (id) => (S.q.cards || []).find(c => c.id === id);
+  async function decide(id, which) {
+    const c = cardById(id); if (!c || S.busy) return;
+    let a = which === 'yes' ? (c.yes || c.next) : c.no; if (!a) return;
+    if (a.local) { S.hidden.add(id); render(); return; }
+    const body = { ...(a.body || {}) };
+    if (c.kind === 'accept' && a.choose) { const sel = S.sel[id] || (c.options.find(o => o.recommended) || {}).id; if (sel && c.options.length > 1) body.option_id = sel; }
+    if (a.needs === 'reason') { const v = await sheet({ title: 'Why decline it?', text: true }); if (v == null) return; body.reason = v.text; }
+    if (a.needs === 'change') { const v = await sheet({ title: c.delivery && c.delivery.change_fee ? `What day or time suits? · USD ${money(c.delivery.change_fee)} slot fee` : 'What day or time suits?', text: true }); if (v == null) return; body.change = v.text; }
+    if (a.needs === 'date_window') { const v = await sheet({ title: 'Delivery day and window', date: true }); if (v == null) return; body.date = v.date; if (v.window) body.window = v.window; }
+    if (a.needs === 'reference') { const v = await sheet({ title: c.mode === 'Air' ? 'AWB number' : 'Container number or MBL', text: true, placeholder: c.mode === 'Air' ? '160-12345675' : 'CMAU1234567' }); if (v == null) return; const ref = v.text.toUpperCase().replace(/\s+/g, ''); if (c.mode === 'Air' || /^[A-Z]{4}\d{7}$/.test(ref)) body.reference = ref; else body.mbl = ref; }
+    await run(a, body, c, which === 'yes' ? a.label : (a.label || 'Declined'));
+  }
+  async function run(a, body, c, label) {
+    S.busy = true; try {
+      const r = await api(a.method, a.path, body, c.client);
+      if (!r.ok) { toast(r.body.message || r.body.error || 'That did not go through'); return; }
+      toast((label || 'Done') + ' · ' + c.ref); await refresh();
+    } finally { S.busy = false; }
+  }
+  async function bookDelivery(id) { const c = cardById(id); if (!c || !c.delivery.book) return; const d = $('#dd-' + c.booking_id).value, w = $('#dw-' + c.booking_id).value; if (!d) { toast('Pick the delivery day'); return; } await run(c.delivery.book, { date: d, window: w || undefined }, c, 'Delivery booked'); }
+  async function addCharge(id) { const c = cardById(id); if (!c) return; const cat = ($('#cc-' + c.booking_id + ' .chip.sel') || {}).dataset; const amt = Number($('#ca-' + c.booking_id).value), why = $('#cn-' + c.booking_id).value.trim();
+    if (!(amt >= 0) || !$('#ca-' + c.booking_id).value) { toast('Enter your cost in USD'); return; } if (!why) { toast('Say why — the client reads it'); return; }
+    await run(c.charge, { category: cat ? cat.cat : 'other', cost_amount: amt, description: why }, c, 'Sent to VelOzity'); }
+  function sheet(o) {
+    return new Promise((resolve) => {
+      const p = $('#pane'); p.innerHTML = `<div class="ttl">${esc(o.title)}</div>${o.text ? `<textarea id="sh-t" placeholder="${esc(o.placeholder || '')}"></textarea>` : ''}${o.date ? `<div class="row" style="gap:6px"><div class="in"><input type="date" id="sh-d" min="${S.q.today}"></div><div class="in" style="flex:0 0 auto"><select id="sh-w"><option value="">any time</option><option>08:00–10:00</option><option>10:00–12:00</option><option>12:00–14:00</option><option>14:00–16:00</option></select></div></div>` : ''}<div class="acts"><button class="g b rose" id="sh-no">${ICON.x}</button><button class="g b mint" id="sh-ok">${ICON.tick}</button></div>`;
+      $('#sheet').classList.add('on'); const close = (v) => { $('#sheet').classList.remove('on'); resolve(v); };
+      $('#sh-no').onclick = () => close(null); $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') close(null); };
+      $('#sh-ok').onclick = () => { const t = o.text ? $('#sh-t').value.trim() : ''; const d = o.date ? $('#sh-d').value : ''; if ((o.text && !t) || (o.date && !d)) return; close({ text: t, date: d, window: o.date ? $('#sh-w').value : '' }); };
+      setTimeout(() => { const f = $('#sh-t') || $('#sh-d'); if (f) f.focus(); }, 50);
+    });
+  }
+
+  // ── Pulse: text or voice in, one sentence out; proposals confirmed by tap or by "yes" ──
+  const pulseClient = () => S.me.role === 'admin' ? null : (S.client || null);
+  function showTalk(mine, reply, proposal, busy) {
+    const t = $('#talk'); t.innerHTML = (mine ? `<div class="me">${esc(mine)}</div>` : '') + (reply || busy ? `<div class="say">${orb(busy ? 'busy' : '')}<div class="t">${busy ? '…' : esc(reply)}</div>${proposal ? `<div class="acts"><button class="g b rose" data-pconfirm="0">${ICON.x}</button><button class="g b mint" data-pconfirm="1">${ICON.tick}</button></div>` : ''}</div>` : '');
+  }
+  async function ask(text) {
+    text = String(text || '').trim(); if (!text || S.busy) return;
+    // a bare yes / no answers the pending proposal without a round trip to the model
+    if (S.pending) { if (/^(yes|yep|yeah|do it|go ahead|confirm|approve|ok|okay|sure)\b/i.test(text)) return pulseConfirm(true); if (/^(no|nope|cancel|don't|do not|stop)\b/i.test(text)) return pulseConfirm(false); }
+    S.history.push({ role: 'user', content: text }); if (S.history.length > 8) S.history = S.history.slice(-8);
+    showTalk(text, null, null, true); S.busy = true; $('#ask').value = '';
+    try {
+      const r = await api('POST', '/pulse/chat', { messages: S.history, style: 'spoken', pulseContext: { surface: 'go', role: S.me.role, client: pulseClient() } }, pulseClient());
+      if (!r.ok) { showTalk(text, r.body.message || r.body.error || 'Pulse is not available right now.'); return; }
+      const reply = r.body.reply || ''; S.history.push({ role: 'assistant', content: reply });
+      const prop = (r.body.actions || []).find(a => a.kind === 'proposed' && a.token); S.pending = prop ? { token: prop.token, summary: prop.summary } : null;
+      const done = (r.body.actions || []).filter(a => a.kind === 'done'); if (done.length) refresh();
+      // a proposal is shown and spoken as the exact sentence the person is confirming — never a paraphrase
+      showTalk(text, prop ? prop.summary : reply, !!prop); speak(prop ? prop.summary : (r.body.spoken || reply));
+    } catch (e) { showTalk(text, 'Could not reach Pulse.'); } finally { S.busy = false; }
+  }
+  async function pulseConfirm(yes) {
+    const p = S.pending; if (!p) return; S.pending = null;
+    if (!yes) { await api('POST', '/pulse/cancel', { token: p.token }, pulseClient()); showTalk(null, 'Left as it was.'); speak('Left as it was.'); return; }
+    showTalk(null, null, null, true); const r = await api('POST', '/pulse/confirm', { token: p.token }, pulseClient());
+    const msg = r.ok ? (r.body.receipt || 'Done.') : (r.body.message || 'That did not go through.'); showTalk(null, msg); speak(msg); if (r.ok) refresh();
+  }
+  $('#ask').addEventListener('keydown', (e) => { if (e.key === 'Enter') ask($('#ask').value); });
+
+  // voice out: ElevenLabs through the API when it is set up, else the phone's own voice
+  async function speak(text) {
+    text = String(text || '').trim(); if (!text) return; try { if (S.audio) { S.audio.pause(); S.audio = null; } } catch (_) {}
+    if (S.voice.tts) { try { const h = { 'content-type': 'application/json', 'x-pulse-enabled': '1' }; const tk = await token(); if (tk) h.authorization = 'Bearer ' + tk; const r = await fetch(API + '/pulse/speak', { method: 'POST', headers: h, body: JSON.stringify({ text }) }); if (r.ok) { const a = S.audio = new Audio(URL.createObjectURL(await r.blob())); a.play().catch(() => {}); return; } } catch (_) {} }
+    try { if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(text); u.rate = 1.02; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); } } catch (_) {}
+  }
+  // voice in: hold the mic. The clip goes to the API's transcriber when it is set up, else Web Speech.
+  const V = { rec: null, chunks: [], t0: 0, stream: null, sr: null };
+  const mic = $('#mic');
+  async function micDown(e) { e.preventDefault(); if (S.busy || V.rec || V.sr) return; mic.classList.add('on'); try { if (S.audio) S.audio.pause(); } catch (_) {}
+    if (!S.voice.stt && (window.SpeechRecognition || window.webkitSpeechRecognition)) { const R = window.SpeechRecognition || window.webkitSpeechRecognition; const sr = V.sr = new R(); sr.lang = 'en-AU'; sr.interimResults = false; sr.onresult = (ev) => { const t = ev.results[0][0].transcript; ask(t); }; sr.onend = () => { V.sr = null; mic.classList.remove('on'); }; sr.onerror = () => { V.sr = null; mic.classList.remove('on'); }; try { sr.start(); } catch (_) { V.sr = null; mic.classList.remove('on'); } return; }
+    try { V.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+      V.chunks = []; V.rec = new MediaRecorder(V.stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); V.rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) V.chunks.push(ev.data); }; V.rec.onstop = onClip; V.t0 = Date.now(); V.rec.start(); }
+    catch (_) { mic.classList.remove('on'); toast('Microphone not available — type instead'); }
+  }
+  function micUp(e) { if (e) e.preventDefault(); if (V.sr) { try { V.sr.stop(); } catch (_) {} return; } if (V.rec && V.rec.state !== 'inactive') V.rec.stop(); else mic.classList.remove('on'); }
+  async function onClip() { mic.classList.remove('on'); const dur = Date.now() - V.t0; const blob = new Blob(V.chunks, { type: (V.rec && V.rec.mimeType) || 'audio/webm' }); V.rec = null; try { V.stream.getTracks().forEach(t => t.stop()); } catch (_) {} V.stream = null;
+    if (dur < 400 || !blob.size) return; showTalk(null, null, null, true);
+    const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
+    const r = await api('POST', '/pulse/transcribe', { audio: b64, mime: blob.type, duration_ms: dur, mode: 'solo' }, pulseClient());
+    if (!r.ok) { if (r.status === 503) { S.voice.stt = false; toast('Voice transcription is not set up — using the phone\'s own'); } else toast(r.body.message || 'Could not hear that'); $('#talk').innerHTML = ''; return; }
+    const text = String(r.body.text || '').trim(); if (!text) { $('#talk').innerHTML = ''; toast('Did not catch that'); return; } ask(text);
+  }
+  mic.addEventListener('pointerdown', micDown); mic.addEventListener('pointerup', micUp); mic.addEventListener('pointercancel', micUp); mic.addEventListener('pointerleave', (e) => { if (V.rec) micUp(e); }); mic.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // keep the queue fresh while the phone is open
+  setInterval(() => { if (S.me && !S.busy && document.visibilityState === 'visible') refresh(); }, 60000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.me) refresh(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/go/sw.js').catch(() => {});
+  window.GO = { boot, refresh, ask, state: S };
+  if (window.Clerk) boot();
+})();
+</script>
+</body>
+</html>

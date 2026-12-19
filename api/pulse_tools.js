@@ -1197,6 +1197,54 @@ module.exports = function makePulseTools(deps) {
       },
       async undo(rec, ctx) { const r = await callRoute(ctx, 'POST', ctx.isPartner ? `/partner/ops/pickups/${rec.id}/${rec.pid}/collected` : `/bookings/${rec.id}/pickups/${rec.pid}/collected`, { clear: true }); if (!r.ok) return { error: r.error }; return { ok: true, receipt: `${rec.ref}: collection at ${rec.supplier} cleared` }; },
     },
+    // ── Pinpoint Go: the phone's queue, read and decided by voice ──
+    // The cards come from GET /go/queue, the same ones the page shows, and each carries the HTTP action it offers.
+    // go_decide finds the card, reads its sentence back as the proposal, and on yes calls the route the desk would.
+    {
+      name: 'go_queue',
+      description: 'What is waiting on this person right now, as the Pinpoint Go queue shows it: for VelOzity admins the prices to release, partner charges to review, invoices to issue and delivery re-bookings; for a client the prices to accept (with the options), deliveries to acknowledge and charges to acknowledge, plus every live shipment and its stage; for a partner the next stage on each booking, deliveries to book and documents due. Use it for "what needs me", "read them", "what is next", and before go_decide.',
+      input_schema: { type: 'object', properties: {} },
+      tier: 'read', roles: ['admin', 'ops', 'client', 'partner'],
+      async run(a, ctx) {
+        const r = await callRoute({ ...ctx, client: null }, 'GET', '/go/queue'); if (!r.ok) return { error: r.error };
+        const cards = (r.data.cards || []).map((c, i) => ({ n: i + 1, id: c.id, kind: c.kind, ref: c.ref, client: c.client, title: c.title, sub: c.sub, amount_usd: c.amount == null ? undefined : c.amount, pulse: c.pulse || undefined, blocked: c.blocked || undefined,
+          options: c.options ? c.options.map(o => ({ label: o.label, price_usd: o.price, lands: o.lands, recommended: o.recommended || undefined })) : undefined, need_by: c.need_by || undefined,
+          delivery: c.delivery || undefined, next: c.next ? { label: c.next.label, say: c.next.say, needs: c.next.needs || undefined } : undefined, docs_missing: c.docs ? c.docs.map(d => d.label + (d.due ? ' due ' + d.due : '')) : undefined,
+          yes: c.yes ? { label: c.yes.label, say: c.yes.say, needs: c.yes.needs || undefined } : undefined, no: c.no ? { label: c.no.label, say: c.no.say, needs: c.no.needs || undefined } : undefined, waiting_min: c.age_min == null ? undefined : c.age_min }));
+        const motion = (r.data.motion || []).map(m => ({ ref: m.ref, mode: m.mode, headline: m.headline, note: m.note, stage: (m.stages[m.current] || m.stages[5] || {}).label, late: m.tone === 'bad' || undefined }));
+        return { role: r.data.role, count: cards.length, cards: take(cards, 20), in_motion: motion.length ? take(motion, 20) : undefined, guide: 'Read the cards in order, one short sentence each (what it is, the amount, the one thing that matters). To act, call go_decide with the card number or reference and yes / no.' };
+      },
+    },
+    {
+      name: 'go_decide',
+      description: 'Decide a card on the Pinpoint Go queue by voice: yes takes the card\'s action (release the price, send the charge, issue the invoice, accept the price, acknowledge the delivery or charge, mark the next stage, book the delivery); no takes its alternative (decline a charge with a reason, ask to change a delivery). Say which card by its number in the queue ("the first one"), its reference, or its id. Some actions need a detail first: a reason to decline, a date and window to book a delivery, the change the client wants, the container number or AWB — pass it, or ask the person for it.',
+      input_schema: { type: 'object', properties: { item: { type: 'string', description: 'card number (1 = first), booking reference, or card id' }, decision: { type: 'string', enum: ['yes', 'no'] }, option: { type: 'string', description: 'when a price has several options: which one to accept, by name (Air, Sea direct, Sea indirect)' }, reason: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD' }, window: { type: 'string', description: 'e.g. 14:00–16:00' }, change: { type: 'string', description: 'what the client wants changed about the delivery' }, reference: { type: 'string', description: 'container number or AWB' } }, required: ['item', 'decision'] },
+      tier: 'confirm', roles: ['admin', 'client', 'partner'], write: true,
+      summary: (a, pre) => pre ? pre.say + '?' : `${a.decision === 'no' ? 'Decline' : 'Approve'} ${a.item}`,
+      async prepare(a, ctx) {
+        const r = await callRoute({ ...ctx, client: null }, 'GET', '/go/queue'); if (!r.ok) return { error: r.error };
+        const cards = r.data.cards || []; const key = String(a.item || '').trim(); const k = key.toLowerCase();
+        const ord = { first: 1, one: 1, second: 2, two: 2, third: 3, three: 3, fourth: 4, four: 4, fifth: 5, five: 5, last: cards.length }[k] || (/^\d+$/.test(k) ? Number(k) : null);
+        let card = ord ? cards[ord - 1] : cards.find(c => c.id === key) || cards.find(c => String(c.ref).toUpperCase() === key.toUpperCase()) || cards.find(c => String(c.ref).toUpperCase().endsWith(key.toUpperCase()));
+        if (!card) return { error: cards.length ? `Nothing on the queue matches "${key}". The queue has: ${cards.map((c, i) => (i + 1) + '. ' + c.ref + ' (' + c.kind + ')').join(', ')}.` : 'The queue is empty — nothing is waiting.' };
+        let act = a.decision === 'no' ? card.no : (card.yes || card.next || (card.delivery && card.delivery.book));
+        if (!act) return { error: `${card.ref} has no "${a.decision}" action${card.kind === 'ops' && a.decision === 'yes' ? ' — the delivery must be booked before it can be marked delivered' : ''}.` };
+        if (act.local) return { error: `${card.ref}: "${act.label}" only sets the card aside on the phone — nothing to record. Say so.` };
+        if (card.blocked && a.decision === 'yes') return { error: `${card.ref} cannot be released yet: ${card.blocked}.` };
+        const body = { ...(act.body || {}) }; let say = act.say;
+        if (act.choose === 'option_id' && card.options && card.options.length > 1) { const w = String(a.option || '').toLowerCase().trim(); const o = w ? card.options.find(x => x.label.toLowerCase() === w) || card.options.find(x => x.label.toLowerCase().includes(w)) : card.options.find(x => x.recommended); if (!o) return { error: `${card.ref} has ${card.options.length} options: ${card.options.map(x => x.label + ' USD ' + x.price).join(', ')}. Say which.` }; body.option_id = o.id; say = `Accept ${o.label} on ${card.ref} at USD ${Number(o.price).toLocaleString('en-US')}`; }
+        if (act.needs === 'reason') { if (!String(a.reason || '').trim()) return { needs_confirmation: true, error: 'a reason is needed to decline — ask for it' }; body.reason = String(a.reason).slice(0, 300); say += ' — ' + body.reason; }
+        if (act.needs === 'change') { if (!String(a.change || '').trim()) return { needs_confirmation: true, error: 'ask what day or time the client wants instead' }; body.change = String(a.change).slice(0, 400); say += ': ' + body.change; }
+        if (act.needs === 'date_window') { if (!ymdOk(a.date || '')) return { needs_confirmation: true, error: 'ask for the delivery date (and window)' }; body.date = a.date; if (a.window) body.window = String(a.window).replace(/\s*-\s*/, '–'); say += ` for ${a.date}${a.window ? ' ' + a.window : ''}`; }
+        if (act.needs === 'reference') { if (!String(a.reference || '').trim()) return { needs_confirmation: true, error: 'ask for the container number or AWB' }; const ref = String(a.reference).toUpperCase().replace(/\s+/g, ''); if (card.mode === 'Air') body.reference = ref; else if (/^[A-Z]{4}\d{7}$/.test(ref)) body.reference = ref; else body.mbl = ref; say += ': ' + ref; }
+        return { say, card: card.id, ref: card.ref, client: card.client, method: act.method, path: act.path, body };
+      },
+      async run(a, ctx) {
+        const pre = await this.prepare(a, ctx); if (pre.error) return pre;
+        const r = await callRoute({ ...ctx, client: pre.client }, pre.method, pre.path, pre.body); if (!r.ok) return { error: r.error };
+        return { ok: true, receipt: pre.say.replace(/\?$/, '') + ' — done' };
+      },
+    },
     // ── Phase 3c: Pulse as an actor — tasks and its own mailbox ──
     {
       name: 'list_tasks',
@@ -1404,6 +1452,18 @@ module.exports = function makePulseTools(deps) {
   // ── Spoken mode ──
   // In a meeting the answer is heard, not read. Short, no tables, references spelled so a
   // listener can write them down, numbers rounded unless the exact figure is the point.
+  // ── Pinpoint Go: the phone ──
+  // The person is on a phone with the queue in front of them. One card at a time, decisions by voice.
+  const GO_GUIDE = [
+    '## Pinpoint Go (phone)',
+    'The person is on their phone, in Pinpoint Go: the screen shows the cards of the queue (go_queue) and a microphone. Keep to the queue unless they ask something else.',
+    '- "What needs me", "read them", "next": call go_queue and read ONE card per sentence — the reference, what it is, the amount, the one fact that matters (lands early / above the auto line / delivered Tuesday). Say how many there are first ("Four. First —"). Never read all the detail of every card.',
+    '- "Approve / release / send / accept / acknowledge / done / yes" on a card: call go_decide with that card and yes. "Approve the first two": two go_decide calls. The tool proposes; the page shows the sentence and the person confirms with a tap or by saying yes — do not ask a second question.',
+    '- "Decline / reject / no / change": go_decide with no. If it needs a reason, a date, a window or a change, ask for that one thing in one short sentence.',
+    '- For a client: never mention cost, margin, markup, VelOzity\'s partner or who does the work. "Ask VelOzity" is the phrase. Recommend what serves the client\'s need-by date and budget, and say why in one sentence.',
+    '- For a partner: stages, deliveries, documents and charges only; never a price.',
+    '- Say a booking reference as its last four characters once it has been introduced ("zero zero four").',
+  ].join('\n');
   const SPOKEN_GUIDE = [
     '## Spoken mode',
     'Your answer will be read aloud by a voice. Write for the ear:',
@@ -1454,5 +1514,5 @@ module.exports = function makePulseTools(deps) {
     try { const out = await t.undo(record, ctx); return { ok: !out || !out.error, result: out, ms: Date.now() - started }; }
     catch (e) { return { ok: false, result: { error: String(e.message || e) }, ms: Date.now() - started }; }
   }
-  return { TOOLS, toolsFor, anthropicTools, runTool, undoTool, findTool, resolveWeek, isoWeek, mondayOf, SPOKEN_GUIDE, EMAIL_GUIDE, MEETING_GUIDE, speakable, callRoute };
+  return { TOOLS, toolsFor, anthropicTools, runTool, undoTool, findTool, resolveWeek, isoWeek, mondayOf, GO_GUIDE, SPOKEN_GUIDE, EMAIL_GUIDE, MEETING_GUIDE, speakable, callRoute };
 };
