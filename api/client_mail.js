@@ -39,7 +39,10 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     // ── Door-to-door pricing (Shelfbot shape): three lines the client reads, computed, not typed ──
     d2d_pricing:      [() => 0, 0, 1, 'Door-to-door pricing', '1: the price is three lines — door to door all inclusive (the partner\'s cost plus the markup below), the VelOzity service charge (per kg or per unit, whichever is higher, within the floor and cap), and import GST estimated at cost. 0: the per-leg basis above.', 'on/off'],
     cost_model_d2d:   [() => 0, 0, 1, 'Partner cost: one rate', '1: the partner is asked for one door-to-door amount (plus transit days and validity) instead of five legs.', 'on/off'],
-    d2d_markup_pct:   [() => 5, 0, 60, 'Door-to-door markup', 'Markup on the partner\'s door-to-door cost, inside line 1. The carrier portion is at published rate by agreement; the markup sits on the ends.', '%'],
+    markup_air:       [() => 25, 0, 100, 'Markup · air', 'Markup on the partner\'s door-to-door cost for an air option, inside line 1.', '%'],
+    markup_sea:       [() => 15, 0, 100, 'Markup · sea', 'Markup on the partner\'s door-to-door cost for a sea option (direct or economy), inside line 1.', '%'],
+    surcharge_markup_pct: [() => 15, 0, 100, 'Additional charges markup', 'Markup on a charge the partner adds after acceptance (inspection, exam, storage…). The client sees the marked-up amount only.', '%'],
+    surcharge_auto_release_usd: [() => 300, 0, 1000000, 'Additional charge: send without review up to', 'A partner-added charge at or under this (marked up, USD) in a recognised category goes to the client at once; above it, or “other”, it waits for one click on the desk.', 'USD'],
     service_per_kg:   [() => 0.5, 0, 50, 'Service charge per kg', 'The VelOzity service charge: per chargeable kg or per unit, whichever is higher.', 'USD'],
     service_per_unit: [() => 0.5, 0, 50, 'Service charge per unit', 'See per kg.', 'USD'],
     service_min_usd:  [() => 150, 0, 5000, 'Service charge floor', 'The least the service line can be on one shipment.', 'USD'],
