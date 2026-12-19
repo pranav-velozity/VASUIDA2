@@ -46,6 +46,9 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     service_cap_usd:  [() => 750, 0, 50000, 'Service charge cap', 'The most the service line can be on one shipment (a container).', 'USD'],
     invoice_gst_free: [() => 1, 0, 1, 'Invoice lines GST-free', '1: the door-to-door and service lines carry no GST (international transport and arranging it, to the place of consignment). 0: 10% GST is added to the invoice. Confirm with the accountant.', 'on/off'],
     payment_terms_days: [() => 14, 0, 90, 'Payment terms', 'Days from invoice date to due date on this client\'s invoices.', 'd'],
+    docs_mail_mode:   [() => 0, 0, 1, 'Document mail: daily digest', '0: each booking mails its owners as documents fall due (ask, reminder, overdue, second chase). 1: the ask at confirmation still goes per booking; after that, each partner or supplier gets one digest a day across all bookings, only on days with something new or overdue. VelOzity is copied only when something is overdue.', 'on/off'],
+    docs_digest_hour: [() => 9, 0, 23, 'Digest hour', 'Local hour at which the daily document digest goes out.', 'h'],
+    docs_digest_utc_offset: [() => 8, -12, 14, 'Digest time zone', 'UTC offset of the digest hour (8 = China / Singapore / Perth, 10 or 11 = Sydney).', 'UTC'],
     hs_required:      [() => 0, 0, 1, 'HS code and value before release', '1: a price cannot be released until every line carries an HS code and a unit purchase price, so duty and GST are checked before the client sees a number.', 'on/off'],
   };
   function rules(client) {

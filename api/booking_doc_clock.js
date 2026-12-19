@@ -119,6 +119,9 @@ module.exports = function ({ db, log, mail, mailCfg, makeToken, apiBase, appBase
   const DAY_STEP = { ask: 'ask_sent_at', remind: 'remind_sent_at', overdue1: 'overdue1_sent_at', overdue2: 'overdue2_sent_at' };
   function stepDue(d, t, askAll) {
     const w = Number(process.env.DOCS_ASK_WINDOW_DAYS) > 0 ? Number(process.env.DOCS_ASK_WINDOW_DAYS) : 10;
+    // a document that only exists after an event (the entry after arrival) is asked for when the event has happened, not at confirmation
+    const after = d.anchor_told === 'arrive' && Number(d.told_days) > 0;
+    if (after) { if (!d.due_told) return null; if (!d.ask_sent_at) return t >= addDays(d.due_told, -Number(d.told_days)) ? 'ask' : null; }
     if (!d.ask_sent_at) return askAll || (d.due_told && t >= addDays(d.due_told, -w)) ? 'ask' : null;
     if (!d.due_told) return null;
     if (!d.remind_sent_at) return t >= addDays(d.due_told, -2) ? 'remind' : null;
@@ -126,16 +129,20 @@ module.exports = function ({ db, log, mail, mailCfg, makeToken, apiBase, appBase
     if (!d.overdue2_sent_at) return t >= addDays(d.due_told, 3) ? 'overdue2' : null;
     return null;
   }
+  const digestMode = (client) => { try { return Number((RULE ? RULE(client) : {}).docs_mail_mode) === 1; } catch (_) { return false; } };
   async function runBooking(client, b, opts) {
-    const t = (opts && opts.today) || today(); const P = plan(client, b); const A = P.anchors; const cfg = mailCfg(client); const out = { sent: [], flagged: [] };
+    const t = (opts && opts.today) || today(); const P = plan(client, b); const A = P.anchors; const cfg = mailCfg(client); const out = { sent: [], flagged: [], pending: [] };
     const open = P.documents.filter(d => d.required && d.status === 'missing');
     // group what is due today by owner and step: one mail per group
     const groups = {};
     for (const d of open) { if (d.at_risk_at) continue; const s = stepDue(d, t, opts && opts.askAll); if (!s) continue; const key = (d.owner || 'supplier') + ':' + (d.pickup_id || '-') + ':' + s; (groups[key] = groups[key] || { owner: d.owner || 'supplier', pickup_id: d.pickup_id, step: s, docs: [] }).docs.push(d); }
+    // digest clients: the ask at confirmation (askAll) still goes per booking; everything after waits for the day's digest
+    const collect = (opts && opts.collect) || (digestMode(client) && !(opts && opts.askAll));
     for (const g of Object.values(groups)) {
       const p = g.pickup_id ? (b.pickups || []).find(x => x.id === g.pickup_id) : null;
       const who = g.owner === 'partner' ? (cfg.partner_name || 'Partner team') : ((p && p.address && (p.address.name || p.address.company)) || g.docs[0].supplier_name || 'Supplier');
       const to = g.owner === 'partner' ? cfg.partner_to : (p && p.address && p.address.contact_email) || null;
+      if (collect) { out.pending.push({ client, booking: b, A, owner: g.owner, pickup_id: g.pickup_id, who, to, step: g.step, docs: g.docs, link: g.owner === 'partner' ? partnerUrl(client, b) : supplierUrl(client, b, g.pickup_id) }); continue; }
       const m = await compose(g.step, b, A, g.owner, who, g.docs, t);
       const cc = ['overdue1', 'overdue2'].includes(g.step) && cfg.internal_to ? cfg.internal_to : null;
       let r; if (to) { r = await mail(to, m.subject, m.html, m.text, client, g.owner === 'partner' ? 'partner_to' : null); if (cc) await mail(cc, `[copy] ${m.subject}`, m.html, m.text, client); }
@@ -152,15 +159,49 @@ module.exports = function ({ db, log, mail, mailCfg, makeToken, apiBase, appBase
       event(client, b.id, { user: null, role: 'system' }, b.status, b.status, `documents at risk: ${risk.map(d => d.label).join(', ')} past the real deadline`); out.flagged.push(...risk.map(d => d.label)); }
     return out;
   }
+  // ── the daily digest: one mail per recipient across every booking of a digest client ──
+  db.exec(`CREATE TABLE IF NOT EXISTS doc_digest_run (client_id TEXT NOT NULL, day TEXT NOT NULL, at TEXT NOT NULL, mails INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (client_id, day))`);
+  const STEP_BADGE = { ask: ['New', '#1C1C1E', '#F2F2F7'], remind: ['Due in 2 days', '#8A6D00', '#FFF8E6'], overdue1: ['Overdue', '#fff', '#B3261E'], overdue2: ['Overdue · second notice', '#fff', '#7A1216'] };
+  function digestLocalDay(client) { const r = RULE ? RULE(client) : {}; const off = Number.isFinite(Number(r.docs_digest_utc_offset)) ? Number(r.docs_digest_utc_offset) : 8; const hour = Number.isFinite(Number(r.docs_digest_hour)) ? Number(r.docs_digest_hour) : 9; const local = new Date(Date.now() + off * 3600000); return { day: local.toISOString().slice(0, 10), hour: local.getUTCHours(), due_hour: hour }; }
+  function digestMail(items, client, t) {
+    const cfg = mailCfg(client); const who = items[0].who; const byBooking = {}; for (const it of items) (byBooking[it.booking.id] = byBooking[it.booking.id] || { b: it.booking, A: it.A, link: it.link, rows: [] }).rows.push(it);
+    const overdue = items.filter(i => /^overdue/.test(i.step)).reduce((a, i) => a + i.docs.length, 0); const total = items.reduce((a, i) => a + i.docs.length, 0); const nb = Object.keys(byBooking).length;
+    const rows = Object.values(byBooking).map(g => { const b = g.b; const lane = `${b.origin_port || ''}${b.origin_port && b.dest_port ? ' → ' : ''}${b.dest_port || ''}`;
+      const docs = g.rows.flatMap(r => r.docs.map(d => ({ d, r }))).sort((x, y) => String(x.d.due_told || '').localeCompare(String(y.d.due_told || ''))).map(({ d, r }) => { const [lab, fg, bg] = STEP_BADGE[r.step]; return `<tr><td style="padding:5px 12px 5px 0;white-space:nowrap;vertical-align:top;"><b>${esc(d.label)}</b>${d.supplier_name && r.owner !== 'partner' ? '' : d.supplier_name ? ` <span style="color:#6E6E73;">· ${esc(d.supplier_name)}</span>` : ''}</td><td style="padding:5px 12px 5px 0;white-space:nowrap;color:${d.due_told && d.due_told < t ? '#B3261E' : '#1C1C1E'};">${d.due_told ? 'by ' + esc(dmy(d.due_told)) : ''}</td><td style="padding:5px 0;"><span style="font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:999px;color:${fg};background:${bg};white-space:nowrap;">${lab}</span></td></tr>`; }).join('');
+      return `<div style="border:1px solid #E5E5EA;border-radius:12px;padding:12px 14px;margin:0 0 10px;"><div style="display:flex;justify-content:space-between;font-size:13px;"><span><b>${esc(b.ref)}</b> <span style="color:#6E6E73;">· ${esc(b.mode)}${b.load_type ? ' ' + esc(b.load_type) : ''}${lane ? ' · ' + esc(lane) : ''}${g.A && g.A.arrive ? ' · arrives ' + esc(dmy(g.A.arrive)) : g.A && g.A.depart ? ' · departs ' + esc(dmy(g.A.depart)) : ''}</span></span></div><table style="border-collapse:collapse;font-size:12.5px;margin:6px 0 8px;">${docs}</table><a href="${esc(g.link)}" style="font-size:12.5px;color:#990033;font-weight:600;text-decoration:none;">Upload for ${esc(b.ref)} →</a></div>`; }).join('');
+    const subject = `Documents for VelOzity — ${nb} booking${nb === 1 ? '' : 's'}, ${total} document${total === 1 ? '' : 's'}${overdue ? `, ${overdue} overdue` : ''}`;
+    const html = shell(`Documents · ${esc(dmy(t))}`, `<p style="font-size:13px;margin:0 0 10px;">${esc(who)}, here is everything VelOzity is waiting on from you today, in one place. Each booking has its own upload link; the links stay open.${overdue ? ` <b style="color:#B3261E;">${overdue} ${overdue === 1 ? 'is' : 'are'} overdue.</b>` : ''}</p>` + rows + `<p style="font-size:11.5px;color:#6E6E73;">One mail a day, only when something is new or overdue. PDF, JPG or PNG; several files per document are fine.</p>`);
+    const text = `${subject}. ` + Object.values(byBooking).map(g => `${g.b.ref}: ${g.rows.flatMap(r => r.docs.map(d => `${d.label}${d.due_told ? ' by ' + dmy(d.due_told) : ''} (${STEP[r.step]})`)).join('; ')} — ${g.link}`).join(' | ');
+    return { subject, html, text, overdue, total, bookings: nb, cc: overdue && cfg.internal_to ? cfg.internal_to : null };
+  }
+  async function sendDigests(client, pending, t) {
+    const out = []; if (!pending.length) return out; const cfg = mailCfg(client);
+    const byTo = {}; for (const it of pending) { const key = (it.to || '') + '|' + it.owner + '|' + (it.owner === 'partner' ? '-' : it.who); (byTo[key] = byTo[key] || []).push(it); }
+    for (const items of Object.values(byTo)) {
+      const to = items[0].to; const m = digestMail(items, client, t); let r;
+      if (to) { r = await mail(to, m.subject, m.html, m.text, client, items[0].owner === 'partner' ? 'partner_to' : null); if (m.cc) await mail(m.cc, `[copy] ${m.subject} — ${items[0].who}`, m.html, m.text, client); }
+      else { r = { skipped: true, reason: items[0].owner === 'partner' ? 'no partner recipients for this client' : 'no supplier e-mail on the pickup address' }; if (cfg.internal_to) await mail(cfg.internal_to, `Cannot send the document digest to ${items[0].who} — ${r.reason}`, m.html, m.text, client); }
+      const how = r.id ? 'sent' : r.skipped ? 'skipped: ' + r.reason : 'failed'; const ts = now();
+      for (const it of items) { for (const d of it.docs) db.prepare(`UPDATE booking_document SET ${DAY_STEP[it.step]} = ?, last_sent_at = ?, updated_at = ? WHERE id = ?`).run(ts, ts, ts, d.id);
+        event(client, it.booking.id, { user: null, role: 'system' }, it.booking.status, it.booking.status, `documents digest — ${it.who}: ${it.docs.map(d => d.label + ' (' + STEP[it.step] + ')').join(', ')} (${how})`); }
+      out.push({ client, who: items[0].who, to, owner: items[0].owner, bookings: m.bookings, documents: m.total, overdue: m.overdue, mail: how, subject: m.subject });
+    }
+    return out;
+  }
   async function tick(opts) {
-    const t = (opts && opts.today) || today(); const res = { day: t, sent: [], flagged: [] };
+    const t = (opts && opts.today) || today(); const res = { day: t, sent: [], flagged: [], digests: [] };
     let list; try { list = db.prepare(`SELECT id, client_id FROM booking WHERE status = 'confirmed' AND (confirmed_at IS NULL OR confirmed_at > ?)`).all(new Date(Date.now() - 120 * 86400000).toISOString()); } catch (e) { warn(e.message); return res; }
-    for (const row of list) { try { const b = load(row.client_id, row.id); if (!b) continue; const dl = db.prepare(`SELECT 1 x FROM consignment c JOIN consignment_milestone m ON m.consignment_uid = c.consignment_uid AND m.stage = 'fc_receipt' AND m.actual_at IS NOT NULL WHERE c.booking_id = ?`).get(b.id); if (dl) continue; const r = await runBooking(row.client_id, b, { today: t }); res.sent.push(...r.sent); res.flagged.push(...r.flagged); } catch (e) { warn(`${row.id}: ${e.message}`); } }
+    const pendingByClient = {}; const digestDay = {};   // digest clients: collect through the day, send once at the digest hour
+    for (const row of list) { try {
+      if (digestMode(row.client_id)) { if (!(row.client_id in digestDay)) { const L0 = digestLocalDay(row.client_id); const done = db.prepare('SELECT 1 x FROM doc_digest_run WHERE client_id = ? AND day = ?').get(row.client_id, L0.day); digestDay[row.client_id] = (opts && opts.force) || (!done && L0.hour >= L0.due_hour) ? L0.day : null; } if (!digestDay[row.client_id]) continue; }
+      const b = load(row.client_id, row.id); if (!b) continue; const dl = db.prepare(`SELECT 1 x FROM consignment c JOIN consignment_milestone m ON m.consignment_uid = c.consignment_uid AND m.stage = 'fc_receipt' AND m.actual_at IS NOT NULL WHERE c.booking_id = ?`).get(b.id); if (dl) continue; const r = await runBooking(row.client_id, b, { today: t }); res.sent.push(...r.sent); res.flagged.push(...r.flagged); if (r.pending.length) (pendingByClient[row.client_id] = pendingByClient[row.client_id] || []).push(...r.pending); } catch (e) { warn(`${row.id}: ${e.message}`); } }
+    for (const [client, day] of Object.entries(digestDay)) { if (!day) continue; try { const sent = await sendDigests(client, pendingByClient[client] || [], t); res.digests.push(...sent);
+      db.prepare('INSERT INTO doc_digest_run (client_id, day, at, mails) VALUES (?,?,?,?) ON CONFLICT(client_id, day) DO UPDATE SET at = excluded.at, mails = doc_digest_run.mails + excluded.mails').run(client, day, now(), sent.length); } catch (e) { warn(`digest ${client}: ${e.message}`); } }
     try { db.prepare('INSERT INTO doc_clock_run (day, at, sent, flagged) VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET at = excluded.at, sent = doc_clock_run.sent + excluded.sent, flagged = doc_clock_run.flagged + excluded.flagged').run(t, now(), res.sent.length, res.flagged.length); } catch (_) {}
-    if (res.sent.length || res.flagged.length) L.log(`[doc-clock] ${t}: ${res.sent.length} mail(s), ${res.flagged.length} at risk`);
+    if (res.sent.length || res.flagged.length || res.digests.length) L.log(`[doc-clock] ${t}: ${res.sent.length} mail(s), ${res.digests.length} digest(s), ${res.flagged.length} at risk`);
     return res;
   }
   if (process.env.DOCS_CLOCK !== 'off') { const ms = Number(process.env.DOCS_TICK_MS) > 0 ? Number(process.env.DOCS_TICK_MS) : 60 * 60 * 1000; setTimeout(() => tick().catch(e => warn(e.message)), 20000); setInterval(() => tick().catch(e => warn(e.message)), ms).unref(); }
 
-  return { rulesFor, setRules, plan, anchors, tick, runBooking, DEFAULTS, ANCHORS, PARTNER_DOCS, partnerUrl, supplierUrl, tokenFor };
+  return { rulesFor, setRules, plan, anchors, tick, runBooking, sendDigests, digestMail, digestMode, DEFAULTS, ANCHORS, PARTNER_DOCS, partnerUrl, supplierUrl, tokenFor };
 };
