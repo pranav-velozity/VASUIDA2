@@ -186,7 +186,7 @@ function cgIndex(consignments){
       eta_fc: c.eta_fc || null,
       confidence: c.confidence || null,
       transit: c.transit || null,
-      tracked: !!(c.carrier && (c.carrier.etd || c.carrier.eta)),
+      tracked: !!((c.carrier_estimate && (c.carrier_estimate.etd || c.carrier_estimate.eta)) || (c.carrier && typeof c.carrier === 'object' && (c.carrier.etd || c.carrier.eta))),
     };
     for(const k of (c.lanes||[])) byLane.set(String(k), entry);
   }
