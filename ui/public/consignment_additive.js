@@ -572,6 +572,7 @@
           They are compared against what the confirmed dates show, and never overwritten by an actual.</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:12px;">
           ${f('Container / AWB', 'reference', c.reference)}
+          ${c.mode === 'Air' ? '' : `<label style="display:block;"><span class="cg-slabel">Size</span><select class="cg-field" data-f="size_ft">${['', '20', '40', '40HQ', '45'].map(v => `<option value="${v}" ${String(c.size_ft || '') === v ? 'selected' : ''}>${v || '\u2014'}</option>`).join('')}</select></label>`}
           ${f('Vessel / flight', 'vessel', c.vessel)}
           ${f('Carrier', 'carrier', c.carrier)}
           ${c.mode === 'Air' ? '' : f('Carrier code (SCAC)', 'scac', c.scac, 'EGLV, MAEU, CMDU…')}

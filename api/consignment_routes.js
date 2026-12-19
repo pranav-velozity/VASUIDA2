@@ -647,7 +647,9 @@ module.exports = function mountConsignments(deps) {
       // A plan built on a rule default rather than a carrier quote is low confidence however
       // little it has drifted — the number it rests on was never a promise.
       eta_fc: planned.fc_receipt || null,
-      carrier: (c.carrier_etd || c.carrier_eta)
+      // the carrier's estimates — under their own key: `carrier` stays the carrier's name as entered
+      carrier: c.carrier || null,
+      carrier_estimate: (c.carrier_etd || c.carrier_eta)
         ? { etd: c.carrier_etd || null, eta: c.carrier_eta || null, as_at: c.carrier_est_at || null }
         : null,
       baseline_fc_at: c.baseline_fc_at || null,
@@ -735,8 +737,10 @@ module.exports = function mountConsignments(deps) {
       }
 
       if (exists) {
+        const keep = (k, v) => (b[k] === undefined ? exists[v || k] : (String(b[k] == null ? '' : b[k]).trim() || null));
+        const scac = b.scac === undefined ? exists.scac : (String(b.scac || '').trim().toUpperCase() || null);
         db.prepare(`UPDATE consignment SET facility=@facility, mode=@mode, reference=@reference,
-                      size_ft=@size, carrier=@carrier, vessel=@vessel, transit_days=@transit,
+                      size_ft=@size, carrier=@carrier, scac=@scac, vessel=@vessel, transit_days=@transit,
                       transit_confirmed=@tconf, departure_planned=@depPlanned,
                       shipment_ref=@shipment, hbl=@hbl, mbl=@mbl, status=@status, updated_at=@now,
                       load_type=COALESCE(@load_type, load_type),
@@ -744,24 +748,24 @@ module.exports = function mountConsignments(deps) {
                       dest_port=COALESCE(@dest_port, dest_port), dest_port_name=COALESCE(@dest_port_name, dest_port_name)
                      WHERE consignment_uid=@uid`)
           .run({ uid, facility: b.facility || null, mode, reference: b.reference || null, ...portFields(b, mode),
-                 size: b.size_ft || null, carrier: b.carrier || null, vessel: b.vessel || null,
+                 size: keep('size_ft'), carrier: keep('carrier'), scac, vessel: keep('vessel'),
                  transit,
                  // Entering a transit time IS confirming it: the field only gets a value when
                  // somebody puts the carrier's figure in.
                  tconf: transit != null ? 1 : 0,
-                 depPlanned: b.departure_planned || null,
-                 shipment: b.shipment_ref || null, hbl: b.hbl || null, mbl: b.mbl || null,
+                 depPlanned: keep('departure_planned'),
+                 shipment: keep('shipment_ref'), hbl: keep('hbl'), mbl: keep('mbl'),
                  status: b.status || 'planned', now: new Date().toISOString() });
       } else {
         db.prepare(`INSERT INTO consignment (consignment_uid, client_id, week_start, facility, mode,
-                      reference, size_ft, carrier, vessel, transit_days, transit_confirmed,
+                      reference, size_ft, carrier, scac, vessel, transit_days, transit_confirmed,
                       departure_planned, shipment_ref, hbl, mbl, status, updated_at,
                       load_type, origin_port, origin_port_name, dest_port, dest_port_name)
-                    VALUES (@uid,@client,@ws,@facility,@mode,@reference,@size,@carrier,@vessel,
+                    VALUES (@uid,@client,@ws,@facility,@mode,@reference,@size,@carrier,@scac,@vessel,
                             @transit,@tconf,@depPlanned,@shipment,@hbl,@mbl,@status,@now,
                             @load_type,@origin_port,@origin_port_name,@dest_port,@dest_port_name)`)
           .run({ uid, client, ws, facility: b.facility || null, mode, reference: b.reference || null, ...portFields(b, mode),
-                 size: b.size_ft || null, carrier: b.carrier || null, vessel: b.vessel || null,
+                 size: b.size_ft || null, carrier: b.carrier || null, scac: String(b.scac || '').trim().toUpperCase() || null, vessel: b.vessel || null,
                  transit: transit == null ? (r.default_transit_days || null) : transit,
                  // A transit time supplied on create is a quote; one filled in from the rule
                  // default is not, and must not unlock recording.
