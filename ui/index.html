@@ -1,6 +1,18 @@
 <!doctype html>
 <html lang="en">
 <head>
+<script>
+/* Phones go to Pinpoint Go (/go/) before anything else loads: a narrow screen AND a mobile browser, so a
+   shrunk desktop window is left alone, and tablets stay on the full page. "Desktop Pinpoint" in Go sets
+   pinpoint.go=off to keep a phone here until it is cleared; ?desktop=1 does the same for one visit. */
+(function () { try {
+  if (/[?&]desktop=1/.test(location.search)) { localStorage.setItem('pinpoint.go', 'off'); return; }
+  if (localStorage.getItem('pinpoint.go') === 'off') return;
+  var mobile = /Android|iPhone|iPod|Mobile/i.test(navigator.userAgent) && !/iPad|Tablet/i.test(navigator.userAgent);
+  var narrow = Math.min(screen.width, screen.height) <= 600;
+  if (mobile && narrow) location.replace('/go/' + (location.hash || ''));
+} catch (_) {} })();
+</script>
 <style id="pp-boot-gate">
   /* Client-specific chrome starts hidden and is revealed once tenancy resolves. Without
      this the ICONIC-shaped markup paints first and is hidden a beat later, which reads as
