@@ -52,6 +52,7 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     docs_mail_mode:   [() => 0, 0, 1, 'Document mail: daily digest', '0: each booking mails its owners as documents fall due (ask, reminder, overdue, second chase). 1: the ask at confirmation still goes per booking; after that, each partner or supplier gets one digest a day across all bookings, only on days with something new or overdue. VelOzity is copied only when something is overdue.', 'on/off'],
     docs_digest_hour: [() => 9, 0, 23, 'Digest hour', 'Local hour at which the daily document digest goes out.', 'h'],
     docs_digest_utc_offset: [() => 8, -12, 14, 'Digest time zone', 'UTC offset of the digest hour (8 = China / Singapore / Perth, 10 or 11 = Sydney).', 'UTC'],
+    delivery_change_fee_usd: [() => 0, 0, 5000, 'Delivery slot change fee', 'Charged to the client (USD, as shown to them) when they ask to move a booked delivery day or window; 0: no fee. Added as an additional charge the moment the change is asked for.', 'USD'],
     hs_required:      [() => 0, 0, 1, 'HS code and value before release', '1: a price cannot be released until every line carries an HS code and a unit purchase price, so duty and GST are checked before the client sees a number.', 'on/off'],
   };
   function rules(client) {

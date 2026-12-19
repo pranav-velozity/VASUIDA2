@@ -77,7 +77,7 @@ const { authenticateRequest: _authRaw, requireRole, autoFilterResponse, optional
 //
 // /tenancy/whoami stays open on purpose: the app calls it first, and it is what lets an
 // unprovisioned organisation see "your organisation is not set up" instead of a blank screen.
-const TENANCY_OPEN_PATHS = new Set(['/tenancy/whoami']);
+const TENANCY_OPEN_PATHS = new Set(['/tenancy/whoami', '/go/me', '/go/queue']);   // Go reads every client the organisation serves and says which on each card
 
 // What a signed-in partner may reach. Deliberately short: anything not listed is refused, so a
 // route added later is safe by default rather than exposed by omission.
@@ -88,6 +88,7 @@ const PARTNER_ALLOW_EXACT = new Set([
 const PARTNER_ALLOW_PREFIX = [
   '/pulse/',                 // Pulse itself; what it can look up for a partner is gated tool by tool
   '/partner/',              // anything built specifically for partners
+  '/go/',                   // Pinpoint Go on the phone: the partner's own queue (stages, delivery, documents — never a price)
   '/uid-labels/',           // the warehouse (Kerry Shenzhen) prints the UID labels
 ];
 
@@ -1831,7 +1832,7 @@ app.post('/pulse/chat',
         // or a collection. Everything proposes first and waits for a yes.
         const canB = !_persona && !_meetingMode && !!(_tenantEarly && ['client', 'partner'].includes(_tenantEarly.org_type));
         return canB
-          ? 'You can also ACT on the bookings with the write tools you have been given (add_supplier, add_product, update_booking, approve_booking, cancel_booking, link_container, mark_stage, mark_collected). Every one returns {proposed:true}: nothing has happened yet; reply with ONE short sentence asking for approval ("Shall I accept the price on BK-2612-003, USD 2,500?") and nothing else. Never claim something was done unless a tool returned a receipt. Anything else (prices, the plan, invoices) is VelOzity\'s to change — say so and offer to leave a note.'
+          ? 'You can also ACT on the bookings with the write tools you have been given (add_supplier, add_product, update_booking, approve_booking, cancel_booking, link_container, mark_stage, mark_collected, and go_queue / go_decide for what is waiting on the person). Every one returns {proposed:true}: nothing has happened yet; reply with ONE short sentence asking for approval ("Shall I accept the price on BK-2612-003, USD 2,500?") and nothing else. Never claim something was done unless a tool returned a receipt. Anything else (prices, the plan, invoices) is VelOzity\'s to change — say so and offer to leave a note.'
           : 'You cannot change anything for this user — for changes, guide them to the screen (e.g. "Confirm that in Transit Movements").';
       })();
     // Drop 8b: VelOzity admins get the margin view and a commercial stance: Pulse helps VelOzity price
@@ -2070,7 +2071,9 @@ app.post('/pulse/chat',
       timeoutMs: 12000,
     };
     const toolDefs = pulseTools.anthropicTools(toolCtx);
-    const guideText = [staticBlock, _marginGuide, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
+    // Pinpoint Go (the phone): the queue is the subject. Short, one card at a time, decisions through go_decide.
+    const _goGuide = (pulseContext && pulseContext.surface === 'go') ? pulseTools.GO_GUIDE : '';
+    const guideText = [staticBlock, _marginGuide, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _goGuide, _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
     // Two cache marks: the guide prefix (identical for weeks) and the data picture (identical
     // until a milestone, tracking event or plan changes it — so every tool round of a question,
     // and every question in the same few minutes, reads the transit block from cache instead of
@@ -20810,6 +20813,8 @@ try {
   const partnerReceiving = (client, b) => { if (!b.week_start) return []; const pos = [...new Set((b.lines || []).map(l => l.po_number || b.ref))]; if (!pos.length) return []; return db.prepare(`SELECT po_number, supplier_name, received_at_utc, received_at_local, cartons_received, cartons_damaged FROM receiving WHERE client_id = ? AND week_start = ? AND po_number IN (${pos.map(() => '?').join(',')})`).all(client, b.week_start, ...pos); };
   BI.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, { charges: BI.CHARGES, scheduleDelivery: BI.scheduleDelivery, dashboardData: BI.dashboardData, productsOverview: BI.productsOverview, performance: BI.PERF && BI.PERF.build, reports: BI.REPORTS, forClient: BI.forClient, ref: partnerRef, receiving: partnerReceiving });
 } catch (e) { console.error('[partner ops] mount', e.message); }
+// ── Pinpoint Go (the phone): the decision queue per role, read-only — every yes goes through the routes above ──
+try { require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals }).mount(app); } catch (e) { console.error('[go] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
 
 // ── Door-to-door invoicing, per booking (Finance, admin only) ──
