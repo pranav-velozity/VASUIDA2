@@ -67,7 +67,7 @@ module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail
       db.prepare('UPDATE booking SET weight_kg = COALESCE(?, weight_kg), cbm = COALESCE(?, cbm), updated_at = ? WHERE id = ? AND client_id = ?').run(kg > 0 ? kg : null, cbm > 0 ? cbm : null, now(), b.id, client);
     }
     if (!(amount > 0)) return { error: 'nothing_to_charge', message: 'The charge comes to zero.' };
-    const cap = Number(rule.surcharge_auto_release_usd); const auto = category !== 'other' && Number.isFinite(cap) && amount <= cap;
+    const cap = Number(rule.surcharge_auto_release_usd); const auto = (x.send === true && who.role !== 'partner') || (category !== 'other' && Number.isFinite(cap) && amount <= cap);   // send:true — VelOzity's own fee the client already agreed to (the delivery slot change), never the partner
     const cid = id('chg'); const t = now();
     db.prepare(`INSERT INTO booking_charge (id, booking_id, client_id, category, description, cost_amount, markup_pct, amount, currency, status, added_by, added_role, added_name, detail, created_at, sent_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(cid, b.id, client, category, desc, r2(cost), markup, amount, 'USD', auto ? 'sent' : 'pending_review', who.user || null, who.role || null, who.name || null, detail, t, auto ? t : null);
