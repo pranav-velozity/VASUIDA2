@@ -20,7 +20,8 @@
 :root{--ink:#1C1C1E;--mut:#8E8E93;--mid:#6E6E73;--line:rgba(0,0,0,.06);--wine:#990033;--ground:#F4F4F2;--card:#fff;--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px)}
 *{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--ground);color:var(--ink);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased;overscroll-behavior-y:none}
 button{font:inherit;cursor:pointer;border:0;background:none;padding:0;color:inherit}input,select,textarea{font:inherit}
-#app{min-height:100%;display:flex;flex-direction:column;overflow-x:hidden}
+#app{min-height:100%;display:flex;flex-direction:column;overflow-x:hidden;max-width:480px;margin:0 auto}
+@media (min-width:481px){body{background:#ECECEA}#app{background:var(--ground);min-height:100vh;box-shadow:0 0 0 .5px rgba(0,0,0,.06)}.dock,.talk,.toast{left:50%;transform:translateX(-50%);width:min(452px,calc(100vw - 28px));right:auto}.toast{bottom:calc(130px + var(--sab))}}
 .top{padding:calc(16px + var(--sat)) 18px 6px;display:flex;justify-content:space-between;align-items:flex-end;gap:10px}
 .eye{font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut);font-weight:600}
 .h1{font-size:20px;font-weight:800;letter-spacing:-.02em;margin-top:1px}
@@ -168,7 +169,7 @@ window.__clerkOnLoad = function () { if (window.Clerk) GO.boot(); };
       const m = q.motion || []; html += `<div class="sec"><span>In motion</span><span>${m.length}</span></div>` + (m.length ? m.map(motionRow).join('') : '<div class="empty" style="padding:14px">No live shipments.</div>'); }
     else if (me.role === 'partner') html = (cards.length ? cards.map(partnerCard).join('') : '<div class="empty">No open bookings.</div>');
     else html = '<div class="empty">Ask Pulse below — decisions here are for VelOzity admins.</div>';
-    $('#list').innerHTML = html;
+    $('#list').innerHTML = html + `<div class="empty" style="padding:18px 20px 0"><a href="/?desktop=1" id="desk" style="color:var(--mut);text-decoration:none;font-size:11px">Desktop Pinpoint ›</a></div>`;
   }
   function ring(cards) {
     const n = cards.length; const groups = [['price', '#990033'], ['charge', '#C77A00'], ['invoice', '#3A3A40'], ['reschedule', '#8E8E93']]; const counts = groups.map(([k, col]) => [cards.filter(c => c.kind === k).length, col]);
