@@ -20808,7 +20808,7 @@ try {
   // the partner's read-only mirror of the client pages (see booking_ops.js): builders shared with the client routes, scrubbed there
   const partnerRef = (client) => ({ ports: BI.PORTS, port_ll: BI.PORT_LL, product_types: BI.PRODUCT_TYPES.map(k => ({ key: k, label: BI.TYPE_LABEL[k] })), equipment: Object.keys(BI.EQUIP), equipment_capacity: BI.EQUIP });
   const partnerReceiving = (client, b) => { if (!b.week_start) return []; const pos = [...new Set((b.lines || []).map(l => l.po_number || b.ref))]; if (!pos.length) return []; return db.prepare(`SELECT po_number, supplier_name, received_at_utc, received_at_local, cartons_received, cartons_damaged FROM receiving WHERE client_id = ? AND week_start = ? AND po_number IN (${pos.map(() => '?').join(',')})`).all(client, b.week_start, ...pos); };
-  BI.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, { dashboardData: BI.dashboardData, productsOverview: BI.productsOverview, performance: BI.PERF && BI.PERF.build, reports: BI.REPORTS, forClient: BI.forClient, ref: partnerRef, receiving: partnerReceiving });
+  BI.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, { charges: BI.CHARGES, scheduleDelivery: BI.scheduleDelivery, dashboardData: BI.dashboardData, productsOverview: BI.productsOverview, performance: BI.PERF && BI.PERF.build, reports: BI.REPORTS, forClient: BI.forClient, ref: partnerRef, receiving: partnerReceiving });
 } catch (e) { console.error('[partner ops] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
 
@@ -20834,8 +20834,10 @@ function d2dInvoiceLines(b, rule) {
   const d2d = lines.find(l => l.key === 'door_to_door'), svc = lines.find(l => l.key === 'service');
   if (!d2d) return null;   // not a door-to-door priced booking
   const gstFree = Number(rule.invoice_gst_free) !== 0;
+  const charges = (() => { try { return bookingRoutes._internals.CHARGES.invoiceLines(b.client_id, b.id, gstFree); } catch (_) { return []; } })();
   return [{ description: `Door to door, all inclusive — ${b.ref}`, unit_label: 'shipment', rate: d2d.amount, quantity: 1, total: d2d.amount, gst_free: gstFree ? 1 : 0 },
-          ...(svc && svc.amount > 0 ? [{ description: `VelOzity service charge — ${b.ref}${svc.note ? ' (' + svc.note + ')' : ''}`, unit_label: 'shipment', rate: svc.amount, quantity: 1, total: svc.amount, gst_free: gstFree ? 1 : 0 }] : [])];
+          ...(svc && svc.amount > 0 ? [{ description: `VelOzity service charge — ${b.ref}${svc.note ? ' (' + svc.note + ')' : ''}`, unit_label: 'shipment', rate: svc.amount, quantity: 1, total: svc.amount, gst_free: gstFree ? 1 : 0 }] : []),
+          ...charges];
 }
 app.post('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['admin']), requireInternalOrg, writeOpLimiter, auditLog('booking_invoice'), async (req, res) => {
   try {
@@ -20865,8 +20867,9 @@ app.post('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['adm
       else {
         const lines = Array.isArray(x.lines) && x.lines.length ? x.lines.map(l => ({ description: String(l.description || '').slice(0, 200), unit_label: 'shipment', rate: Number(l.total) || 0, quantity: 1, total: Number(l.total) || 0, gst_free: l.gst_free != null ? (l.gst_free ? 1 : 0) : (Number(rule.invoice_gst_free) !== 0 ? 1 : 0) })) : d2dInvoiceLines(b, rule);
         if (!lines || !lines.length) return res.status(409).json({ error: 'no_price', message: 'This booking has no door-to-door price to invoice from.' });
-        if (have) { db.prepare('DELETE FROM fin_invoices WHERE id = ?').run(have.id); }
+        if (have) { db.prepare('DELETE FROM fin_invoices WHERE id = ?').run(have.id); try { db.prepare('UPDATE booking_charge SET invoice_id = NULL WHERE invoice_id = ?').run(have.id); } catch (_) {} }
         out.invoice = mk('D2D', lines, null, String(x.notes || '').slice(0, 500) || null);
+        try { BI.CHARGES.markInvoiced(lines.filter(l => l.charge_id).map(l => l.charge_id), out.invoice.id); } catch (_) {}
       }
     }
     // 2. the import GST disbursement advice (the checkbox): entry number, AUD paid, the day's rate

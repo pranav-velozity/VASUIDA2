@@ -38,7 +38,7 @@ module.exports = function mountWebhooks({ app, db, PORT, authenticateRequest, re
     CREATE TABLE IF NOT EXISTS webhook_stage_seen (consignment_uid TEXT NOT NULL, stage TEXT NOT NULL, actual_at TEXT, planned_at TEXT, PRIMARY KEY (consignment_uid, stage));`);
 
   const EVENTS = ['booking.created', 'booking.submitted', 'booking.revised', 'booking.cancelled', 'price.released', 'booking.confirmed', 'pickup.collected', 'document.requested', 'document.uploaded',
-    'shipment.origin_cleared', 'shipment.departed', 'shipment.arrived', 'shipment.dest_cleared', 'shipment.delivered', 'shipment.eta_revised', 'ping', 'booking.cleared', 'invoice.issued'];
+    'shipment.origin_cleared', 'shipment.departed', 'shipment.arrived', 'shipment.dest_cleared', 'shipment.delivered', 'shipment.eta_revised', 'ping', 'booking.cleared', 'invoice.issued', 'charge.added', 'charge.acknowledged', 'delivery.scheduled', 'delivery.rescheduled', 'delivery.today', 'delivery.confirmed'];
   const newId = (p) => p + '_' + crypto.randomBytes(9).toString('hex');
   const cursor = { get: (n) => { const r = db.prepare('SELECT value FROM webhook_cursor WHERE name = ?').get(n); return r ? r.value : null; }, set: (n, v) => db.prepare('INSERT INTO webhook_cursor (name, value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value = excluded.value').run(n, v) };
 
@@ -68,7 +68,9 @@ module.exports = function mountWebhooks({ app, db, PORT, authenticateRequest, re
   function mapEvent(e) {
     const d = str(e.detail).toLowerCase(), role = e.by_role, to = e.to_status, from = e.from_status;
     if (['partner', 'internal-cost', 'internal-price'].includes(role)) return null;
-    if (role === 'system') { if (/^document links sent/.test(d)) return 'document.requested'; if (/^cleared: /.test(d)) return 'booking.cleared'; if (/^invoice issued/.test(d)) return 'invoice.issued'; return null; }
+    if (role === 'system') { if (/^document links sent/.test(d)) return 'document.requested'; if (/^cleared: /.test(d)) return 'booking.cleared'; if (/^invoice issued/.test(d)) return 'invoice.issued'; if (/^charge added: /.test(d)) return 'charge.added'; if (/^delivery scheduled /.test(d)) return 'delivery.scheduled'; if (/^delivery rescheduled /.test(d)) return 'delivery.rescheduled'; if (/^delivery today /.test(d)) return 'delivery.today'; return null; }
+    if (role === 'client' && /^charge acknowledged: /.test(d)) return 'charge.acknowledged';
+    if (role === 'client' && /^delivery confirmed by the client/.test(d)) return 'delivery.confirmed';
     if (d === 'created') return 'booking.created';
     if (d === 'submitted' || (to === 'requested' && from === 'draft')) return 'booking.submitted';
     if (to === 'released' && from !== 'released') return 'price.released';
@@ -86,6 +88,8 @@ module.exports = function mountWebhooks({ app, db, PORT, authenticateRequest, re
     for (const e of rows) { last = e.at > last ? e.at : last; const name = mapEvent(e); if (!name) continue;
       const data = { detail: e.detail, by: e.by_role === 'internal' ? 'velozity' : e.by_role };
       if (name === 'pickup.collected') { const m = /collected at (.+?) on (\d{4}-\d{2}-\d{2})/.exec(str(e.detail)); if (m) { data.supplier = m[1]; data.collected_on = m[2]; } }
+      if (/^delivery\./.test(name)) { const m = /^delivery (?:scheduled|rescheduled|today|confirmed by the client for) (\d{4}-\d{2}-\d{2})(?: (\S+–\S+))?(?: \(was (\d{4}-\d{2}-\d{2})(?: (\S+))?\))?/.exec(str(e.detail)); if (m) { data.date = m[1]; data.window = m[2] || null; if (m[3]) { data.was_date = m[3]; data.was_window = m[4] || null; } } }
+      if (name === 'charge.added' || name === 'charge.acknowledged') { const m = /^charge (?:added|acknowledged): (.+?) · USD ([\d.]+).* · (\S+) (chg_\S+)$/.exec(str(e.detail)); if (m) { data.label = m[1]; data.amount = Number(m[2]); data.category = m[3]; data.charge_id = m[4]; data.currency = 'USD'; } }
       if (name === 'price.released') { const m = /\(revised, was USD ([\d.]+)\)/.exec(str(e.detail)); data.revised = !!m; if (m) data.previous_amount = Number(m[1]); }
       if (name === 'document.uploaded') { const m = /^(.+?) uploaded(?: for (.+))?$/.exec(str(e.detail)); if (m) { data.document = m[1]; data.supplier = m[2] || null; } }
       if (name === 'invoice.issued') { const m = /^invoice issued (\S+)(?: · (\S+))?(?: · USD ([\d.]+))?/.exec(str(e.detail)); if (m) { data.ref_number = m[1]; data.kind = m[2] || 'invoice'; data.amount = m[3] ? Number(m[3]) : null; data.currency = 'USD'; } }
