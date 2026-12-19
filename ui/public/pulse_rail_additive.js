@@ -116,12 +116,19 @@
     .pr-verb{display:flex;flex-direction:column;align-items:flex-start;gap:9px;padding:11px 12px;border-radius:14px;border:.5px solid rgba(0,0,0,.08);background:#fff;cursor:pointer;text-align:left;color:${DARK};position:relative;font-family:inherit}
     .pr-verb:hover{border-color:rgba(153,0,51,.4);background:#FFF7F9}
     .pr-verb .pr-g{width:34px;height:34px;border-radius:11px}
-    .pr-verb b{font-size:12.5px;font-weight:600;line-height:1.25} .pr-verb small{font-size:10.5px;color:#8E8E93}
+    .pr-verb b{font-size:12.5px;font-weight:600;line-height:1.25} .pr-verb small{display:none}   /* icon + title only (19 Dec): the sub-line was words for words' sake */
     .pr-verb .n{position:absolute;top:10px;right:10px;min-width:20px;height:20px;border-radius:10px;background:${BRAND};color:#fff;font-size:11px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
     .pr-pin{display:flex;align-items:center;gap:10px;padding:8px 10px;border:.5px solid rgba(153,0,51,.3);background:#FFF7F9;border-radius:12px;font-size:12px;flex:none}
     .pr-pin b{font-weight:600} .pr-pin a{margin-left:auto;font-size:11px;color:${BRAND};cursor:pointer}
-    .pr-minis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:none}
-    .pr-spend{display:none;font-size:10.5px;color:${LIGHT};padding:0 2px;flex:none;cursor:default} .pr-spend b{color:${MID};font-weight:600} .pr-spend.show{display:block}
+    .pr-minis{display:none}
+    /* Tasks and Meetings as two icon buttons in the header, a count badge on each (19 Dec: off the tile row) */
+    .pr-hm{display:inline-flex;align-items:center;gap:6px;flex:none;margin-left:4px}
+    .pr-hm .pr-mini{position:relative;width:28px;height:28px;padding:0;border:0;border-radius:9px;background:none;justify-content:center;gap:0}
+    .pr-hm .pr-mini .pr-g{width:26px;height:26px;border-radius:8px} .pr-hm .pr-mini:hover .pr-g{filter:brightness(1.06)}
+    .pr-hm .pr-mini span:not(.pr-g){display:none}
+    .pr-hm .pr-mini b{position:absolute;top:-5px;right:-6px;margin:0;min-width:16px;height:16px;border-radius:8px;background:#fff;color:${DARK};font-size:9.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;padding:0 4px;border:.5px solid rgba(0,0,0,.12);box-shadow:0 1px 2px rgba(0,0,0,.12);line-height:1}
+    .pr-hm .pr-mini b:empty,.pr-hm .pr-mini b.zero{display:none}
+    .pr-spend{display:none!important;font-size:10.5px;color:${LIGHT};padding:0 2px;flex:none;cursor:default} .pr-spend b{color:${MID};font-weight:600} .pr-spend.show{display:block}
     body.pr-focus .pr-spend{padding:0 10px}
     .pr-mini{display:flex;align-items:center;gap:8px;padding:8px 10px;border:.5px solid rgba(0,0,0,.08);border-radius:12px;font-size:11px;color:${MID};cursor:pointer;background:#fff}
     .pr-mini:hover{border-color:rgba(153,0,51,.4)} .pr-mini b{color:${DARK};font-weight:600;margin-left:auto} .pr-mini .pr-g{width:22px;height:22px;border-radius:7px}
@@ -176,7 +183,7 @@
     body.pr-full #pr-rail.pr-empty .pr-sub{display:block;font-size:clamp(14px,1.1vw,18px);max-width:720px;margin:6px auto 0;order:3}
     body.pr-full #pr-rail.pr-empty .pr-verb{padding:10px 18px 10px 10px} body.pr-full #pr-rail.pr-empty .pr-verb b{font-size:13.5px} body.pr-full #pr-rail.pr-empty .pr-verb .pr-g{width:30px;height:30px}
     body.pr-full #pr-rail.pr-empty #pulse-bar #pulse-input-display{height:56px;font-size:15px!important} body.pr-full #pr-rail.pr-empty #pulse-bar #pulse-open-btn{width:56px!important;height:56px!important}
-    body.pr-full #pr-rail.pr-empty .pr-spk{order:6} body.pr-full #pr-rail.pr-empty .pr-close{order:7;position:absolute;top:14px;right:14px}
+    body.pr-full #pr-rail.pr-empty .pr-spk{order:6} body.pr-full #pr-rail.pr-empty .pr-hm{order:6} body.pr-full #pr-rail.pr-empty .pr-close{order:7;position:absolute;top:14px;right:14px}
     body.pr-full #pr-rail.pr-empty .pr-verbs{justify-content:center} body.pr-full #pr-rail.pr-empty .pr-minis{justify-content:center}
     body.pr-full #pr-rail.pr-empty #pulse-panel .pulse-chat{min-height:0;padding:0!important}
     body.pr-full #pr-rail.pr-empty .pr-spend{text-align:center}
@@ -196,7 +203,7 @@
     :is(body.pr-focus,body.pr-full) .pr-surface .pr-orb{width:34px;height:34px;order:0} :is(body.pr-focus,body.pr-full) .pr-surface .pr-orb .c{inset:8px}
     :is(body.pr-focus,body.pr-full) .pr-eyebrow{flex:none;max-width:200px;order:1}
     :is(body.pr-focus,body.pr-full) .pr-head{font-size:19px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0;order:2;position:relative}
-    :is(body.pr-focus,body.pr-full) .pr-snap{order:3} :is(body.pr-focus,body.pr-full) .pr-spk{order:4} :is(body.pr-focus,body.pr-full) .pr-close{order:5}
+    :is(body.pr-focus,body.pr-full) .pr-snap{order:3} :is(body.pr-focus,body.pr-full) .pr-spk{order:4} :is(body.pr-focus,body.pr-full) .pr-hm{order:4} :is(body.pr-focus,body.pr-full) .pr-close{order:5}
     :is(body.pr-focus,body.pr-full) #pr-rail:not(.pr-empty) .pr-sub,:is(body.pr-focus,body.pr-full) [data-sigs]{display:none}
     :is(body.pr-focus,body.pr-full) .pr-verbs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:0 8px}
     :is(body.pr-focus,body.pr-full) .pr-verbs.n3{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -476,6 +483,10 @@
             <div class="pr-eyebrow" data-eyebrow>Pulse</div>
             <div class="pr-snap" data-snap><span data-size="rail">Rail</span><span data-size="wide">Wide</span><span data-size="focus">Focus</span></div>
             <label class="pr-spk" data-spk title="Spoken answers"><span class="sw"></span>Spoken</label>
+            <span class="pr-hm">
+              <button class="pr-mini" data-mini="tasks" title="Pulse tasks" aria-label="Pulse tasks"><span class="pr-g rose">${ico('check', 13)}</span><span>Tasks</span><b data-tasks>0</b></button>
+              <button class="pr-mini" data-mini="meetings" title="Pulse meetings" aria-label="Pulse meetings"><span class="pr-g ink">${ico('clock', 13)}</span><span>Meetings</span><b data-meetings>—</b></button>
+            </span>
             <button class="pr-close" data-close aria-label="Back to the rail" title="Back to the rail (Esc)">✕</button>
             <button class="pr-fold" aria-label="Collapse Pulse" title="Collapse"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${MID}" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
           </div>
@@ -487,10 +498,6 @@
         </div>
         <div class="pr-pin" data-pin style="display:none"></div>
         <div class="pr-verbs" data-verbs></div>
-        <div class="pr-minis">
-          <div class="pr-mini" data-mini="tasks"><span class="pr-g rose">${ico('check', 12)}</span><span>Tasks</span><b data-tasks>0</b></div>
-          <div class="pr-mini" data-mini="meetings"><span class="pr-g ink">${ico('clock', 12)}</span><span>Meetings</span><b data-meetings>—</b></div>
-        </div>
         <div class="pr-spend" data-spend></div>
       </div>`;
     document.body.appendChild(rail);
@@ -554,8 +561,8 @@
     // mirrors
     const spk = document.getElementById('pa-spoken'); rail.querySelector('[data-spk]').classList.toggle('on', !!(spk && spk.classList.contains('on')));
     const tn = (document.querySelector('#pt-strip .pt-n') || {}).textContent || ''; const tcount = (tn.match(/\d+/) || ['0'])[0];
-    rail.querySelectorAll('[data-tasks]').forEach(e => { e.textContent = tcount; });
-    const mn = (document.querySelector('#pm-strip .pm-n') || {}).textContent || ''; rail.querySelector('[data-meetings]').textContent = mn.trim() || '—';
+    rail.querySelectorAll('[data-tasks]').forEach(e => { e.textContent = tcount; e.classList.toggle('zero', tcount === '0'); });
+    const mn = (document.querySelector('#pm-strip .pm-n') || {}).textContent || ''; rail.querySelectorAll('[data-meetings]').forEach(e => { const n = (mn.trim().match(/^\d+/) || [''])[0]; e.textContent = n || '—'; e.classList.toggle('zero', !n || n === '0'); });   // a number or nothing on the badge; 'not set up' stays in the strip
     rail.querySelector('[data-tasks].badge').style.visibility = tcount === '0' ? 'hidden' : '';
     window._pulsePage = { key: R.state.page, label: PAGE_LABEL[R.state.page] || 'Pinpoint' };
   }
@@ -730,9 +737,10 @@
       if (!r.ok) return;
       const u = await r.json(); const el = R.el.querySelector('[data-spend]');
       const usd = (v) => '$' + (Number(v) || 0).toFixed(2);
+      // 19 Dec: the spend line left the page; it lives on the eyebrow's tooltip (and the data-spend element, hidden) for anyone who wants it
       el.innerHTML = `Pulse today <b>${usd(u.today.usd)}</b> · ${u.today.calls || 0} call${u.today.calls === 1 ? '' : 's'} · 7-day avg <b>${usd(u.avg_per_day_usd)}</b>${u.today.cache_hit ? ` · cache ${u.today.cache_hit}%` : ''}`;
-      el.title = (u.by_feature || []).map(f => `${f.feature}: ${usd(f.usd)} (${f.calls})`).join('\n') || 'No usage yet';
-      el.classList.add('show');
+      const tip = `Pulse today ${usd(u.today.usd)} · ${u.today.calls || 0} calls · 7-day avg ${usd(u.avg_per_day_usd)}` + ((u.by_feature || []).length ? '\n' + u.by_feature.map(f => `${f.feature}: ${usd(f.usd)} (${f.calls})`).join('\n') : '');
+      el.title = tip; const eb = R.el.querySelector('[data-eyebrow]'); if (eb) eb.title = tip;
     } catch (_) {}
   }
   function scheduleSpend() { clearTimeout(spendTimer); spendTimer = setTimeout(spend, 4000); emptyState(); }
