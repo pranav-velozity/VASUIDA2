@@ -85,6 +85,18 @@ module.exports = function makeGo(deps) {
         }
       }
     }
+    // Drop A: what the partner wrote to Pulse's mailbox, read into items — approve here, the desk's routes run
+    let props = []; try { props = db.prepare(`SELECT * FROM pulse_mail_proposal WHERE client_id = ? AND status = 'pending' ORDER BY created_at DESC`).all(client); } catch (_) {}
+    for (const p of props) {
+      let it = {}; try { it = JSON.parse(p.payload || '{}'); } catch (_) {}
+      const amt = p.kind === 'charge' && String(it.currency || 'USD').toUpperCase() === 'USD' ? Math.round(Number(it.cost_amount) * (1 + (Number(rule.surcharge_markup_pct) || 0) / 100) * 100) / 100 : null;
+      out.push({ client, booking_id: p.booking_id, ref: p.booking_ref || '—', id: 'mail:' + p.id, kind: 'mail', mail_kind: p.kind, title: p.booking_ref || 'Unmatched booking', sub: `${p.kind === 'charge' ? 'Charge' : p.kind === 'delivery' ? 'Delivery' : p.kind === 'stage' ? 'Stage' : 'Documents'} from ${String(p.from_addr || '').split('@')[1] || 'partner'} · by email · ${client}`, amount: amt, age_min: minutesSince(p.created_at),
+        bar: amt != null ? [{ label: 'Cost ' + money(it.cost_amount).replace('USD ', ''), value: Number(it.cost_amount), tone: 'grey' }, { label: '+' + (Number(rule.surcharge_markup_pct) || 0) + '%', value: Math.max(0, amt - Number(it.cost_amount)), tone: 'wine' }] : [],
+        chips: [{ text: p.say.replace(/ → .*$/, '').slice(0, 110), tone: 'grey' }, ...(p.booking_id ? [] : [{ text: 'no booking matched — record from the booking', tone: 'warn' }])],
+        blocked: p.booking_id ? null : 'not matched to a booking',
+        yes: { label: 'Apply', say: p.say, method: 'POST', path: `/pulse/mail/proposals/${p.id}/apply`, body: {} },
+        no: { label: 'Decline', say: `Decline the partner's ${p.kind} on ${p.booking_ref || 'the booking'}`, method: 'POST', path: `/pulse/mail/proposals/${p.id}/decline`, body: {}, needs: 'reason' } });
+    }
     return out;
   }
 

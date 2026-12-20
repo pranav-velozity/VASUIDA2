@@ -1810,7 +1810,8 @@ app.post('/pulse/chat',
     const _persona = (req.auth && req.auth.internal && req.body && req.body.persona && typeof req.body.persona === 'object') ? req.body.persona : null;
     const _meetingMode = !!(_persona && _persona.as === 'meeting');
     const _summaryMode = !!(_persona && _persona.as === 'summary');
-    const _emailMode = !!_persona && !_meetingMode && !_summaryMode;
+    const _extractMode = !!(_persona && _persona.as === 'partner_mail');   // Drop A: read a partner's email into charge / delivery / stage items — JSON only, no tools
+    const _emailMode = !!_persona && !_meetingMode && !_summaryMode && !_extractMode;
     const _apiMode = !!(req.auth && req.auth.apiKey);   // Drop A: a client's system asking through /v1/pulse/ask — read-only, plain text, metered as 'api'
 
     const userRole = req.auth?.orgRole || '';
@@ -2074,10 +2075,10 @@ app.post('/pulse/chat',
       style: _style,
       timeoutMs: 12000,
     };
-    const toolDefs = pulseTools.anthropicTools(toolCtx);
+    const toolDefs = _extractMode ? [] : pulseTools.anthropicTools(toolCtx);
     // Pinpoint Go (the phone): the queue is the subject. Short, one card at a time, decisions through go_decide.
     const _goGuide = (pulseContext && pulseContext.surface === 'go') ? pulseTools.GO_GUIDE : '';
-    const guideText = [staticBlock, _marginGuide, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _goGuide, _apiMode ? pulseTools.API_GUIDE : '', _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
+    const guideText = [staticBlock, _marginGuide, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _goGuide, _apiMode ? pulseTools.API_GUIDE : '', _extractMode ? pulseTools.EXTRACT_GUIDE(_persona) : '', _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
     // Two cache marks: the guide prefix (identical for weeks) and the data picture (identical
     // until a milestone, tracking event or plan changes it — so every tool round of a question,
     // and every question in the same few minutes, reads the transit block from cache instead of
@@ -2089,7 +2090,7 @@ app.post('/pulse/chat',
       ...(dynamicBlock ? [{ type: 'text', text: dynamicBlock }] : []),
     ];
     // Which job this is: picks the model and labels the usage record.
-    const _feature = String(req.body?.task || '') === 'insights' ? 'insights' : _summaryMode ? 'meeting_summary' : _meetingMode ? 'meeting' : _emailMode ? 'email' : _apiMode ? 'api' : _dryRun ? 'eval' : 'chat';
+    const _feature = String(req.body?.task || '') === 'insights' ? 'insights' : _summaryMode ? 'meeting_summary' : _meetingMode ? 'meeting' : (_emailMode || _extractMode) ? 'email' : _apiMode ? 'api' : _dryRun ? 'eval' : 'chat';
     const _model = (_feature === 'insights' || _feature === 'meeting_summary') ? PULSE_MODEL_LIGHT() : PULSE_MODEL();
 
     // Session memory: the browser sends the visible thread; the server keeps the tool

@@ -75,6 +75,26 @@ module.exports = function pulseTasks(deps) {
       created_by_name TEXT,
       created_at  TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS pulse_mail_proposal (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      client_id   TEXT NOT NULL,
+      booking_id  TEXT,
+      booking_ref TEXT,
+      kind        TEXT NOT NULL,              -- charge | delivery | stage | document
+      payload     TEXT NOT NULL,              -- the item as extracted (JSON)
+      say         TEXT NOT NULL,              -- the one sentence a person approves
+      from_addr   TEXT,
+      subject     TEXT,
+      inbound_id  INTEGER,
+      task_id     INTEGER,
+      status      TEXT NOT NULL DEFAULT 'pending',   -- pending | applied | declined | failed
+      decided_by  TEXT,
+      decided_at  TEXT,
+      reason      TEXT,
+      result      TEXT,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pulse_mail_proposal_status ON pulse_mail_proposal(status, client_id);
     CREATE TABLE IF NOT EXISTS pulse_inbound (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
       resend_id   TEXT UNIQUE,
@@ -334,6 +354,10 @@ module.exports = function pulseTasks(deps) {
     // started with them — so they only ever get the client's view.
     const n = db.prepare('SELECT client_id FROM notify_recipient WHERE lower(email) = ? ORDER BY last_used_at DESC LIMIT 1').get(from);
     if (n) return { client: n.client_id, persona: 'client' };
+    // Drop A: the partner (forwarder) writing about a booking — recognised by the partner addresses in each
+    // client's mail set-up or the partner organisation's own domain — is read into items for review, on a
+    // thread Pulse started or not.
+    const pc = partnerClients(from); if (pc.length) return { client: pc[0], clients: pc, persona: 'partner' };
     if (taskRow) {
       // On Pulse's own thread: the people Pulse wrote to may answer; the client is the task's.
       const wrote = db.prepare(`SELECT 1 FROM pulse_email WHERE task_id = ? AND status = 'sent' AND (lower(to_json) LIKE ? OR lower(cc_json) LIKE ?)`).get(taskRow.id, `%"${from}"%`, `%"${from}"%`);
@@ -347,6 +371,14 @@ module.exports = function pulseTasks(deps) {
     const dom = domainClient(from); if (dom && dom.client) return { client: dom.client, persona: 'client' };
     if (dom && dom.ambiguous) log.log(`[pulse mail] ${from}: domain belongs to ${dom.ambiguous.join(', ')} — not answering`);
     return null;
+  }
+  function partnerClients(from) {
+    const a = String(from).toLowerCase(); const d = a.split('@')[1] || ''; if (!d || PUBLIC_DOMAINS.has(d)) return [];
+    const out = new Set();
+    try { for (const r of db.prepare('SELECT client_id, partner_to FROM client_mail').all()) for (const x of String(r.partner_to || '').toLowerCase().split(/[\s,;]+/)) { if (x === a || (x.split('@')[1] || '') === d) out.add(r.client_id); } } catch (_) {}
+    if (!out.size) { try {   // a partner organisation's users (Kerry's logins) by their org's domain, for the clients that org serves
+      for (const o of db.prepare(`SELECT org_name, client_id FROM org_map WHERE org_type = 'partner' AND active = 1`).all()) { const name = String(o.org_name || '').toLowerCase(); if (name && d.includes(name.split(/\s+/)[0]) && o.client_id) out.add(o.client_id); } } catch (_) {} }
+    return [...out];
   }
   const PUBLIC_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'yahoo.com.au', 'icloud.com', 'me.com', 'protonmail.com', 'proton.me', 'bigpond.com', 'optusnet.com.au']);
   function domainClient(from) {
@@ -365,6 +397,7 @@ module.exports = function pulseTasks(deps) {
     const taskRow = inb.taskId ? db.prepare('SELECT * FROM pulse_task WHERE id = ?').get(inb.taskId) : null;
     const who = await senderIdentity(inb.from, taskRow);
     if (!who) { log.log(`[pulse mail] no reply: ${inb.from} is not known`); return { skipped: 'unknown_sender' }; }
+    if (who.persona === 'partner') return partnerMail(inb, who);
     const onThread = !!taskRow && who.persona !== 'client';
     if (!onThread) {
       if (mode !== 'on') return { skipped: 'client_replies_off' };
@@ -415,6 +448,97 @@ module.exports = function pulseTasks(deps) {
     const rows = db.prepare('SELECT id, resend_id, from_addr, subject, kind, task_id, received_at, length(text) AS text_len, substr(text,1,160) AS preview FROM pulse_inbound ORDER BY id DESC LIMIT 25').all();
     res.json({ ok: true, inbound: rows, replies: REPLY_MODE(), reply_clients: REPLY_CLIENTS() });
   });
+  // ── Drop A: a partner's email becomes items for VelOzity to approve — never a client send on its own ──
+  // "Storage 4 days USD 900 on SHB-004", "delivery booked Fri 14–16, dock 3", "container CMAU1234567 departed
+  // today": Pulse reads the mail into charge / delivery / stage items, each held as a proposal with the one
+  // sentence a person approves. They land on the admin queue (Pinpoint Go) and under Pulse tasks; on yes the
+  // desk's own routes run (charge → marked up and sent to the client, delivery → booked and the client told,
+  // stage → marked). The partner gets a short acknowledgement. Nothing reaches the client until the yes.
+  const REF_RE = /\b([A-Z]{2,4}-\d{4}-\d{3})\b/g;
+  const STAGE_SAY = { collected: 'collected', origin_cleared: 'origin cleared', departed: 'departed', arrived: 'arrived', dest_cleared: 'customs cleared', fc_receipt: 'delivered' };
+  const money = (v, c) => `${c || 'USD'} ${Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+  function bookingByRef(clients, ref) {
+    for (const c of clients) { const b = db.prepare('SELECT id, ref, client_id, status FROM booking WHERE client_id = ? AND upper(ref) = ?').get(c, String(ref).toUpperCase()); if (b) return b; }
+    const any = db.prepare('SELECT id, ref, client_id, status FROM booking WHERE upper(ref) = ?').get(String(ref).toUpperCase()); return any && clients.includes(any.client_id) ? any : null;
+  }
+  async function partnerMail(inb, who) {
+    if (!internal) return { skipped: 'off' };
+    const text = String(inb.text || '').trim(); if (text.length < 3) return { skipped: 'empty' };
+    if (!inb.id && inb.resend_id) { const row = db.prepare('SELECT id FROM pulse_inbound WHERE resend_id = ?').get(inb.resend_id); inb.id = row ? row.id : null; }
+    const refs = [...new Set([...(String(inb.subject || '') + ' ' + text).toUpperCase().matchAll(REF_RE)].map(m => m[1]))];
+    const hit = refs.map(r => bookingByRef(who.clients || [who.client], r)).find(Boolean);
+    const client = hit ? hit.client_id : who.client;
+    const prompt = `Email from ${inb.from}, received ${String(inb.received_at || iso()).slice(0, 10)}${inb.subject ? `, subject "${inb.subject}"` : ''}:\n\n${text.slice(0, 4000)}`;
+    let out; try { out = await internal.json('/pulse/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-pulse-enabled': '1', 'x-pinpoint-client': client },
+      body: JSON.stringify({ messages: [{ role: 'user', content: prompt }], persona: { as: 'partner_mail', client, ref_example: hit ? hit.ref : undefined }, style: 'text' }) }); } catch (e) { log.warn('[pulse mail] partner extract failed: ' + e.message); return { skipped: 'extract_failed' }; }
+    let parsed = null; try { const m = String(out.reply || '').match(/\{[\s\S]*\}/); parsed = m ? JSON.parse(m[0]) : null; } catch (_) {}
+    if (!parsed || !Array.isArray(parsed.items)) { log.warn('[pulse mail] partner mail: nothing extractable'); return { skipped: 'unreadable' }; }
+    const b = hit || (parsed.booking_ref ? bookingByRef(who.clients || [who.client], parsed.booking_ref) : null);
+    const created = [];
+    for (const it of parsed.items.slice(0, 6)) {
+      const kind = String(it.kind || '').toLowerCase(); if (!['charge', 'delivery', 'stage', 'document'].includes(kind)) continue;
+      let say;
+      if (kind === 'charge') { const cost = Number(it.cost_amount); if (!(cost > 0)) continue; say = `Add the partner's ${String(it.category || 'other').replace(/_/g, ' ')} charge on ${b ? b.ref : 'the booking'}: cost ${money(cost, it.currency)}${it.description ? ' — ' + String(it.description).slice(0, 120) : ''} → marked up and sent to ${b ? b.client_id : client}`; }
+      else if (kind === 'delivery') { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(it.date || ''))) continue; say = `Book the delivery of ${b ? b.ref : 'the booking'} for ${it.date}${it.window ? ' ' + it.window : ''}${it.note ? ' (' + String(it.note).slice(0, 80) + ')' : ''} and tell ${b ? b.client_id : client}`; }
+      else if (kind === 'stage') { const st = String(it.stage || '').toLowerCase(); if (!STAGE_SAY[st]) continue; say = `Mark ${b ? b.ref : 'the booking'} ${STAGE_SAY[st]}${it.date ? ' on ' + it.date : ' today'}${it.reference ? ' · ' + String(it.reference).toUpperCase() : ''}`; }
+      else { say = `Note on ${b ? b.ref : 'the booking'} documents: ${String(it.label || '')}${it.note ? ' — ' + String(it.note).slice(0, 120) : ''}`; }
+      const r = db.prepare(`INSERT INTO pulse_mail_proposal (client_id, booking_id, booking_ref, kind, payload, say, from_addr, subject, inbound_id, status, created_at) VALUES (?,?,?,?,?,?,?,?,?,'pending',?)`)
+        .run(b ? b.client_id : client, b ? b.id : null, b ? b.ref : (parsed.booking_ref || null), kind, JSON.stringify(it), say.slice(0, 400), inb.from, String(inb.subject || '').slice(0, 200), inb.id || null, iso());
+      created.push({ id: Number(r.lastInsertRowid), kind, say });
+    }
+    // one task for the team so it is visible on the desk; the proposals point at it
+    const title = created.length ? `Review ${created.length} item${created.length === 1 ? '' : 's'} from ${inb.from.split('@')[1]} on ${b ? b.ref : 'a booking'}` : `Partner email on ${b ? b.ref : 'a booking'} — nothing to record`;
+    const detail = (parsed.summary ? parsed.summary + '\n\n' : '') + created.map(c => '• ' + c.say).join('\n') + '\n\n' + text.slice(0, 1500);
+    let taskId = inb.taskId && db.prepare('SELECT id FROM pulse_task WHERE id = ?').get(inb.taskId) ? Number(inb.taskId) : null;
+    if (taskId) {   // on a thread Pulse already has: the same task carries on, re-opened for the team when there is something to approve
+      db.prepare(`UPDATE pulse_task SET detail = substr(COALESCE(detail, '') || ? , 1, 4000), status = CASE WHEN ? > 0 THEN 'open' ELSE status END, owner = CASE WHEN ? > 0 THEN 'VelOzity team' ELSE owner END WHERE id = ?`).run('\n\n— ' + String(inb.received_at || iso()).slice(0, 10) + ' —\n' + detail, created.length, created.length, taskId);
+    } else {
+      const t = db.prepare(`INSERT INTO pulse_task (client_id, title, detail, owner, status, due_at, about, source, created_by, created_by_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(client, title.slice(0, 300), detail, created.length ? 'VelOzity team' : 'pulse', created.length ? 'open' : 'done', null, null, 'email', 'pulse', null, iso());
+      taskId = Number(t.lastInsertRowid); if (!created.length) db.prepare(`UPDATE pulse_task SET done_at = ?, outcome = 'Partner mail read; nothing to record' WHERE id = ?`).run(iso(), taskId);
+    }
+    db.prepare('UPDATE pulse_mail_proposal SET task_id = ? WHERE inbound_id = ? AND task_id IS NULL').run(taskId, inb.id || -1);
+    if (inb.resend_id) db.prepare('UPDATE pulse_inbound SET task_id = ?, kind = ? WHERE resend_id = ?').run(taskId, 'partner', inb.resend_id);
+    // acknowledge the partner — what was understood, and that VelOzity confirms before the client sees anything
+    if (!b && created.length) log.warn(`[pulse mail] partner items held without a booking match (${refs.join(', ') || 'no reference'})`);
+    const ack = created.length
+      ? `Hi,\n\nThanks — noted on ${b ? b.ref : 'the booking'}:\n${created.map(c => '• ' + c.say.replace(/ → .*$/, '').replace(/ and tell .*$/, '')).join('\n')}\n\nThe VelOzity team confirms these before anything goes to the client. You will see them on the booking in Pinpoint once confirmed.\n\nPulse\nVelOzity`
+      : `Hi,\n\nThanks — read and noted${b ? ' on ' + b.ref : ''}. Nothing to record from this one; the VelOzity team has it.\n\nPulse\nVelOzity`;
+    try { await sendViaResend({ from: FROM(), to: [inb.from], cc: CC(), subject: `Re: ${String(inb.subject || (b ? b.ref : 'your email')).replace(/^\s*re:\s*/i, '')} [PP-${taskId}]`, text: ack, html: `<pre style="font:14px/1.5 -apple-system,Segoe UI,sans-serif;white-space:pre-wrap">${ack.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>` });
+      db.prepare(`INSERT INTO pulse_email (task_id, client_id, to_json, cc_json, subject, body, status, created_by, created_at, sent_at) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(taskId, client, JSON.stringify([inb.from]), JSON.stringify(CC()), `Re: ${inb.subject || ''}`.slice(0, 200), ack, 'sent', 'pulse', iso(), iso()); } catch (e) { log.warn('[pulse mail] partner ack failed: ' + e.message); }
+    return { ok: true, proposals: created.map(c => c.id), task_id: taskId, booking: b ? b.ref : null };
+  }
+  // apply one proposal through the desk's own routes
+  async function applyProposal(p, user) {
+    const it = JSON.parse(p.payload || '{}'); const H = { 'content-type': 'application/json', 'x-pulse-enabled': '1', 'x-pinpoint-client': p.client_id };
+    if (!p.booking_id) return { error: 'no_booking', message: 'This item is not matched to a booking — record it from the booking itself.' };
+    const post = (path, body) => internal.json(path, { method: 'POST', headers: H, body: JSON.stringify(body) });
+    if (p.kind === 'charge') { const cur = String(it.currency || 'USD').toUpperCase(); if (cur !== 'USD') return { error: 'currency', message: `The partner's cost is in ${cur} — enter it in USD from the booking.` };
+      return post(`/bookings/${p.booking_id}/charges`, { category: it.category || 'other', cost_amount: Number(it.cost_amount), description: String(it.description || '').slice(0, 300), send: true }); }   // the client reads the description: the partner's words, never the partner's address
+    if (p.kind === 'delivery') return post(`/bookings/${p.booking_id}/delivery`, { date: it.date, window: it.window || undefined, note: it.note || undefined });
+    if (p.kind === 'stage') { const st = String(it.stage || ''); const date = it.date || new Date(now()).toISOString().slice(0, 10);
+      if (st === 'collected') { const pk = db.prepare('SELECT id FROM booking_pickup WHERE booking_id = ? AND picked_up_at IS NULL ORDER BY rowid LIMIT 1').get(p.booking_id); if (!pk) return { error: 'no_pickup', message: 'Every pickup on this booking is already collected.' }; return post(`/bookings/${p.booking_id}/pickups/${pk.id}/collected`, { date }); }
+      if (it.reference) { const ref = String(it.reference).toUpperCase().replace(/\s+/g, ''); const linked = db.prepare('SELECT 1 FROM consignment WHERE booking_id = ?').get(p.booking_id); if (!linked) { const r = await post(`/bookings/${p.booking_id}/ops/link`, /^[A-Z]{4}\d{7}$/.test(ref) || /^\d{3}-?\d{8}$/.test(ref) ? { reference: ref } : { mbl: ref }); if (r && r.error) return r; } }
+      return post(`/bookings/${p.booking_id}/ops/milestone`, { stage: st, date }); }
+    return { ok: true, noted: true };
+  }
+  const admin = [authenticateRequest, requireRole ? requireRole(['admin']) : (q, r, n) => n(), requireInternalOrg];
+  const shapeProposal = (p) => ({ ...p, payload: (() => { try { return JSON.parse(p.payload); } catch (_) { return {}; } })() });
+  app.get('/pulse/mail/proposals', ...admin, (req, res) => { const st = String(req.query.status || 'pending'); res.json({ proposals: db.prepare(`SELECT * FROM pulse_mail_proposal WHERE status = ? ORDER BY created_at DESC LIMIT 200`).all(st).map(shapeProposal) }); });
+  app.post('/pulse/mail/proposals/:id/apply', ...admin, async (req, res) => {
+    const p = db.prepare('SELECT * FROM pulse_mail_proposal WHERE id = ?').get(req.params.id); if (!p) return res.status(404).json({ error: 'not_found' }); if (p.status !== 'pending') return res.status(409).json({ error: 'decided', message: `Already ${p.status}.` });
+    try { const r = await applyProposal(p, who(req)); if (r && r.error) { db.prepare(`UPDATE pulse_mail_proposal SET status = 'failed', result = ?, decided_by = ?, decided_at = ? WHERE id = ?`).run(JSON.stringify(r).slice(0, 2000), who(req).userId, iso(), p.id); return res.status(409).json(r); }
+      db.prepare(`UPDATE pulse_mail_proposal SET status = 'applied', result = ?, decided_by = ?, decided_at = ? WHERE id = ?`).run(JSON.stringify(r).slice(0, 2000), who(req).userId, iso(), p.id);
+      closeTaskIfDone(p.task_id); note(req, 'pulse_mail_apply', { id: p.id, kind: p.kind }, 200); res.json({ ok: true, proposal: shapeProposal(db.prepare('SELECT * FROM pulse_mail_proposal WHERE id = ?').get(p.id)), result: r }); }
+    catch (e) { db.prepare(`UPDATE pulse_mail_proposal SET status = 'failed', result = ? WHERE id = ?`).run(String(e.message).slice(0, 500), p.id); res.status(500).json({ error: String(e.message || e) }); }
+  });
+  app.post('/pulse/mail/proposals/:id/decline', ...admin, (req, res) => {
+    const p = db.prepare('SELECT * FROM pulse_mail_proposal WHERE id = ?').get(req.params.id); if (!p) return res.status(404).json({ error: 'not_found' }); if (p.status !== 'pending') return res.status(409).json({ error: 'decided', message: `Already ${p.status}.` });
+    db.prepare(`UPDATE pulse_mail_proposal SET status = 'declined', reason = ?, decided_by = ?, decided_at = ? WHERE id = ?`).run(String((req.body || {}).reason || '').slice(0, 300) || null, who(req).userId, iso(), p.id);
+    closeTaskIfDone(p.task_id); note(req, 'pulse_mail_decline', { id: p.id }, 200); res.json({ ok: true });
+  });
+  function closeTaskIfDone(taskId) { if (!taskId) return; const open = db.prepare(`SELECT COUNT(*) n FROM pulse_mail_proposal WHERE task_id = ? AND status = 'pending'`).get(taskId).n; if (!open) { const all = db.prepare(`SELECT status FROM pulse_mail_proposal WHERE task_id = ?`).all(taskId).map(x => x.status); db.prepare(`UPDATE pulse_task SET status = 'done', done_at = ?, outcome = ? WHERE id = ? AND status = 'open'`).run(iso(), `Reviewed: ${all.filter(x => x === 'applied').length} applied, ${all.filter(x => x === 'declined').length} declined${all.includes('failed') ? ', ' + all.filter(x => x === 'failed').length + ' failed' : ''}`, taskId); } }
+
   app.post('/pulse/inbound', async (req, res) => {
     const v = verifySvix(req);
     if (!v.ok) { log.warn('[pulse mail] inbound refused: ' + v.error); return res.status(v.error.includes('not set') ? 503 : 401).json({ ok: false, error: v.error }); }
@@ -424,5 +548,5 @@ module.exports = function pulseTasks(deps) {
     recordInbound(ev).catch(e => log.warn('[pulse mail] inbound error: ' + e.message));
   });
 
-  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings };
+  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings, partnerMail, applyProposal };
 };

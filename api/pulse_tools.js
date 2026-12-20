@@ -1453,6 +1453,18 @@ module.exports = function makePulseTools(deps) {
   // ── Spoken mode ──
   // In a meeting the answer is heard, not read. Short, no tables, references spelled so a
   // listener can write them down, numbers rounded unless the exact figure is the point.
+  // ── a partner's email, read into what it asks Pinpoint to record ──
+  const EXTRACT_GUIDE = (persona) => [
+    'EXTRACTION. An email from VelOzity\'s partner (the forwarder / origin agent) about a booking follows. Read it and answer with ONE JSON object and nothing else — no prose, no markdown fence.',
+    `Shape: {"booking_ref": "<the Pinpoint reference in the mail, e.g. ${persona && persona.ref_example || 'SHB-2612-004'}, or null>", "items": [ ... ], "summary": "<one plain sentence of what the partner says>"}`,
+    'Each item is one of:',
+    '  {"kind":"charge","category":"magnetic_inspection|dg_inspection|customs_exam|remeasure|storage|fumigation|redelivery|other","cost_amount":<number, the partner\'s cost>,"currency":"USD","description":"<why, in the partner\'s words, one line>"}',
+    '  {"kind":"delivery","date":"YYYY-MM-DD","window":"HH:MM–HH:MM or null","note":"<dock, contact, or null>"}',
+    '  {"kind":"stage","stage":"collected|origin_cleared|departed|arrived|dest_cleared|fc_receipt","date":"YYYY-MM-DD","reference":"<container number, AWB or MBL if given, else null>"}',
+    '  {"kind":"document","label":"<which document>","note":"<what about it>"}',
+    'Rules: only what the mail states — never infer an amount, a date or a stage. Dates relative to the mail ("tomorrow", "Friday") resolve from the mail\'s date given to you; if none can be resolved, use null. A currency other than USD stays as written in currency. "fc_receipt" means delivered to the client\'s door. If the mail asks nothing of Pinpoint (a thank-you, a question), items is [].',
+  ].join('\n');
+
   // ── /v1/pulse/ask: a client's own system asking ──
   const API_GUIDE = [
     '## API channel',
@@ -1523,5 +1535,5 @@ module.exports = function makePulseTools(deps) {
     try { const out = await t.undo(record, ctx); return { ok: !out || !out.error, result: out, ms: Date.now() - started }; }
     catch (e) { return { ok: false, result: { error: String(e.message || e) }, ms: Date.now() - started }; }
   }
-  return { TOOLS, toolsFor, anthropicTools, runTool, undoTool, findTool, resolveWeek, isoWeek, mondayOf, API_GUIDE, GO_GUIDE, SPOKEN_GUIDE, EMAIL_GUIDE, MEETING_GUIDE, speakable, callRoute };
+  return { TOOLS, toolsFor, anthropicTools, runTool, undoTool, findTool, resolveWeek, isoWeek, mondayOf, EXTRACT_GUIDE, API_GUIDE, GO_GUIDE, SPOKEN_GUIDE, EMAIL_GUIDE, MEETING_GUIDE, speakable, callRoute };
 };
