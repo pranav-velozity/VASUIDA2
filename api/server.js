@@ -1811,6 +1811,7 @@ app.post('/pulse/chat',
     const _meetingMode = !!(_persona && _persona.as === 'meeting');
     const _summaryMode = !!(_persona && _persona.as === 'summary');
     const _emailMode = !!_persona && !_meetingMode && !_summaryMode;
+    const _apiMode = !!(req.auth && req.auth.apiKey);   // Drop A: a client's system asking through /v1/pulse/ask — read-only, plain text, metered as 'api'
 
     const userRole = req.auth?.orgRole || '';
     const roleLabel = {
@@ -1831,6 +1832,7 @@ app.post('/pulse/chat',
         // add a supplier or product, change / accept / cancel a booking, link a container, mark a stage
         // or a collection. Everything proposes first and waits for a yes.
         const canB = !_persona && !_meetingMode && !!(_tenantEarly && ['client', 'partner'].includes(_tenantEarly.org_type));
+        if (_apiMode) return 'You can only READ on this channel — for changes, point to the API\'s own endpoints or Ask VelOzity.';
         return canB
           ? 'You can also ACT on the bookings with the write tools you have been given (add_supplier, add_product, update_booking, approve_booking, cancel_booking, link_container, mark_stage, mark_collected, and go_queue / go_decide for what is waiting on the person). Every one returns {proposed:true}: nothing has happened yet; reply with ONE short sentence asking for approval ("Shall I accept the price on BK-2612-003, USD 2,500?") and nothing else. Never claim something was done unless a tool returned a receipt. Anything else (prices, the plan, invoices) is VelOzity\'s to change — say so and offer to leave a note.'
           : 'You cannot change anything for this user — for changes, guide them to the screen (e.g. "Confirm that in Transit Movements").';
@@ -2055,6 +2057,8 @@ app.post('/pulse/chat',
     const _tenant = (() => { try { return tenancyResolve(req.auth && req.auth.orgId, req.auth && req.auth.orgRole); } catch (_) { return null; } })();
     const toolCtx = {
       authorization: req.headers['authorization'] || '',
+      apiKey: _apiMode ? (req.get('x-api-key') || '') : '',
+      readOnly: _apiMode,
       client: curClient(),
       role: _persona ? (_persona.as === 'client' ? 'Client' : _meetingMode ? 'Admin' : 'Facility') : roleLabel,
       isInternal: _persona ? _persona.as !== 'client' : (!_tenant || !_tenant.org_type || _tenant.org_type === 'internal'),
@@ -2073,7 +2077,7 @@ app.post('/pulse/chat',
     const toolDefs = pulseTools.anthropicTools(toolCtx);
     // Pinpoint Go (the phone): the queue is the subject. Short, one card at a time, decisions through go_decide.
     const _goGuide = (pulseContext && pulseContext.surface === 'go') ? pulseTools.GO_GUIDE : '';
-    const guideText = [staticBlock, _marginGuide, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _goGuide, _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
+    const guideText = [staticBlock, _marginGuide, _style === 'spoken' ? pulseTools.SPOKEN_GUIDE : '', _goGuide, _apiMode ? pulseTools.API_GUIDE : '', _emailMode ? pulseTools.EMAIL_GUIDE(_persona) : '', _meetingMode ? pulseTools.MEETING_GUIDE(_persona) : ''].filter(Boolean).join('\n\n');
     // Two cache marks: the guide prefix (identical for weeks) and the data picture (identical
     // until a milestone, tracking event or plan changes it — so every tool round of a question,
     // and every question in the same few minutes, reads the transit block from cache instead of
@@ -2085,7 +2089,7 @@ app.post('/pulse/chat',
       ...(dynamicBlock ? [{ type: 'text', text: dynamicBlock }] : []),
     ];
     // Which job this is: picks the model and labels the usage record.
-    const _feature = String(req.body?.task || '') === 'insights' ? 'insights' : _summaryMode ? 'meeting_summary' : _meetingMode ? 'meeting' : _emailMode ? 'email' : _dryRun ? 'eval' : 'chat';
+    const _feature = String(req.body?.task || '') === 'insights' ? 'insights' : _summaryMode ? 'meeting_summary' : _meetingMode ? 'meeting' : _emailMode ? 'email' : _apiMode ? 'api' : _dryRun ? 'eval' : 'chat';
     const _model = (_feature === 'insights' || _feature === 'meeting_summary') ? PULSE_MODEL_LIGHT() : PULSE_MODEL();
 
     // Session memory: the browser sends the visible thread; the server keeps the tool
