@@ -23,6 +23,7 @@ module.exports = function makeGo(deps) {
   const minutesSince = (iso) => iso ? Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)) : null;
   const fmtDay = (d) => { if (!d) return null; const x = new Date(d + 'T00:00:00Z'); return x.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }); };
   const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
+  const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
   const tierLabel = (o, b) => (o.mode || b.mode) === 'Air' ? 'Air' : o.tier === 'sea_economy' ? 'Sea indirect' : o.tier === 'sea_direct' ? 'Sea direct' : (o.label || 'Sea');
 
   function whoAmI(req) {
@@ -33,7 +34,7 @@ module.exports = function makeGo(deps) {
     const names = Object.fromEntries(db.prepare('SELECT id, name FROM client').all().map(r => [r.id, r.name || r.id]));
     if (t.org_type === 'internal') {
       const admin = String(req.auth && req.auth.orgRole || '') === 'org:admin_auth';
-      const clients = [...new Set([...db.prepare(`SELECT client_id FROM client_capability WHERE capability = 'bookings' AND enabled = 1 AND client_id <> '__meta'`).all().map(r => r.client_id), ...db.prepare(`SELECT client_id FROM client_rule WHERE key = 'week_invoices' AND CAST(value AS INTEGER) = 1`).all().map(r => r.client_id)])].sort();   // week-invoice clients (ICONIC) join the admin's list
+      const clients = [...new Set([...db.prepare(`SELECT client_id FROM client_capability WHERE capability = 'bookings' AND enabled = 1 AND client_id <> '__meta'`).all().map(r => r.client_id), ...db.prepare(`SELECT client_id FROM client_rule WHERE key = 'week_invoices' AND CAST(value AS INTEGER) = 1`).all().map(r => r.client_id), ...(() => { try { return db.prepare(`SELECT DISTINCT client_id FROM plans WHERE client_id IS NOT NULL AND client_id <> ''`).all().map(r => r.client_id); } catch (_) { return []; } })()])].sort();   // plan-week clients (ICONIC) and week-invoice clients join the admin's list, so Glance and the Queue cover them
       return { role: admin ? 'admin' : 'ops', org: t.org_name || 'VelOzity', clients: clients.map(c => ({ id: c, name: names[c] || c })) };
     }
     if (t.org_type === 'client') { const c = t.client_ids[0]; return { role: 'client', org: t.org_name || names[c] || c, clients: c && bookingsOn(c) ? [{ id: c, name: names[c] || c }] : [] }; }
@@ -190,12 +191,17 @@ module.exports = function makeGo(deps) {
     }
     if (hasPlans(client) && pulseTools && req) {
       try {
-        const ws = pulseTools.mondayOf(today()); const ctx = { authorization: req.headers['authorization'] || '', apiKey: req.get('x-api-key') || '', readOnly: true, client, role: me.role === 'admin' ? 'Admin' : me.role === 'partner' ? 'Facility' : 'Client', isInternal: me.role === 'admin' || me.role === 'ops', isPartner: me.role === 'partner', noInternalOnly: true, today: today(), userId: req.auth && req.auth.userId || null, timeoutMs: 12000 };
+        const weekBlock = async (ws) => { const ctx = { authorization: req.headers['authorization'] || '', apiKey: req.get('x-api-key') || '', readOnly: true, client, role: me.role === 'admin' ? 'Admin' : me.role === 'partner' ? 'Facility' : 'Client', isInternal: me.role === 'admin' || me.role === 'ops', isPartner: me.role === 'partner', noInternalOnly: true, today: today(), userId: req.auth && req.auth.userId || null, timeoutMs: 12000 };
         const [rec, vas, tb] = await Promise.all([pulseTools.runTool('get_receiving', { week: ws }, ctx), pulseTools.runTool('get_vas_progress', { week: ws }, ctx), pulseTools.runTool('get_transit_board', {}, ctx)]);
         const R = rec && rec.result || {}, V = vas && vas.result || {}, T = tb && tb.result || {};
-        out.week = { monday: ws, iso: R.iso || V.iso || null, receiving_pct: R.pos ? Math.round((R.received || 0) / R.pos * 100) : null, received: R.received || 0, pos: R.pos || 0, outstanding: R.outstanding || 0,
+        return { monday: ws, iso: R.iso || V.iso || null, receiving_pct: R.pos ? Math.round((R.received || 0) / R.pos * 100) : null, received: R.received || 0, pos: R.pos || 0, outstanding: R.outstanding || 0,
           vas_pct: V.pct == null ? null : V.pct, applied: V.applied || 0, planned: V.planned || 0,
           transit: { total: T.total || 0, attention: (T.needs_attention || []).length, late: (T.needs_attention || []).filter(m => m.health && m.health.key === 'delayed').length, held: (T.needs_attention || []).filter(m => m.health && m.health.held).length, by_health: T.by_health || {} } };
+        };
+        const says = (w) => w && (w.pos || w.planned || w.transit.total);
+        const ws = pulseTools.mondayOf(today()); let w = await weekBlock(ws);
+        if (!says(w)) { const prev = await weekBlock(addDays(ws, -7)); if (says(prev)) w = { ...prev, prior: true }; }   // Monday before the plan is loaded: last week, marked
+        out.week = w;
       } catch (e) { out.week = { error: String(e.message || e) }; }
     }
     if (out.week && !out.week.error && !out.week.pos && !out.week.planned && !out.week.transit.total) delete out.week;   // a plan-less week says nothing
