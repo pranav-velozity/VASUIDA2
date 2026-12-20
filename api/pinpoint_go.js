@@ -14,6 +14,8 @@
 // `needs` names what a tap must supply first (reason, date+window, text) — the page asks, Pulse asks.
 module.exports = function makeGo(deps) {
   const { db, authenticateRequest, tenancyResolve, BI } = deps;
+  // the same read tools Pulse has, for the week figures on Glance (a second, stateless instance: nothing is shared)
+  let pulseTools = deps.pulseTools || null; if (!pulseTools) { try { pulseTools = require('./pulse_tools')({ port: Number(process.env.PORT) || 4000, log: { log() {}, warn() {}, error() {}, info() {} } }); } catch (e) { console.warn('[go] tools', e.message); } }
   const str = (v) => (v == null ? '' : String(v)).trim();
   const clabel = (c) => { try { return BI.CHARGES.label(c.category); } catch (_) { return c.category; } };
   const money = (v) => 'USD ' + Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
@@ -166,7 +168,49 @@ module.exports = function makeGo(deps) {
     return out;
   }
 
+  // ── Glance: one card per client — what is moving, what is late, how the week stands ──
+  // Door-to-door clients: from the dashboard builder (in motion, landing within 7 days, late against the
+  // need-by date, next to land). Plan-week clients (ICONIC): this week's receiving and VAS percentages and
+  // the transit board's attention count, through the same read tools Pulse uses, as the signed-in person.
+  const hasPlans = (client) => { try { return !!db.prepare('SELECT 1 FROM plans WHERE client_id = ? LIMIT 1').get(client); } catch (_) { return false; } };
+  const hasBookings = (client) => { try { return !!db.prepare(`SELECT 1 FROM booking WHERE client_id = ? AND status <> 'draft' LIMIT 1`).get(client); } catch (_) { return false; } };
+  async function glanceFor(client, me, req) {
+    const out = { client, name: (me.clients.find(c => c.id === client) || {}).name || client, needs_you: 0 };
+    try { out.needs_you = me.role === 'admin' ? adminCards(client).length : me.role === 'client' ? clientCards(client).length : partnerCards(client).filter(c => c.next || (c.delivery && c.delivery.book)).length; } catch (_) {}
+    if (hasBookings(client)) {
+      try {
+        const d = await BI.dashboardData(client, me.role !== 'client'); const t = today(); const items = (d && d.items || []).filter(it => it.track);
+        const live = items.filter(it => !it.track.stages[5].actual); const in7 = live.filter(it => it.track.expected_delivery && dayDiff(t, it.track.expected_delivery) <= 7 && dayDiff(t, it.track.expected_delivery) >= 0);
+        const late = live.filter(it => it.track.days_vs_need_by != null && it.track.days_vs_need_by > 0); const next = live.filter(it => it.track.expected_delivery && it.track.expected_delivery >= t).sort((a, b) => a.track.expected_delivery < b.track.expected_delivery ? -1 : 1)[0];
+        const open = (d && d.items || []).filter(it => !it.track && ['requested', 'quoted', 'released'].includes(it.status)).length;
+        out.d2d = { in_motion: live.length, landing_7d: in7.length, late: late.length, open_requests: open, next: next ? { ref: next.ref, date: next.track.expected_delivery, mode: next.mode } : null, late_refs: late.slice(0, 3).map(it => it.ref) };
+      } catch (e) { out.d2d = { error: String(e.message || e) }; }
+    }
+    if (hasPlans(client) && pulseTools && req) {
+      try {
+        const ws = pulseTools.mondayOf(today()); const ctx = { authorization: req.headers['authorization'] || '', apiKey: req.get('x-api-key') || '', readOnly: true, client, role: me.role === 'admin' ? 'Admin' : me.role === 'partner' ? 'Facility' : 'Client', isInternal: me.role === 'admin' || me.role === 'ops', isPartner: me.role === 'partner', noInternalOnly: true, today: today(), userId: req.auth && req.auth.userId || null, timeoutMs: 12000 };
+        const [rec, vas, tb] = await Promise.all([pulseTools.runTool('get_receiving', { week: ws }, ctx), pulseTools.runTool('get_vas_progress', { week: ws }, ctx), pulseTools.runTool('get_transit_board', {}, ctx)]);
+        const R = rec && rec.result || {}, V = vas && vas.result || {}, T = tb && tb.result || {};
+        out.week = { monday: ws, iso: R.iso || V.iso || null, receiving_pct: R.pos ? Math.round((R.received || 0) / R.pos * 100) : null, received: R.received || 0, pos: R.pos || 0, outstanding: R.outstanding || 0,
+          vas_pct: V.pct == null ? null : V.pct, applied: V.applied || 0, planned: V.planned || 0,
+          transit: { total: T.total || 0, attention: (T.needs_attention || []).length, late: (T.needs_attention || []).filter(m => m.health && m.health.key === 'delayed').length, held: (T.needs_attention || []).filter(m => m.health && m.health.held).length, by_health: T.by_health || {} } };
+      } catch (e) { out.week = { error: String(e.message || e) }; }
+    }
+    if (out.week && !out.week.error && !out.week.pos && !out.week.planned && !out.week.transit.total) delete out.week;   // a plan-less week says nothing
+    if (out.d2d && !out.d2d.error && !out.d2d.in_motion && !out.d2d.open_requests) delete out.d2d;
+    return out;
+  }
+
   function mount(app) {
+    app.get('/go/glance', authenticateRequest, async (req, res) => {
+      try {
+        const me = whoAmI(req); if (!me.role) return res.status(403).json({ error: 'no_access', reason: me.reason });
+        const want = str(req.query.client).toUpperCase(); const clients = me.clients.map(c => c.id).filter(c => !want || c === want);
+        const cards = []; for (const c of clients) cards.push(await glanceFor(c, me, req));
+        cards.sort((a, b) => (b.needs_you - a.needs_you) || ((b.d2d ? b.d2d.late : 0) - (a.d2d ? a.d2d.late : 0)));
+        res.json({ role: me.role, today: today(), cards });
+      } catch (e) { console.error('[go] glance', e); res.status(500).json({ error: String(e.message || e) }); }
+    });
     app.get('/go/me', authenticateRequest, (req, res) => {
       const me = whoAmI(req); if (!me.role) return res.status(403).json({ error: 'no_access', reason: me.reason });
       res.json({ ...me,  today: today(), voice: { stt: !!process.env.OPENAI_API_KEY, tts: !!process.env.ELEVENLABS_API_KEY } });
@@ -185,5 +229,5 @@ module.exports = function makeGo(deps) {
       } catch (e) { console.error('[go] queue', e); res.status(500).json({ error: String(e.message || e) }); }
     });
   }
-  return { mount, whoAmI, adminCards, clientCards, clientMotion, partnerCards };
+  return { mount, whoAmI, adminCards, clientCards, clientMotion, partnerCards, glanceFor };
 };
