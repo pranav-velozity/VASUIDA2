@@ -94,7 +94,7 @@ module.exports = function mountPublicApi({ app, db, PORT, authenticateRequest, r
   const INTERNAL = new Set(['cost_amount', 'cost_currency', 'cost_note', 'cost_legs', 'costed_at', 'partner_name', 'partner_transit_days', 'margin', 'margin_pct', 'quoted_by', 'released_by', 'cost_request_token']);
   const scrub = (o) => { if (Array.isArray(o)) return o.map(scrub); if (o && typeof o === 'object') { const out = {}; for (const [k, v] of Object.entries(o)) if (!INTERNAL.has(k)) out[k] = scrub(v); return out; } return o; };
   const client = (req) => req.auth && req.auth.apiKey ? req.auth.apiKey.client_id : curClient();
-  const writeScope = (req, res, next) => { if (req.method === 'GET') return next(); if (req.auth && req.auth.apiKey && !req.auth.apiKey.scopes.includes('write')) return res.status(403).json({ error: 'read_only_key', message: 'This key can read but not write.' }); next(); };
+  const writeScope = (req, res, next) => { if (req.method === 'GET' || req.path === '/pulse/ask' /* asking Pulse is a read, whatever the verb */) return next(); if (req.auth && req.auth.apiKey && !req.auth.apiKey.scopes.includes('write')) return res.status(403).json({ error: 'read_only_key', message: 'This key can read but not write.' }); next(); };
   const requireClient = (req, res, next) => { if (!(req.auth && req.auth.apiKey) && !str(req.get('x-pinpoint-client'))) return res.status(400).json({ error: 'no_client', message: 'Send x-pinpoint-client when calling /v1 with a staff login.' }); const c = client(req); if (!c || c === 'VOZ') return res.status(400).json({ error: 'no_client', message: 'Send x-pinpoint-client when calling /v1 with a staff login.' }); req.v1client = c; next(); };
   v1.use(authenticateRequest, requireClient, writeScope);
 
