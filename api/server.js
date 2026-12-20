@@ -12485,6 +12485,7 @@ const _cgInternals = consignmentRoutes._internals || {};
 // the moment a delay is registered. Both read-only on the consignment; neither names the provider.
 const delayReasons = require('./delay_reasons')({ db });
 const delayAlerts = require('./delay_alerts')({ db, sendViaResend, reasons: delayReasons, logger: console });
+try { delayAlerts.setPulse({ FROM: _pulseTasks.FROM, recordOutbound: _pulseTasks.recordOutbound }); } catch (e) { console.warn('[delay-alerts] pulse link', e.message); }   // Drop A4: alerts go from Pulse's mailbox, replies thread back
 try { _cgInternals.setReasons(delayReasons); } catch (_) {}
 delayAlerts.mount(app, authenticateRequest, requireRole, auditLog, curClient);
 

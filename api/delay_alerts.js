@@ -73,12 +73,22 @@ module.exports = function delayAlerts(deps) {
   let _lastMile = () => ({});
   function setLastMile(fn) { if (typeof fn === 'function') _lastMile = fn; }
 
-  function recipients() {
-    const split = (v) => String(v || '').split(',').map(x => x.trim()).filter(Boolean);
-    const from = process.env.DELAY_ALERT_FROM || process.env.ELEVATE_FROM || process.env.WEEKLY_REPORT_FROM || process.env.EXCEPTION_EMAIL_FROM || null;
-    return { to: split(process.env.DELAY_ALERT_TO || process.env.ELEVATE_TO), cc: split(process.env.DELAY_ALERT_CC || process.env.ELEVATE_CC),
-             from, replyTo: process.env.DELAY_ALERT_REPLY_TO || from };
+  // Drop A4 (Dec 2026): recipients come from the client's own mail set-up (Finance → Clients → Mail); the
+  // environment lists only ever stand in for the one client they were set up for (ELEVATE_CLIENT, ICONIC),
+  // so another client's delay can never go to that list. The mail goes from Pulse's mailbox with a Pulse
+  // thread behind it, so "why is this late?" in reply lands with Pulse and is answered.
+  const envClient = () => String(process.env.ELEVATE_CLIENT || 'ICONIC').toUpperCase();
+  function recipients(client) {
+    const split = (v) => String(v || '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+    let to = [], cc = [];
+    try { const cm = db.prepare('SELECT client_to, internal_to FROM client_mail WHERE client_id = ?').get(client); if (cm) { to = split(cm.client_to); cc = split(cm.internal_to); } } catch (_) {}
+    if (!to.length && String(client || '').toUpperCase() === envClient()) { to = split(process.env.DELAY_ALERT_TO || process.env.ELEVATE_TO); cc = split(process.env.DELAY_ALERT_CC || process.env.ELEVATE_CC); }
+    const pulseFrom = (_pulse && _pulse.FROM && _pulse.FROM()) || null;
+    const from = process.env.DELAY_ALERT_FROM || pulseFrom || process.env.ELEVATE_FROM || process.env.WEEKLY_REPORT_FROM || process.env.EXCEPTION_EMAIL_FROM || null;
+    const replyTo = process.env.DELAY_ALERT_REPLY_TO || (pulseFrom ? pulseFrom.replace(/^.*<([^>]+)>.*$/, '$1') : from);
+    return { to, cc, from, replyTo };
   }
+  let _pulse = null; function setPulse(p) { _pulse = p || null; }
 
   function clientName(id) {
     try { const r = db.prepare('SELECT name FROM client WHERE id = ?').get(id); return (r && r.name) || id; } catch (_) { return id; }
@@ -207,13 +217,16 @@ module.exports = function delayAlerts(deps) {
     const prev = db.prepare(`SELECT expected FROM delay_alert WHERE consignment_uid = ? AND id < ? AND state IN ('baseline','sent') ORDER BY id DESC LIMIT 1`).get(row.consignment_uid, row.id);
     if (prev && pos.expected <= ymd(prev.expected)) { db.prepare(`UPDATE delay_alert SET state = 'skipped', error = 'no later than already told' WHERE id = ?`).run(row.id); return; }
     row.expected = pos.expected; row.late_days = late;
-    const { to, cc, from, replyTo } = recipients();
+    const { to, cc, from, replyTo } = recipients(c.client_id);
     if (!to.length || !from || typeof sendViaResend !== 'function') {
       db.prepare(`UPDATE delay_alert SET state = 'failed', error = 'no recipients or sender configured' WHERE id = ?`).run(row.id); return;
     }
     const m = compose(row, c);
     if (/terminal\s?49|t49/i.test(m.subject + m.text + m.html)) { db.prepare(`UPDATE delay_alert SET state = 'failed', error = 'provider named in client mail' WHERE id = ?`).run(row.id); return; }
     const sentAt = new Date().toISOString();
+    // a Pulse thread behind the mail: a reply from anyone on the list threads to it (the mailbox matches the
+    // sender to the last mail Pulse sent them), so "why is this late?" is answered as the client, with the context
+    let taskId = null; try { if (_pulse && _pulse.recordOutbound) taskId = _pulse.recordOutbound({ client: c.client_id, title: `Delay told: ${c.reference || c.consignment_uid} — ${m.subject}`.slice(0, 300), detail: m.text.slice(0, 3000), to, cc, subject: m.subject, body: m.text }); } catch (e) { log.warn('[delay-alerts] pulse thread:', e.message); }
     try {
       const r = await sendViaResend({ from, replyTo, to, cc, subject: m.subject, html: m.html, text: m.text });
       db.prepare(`UPDATE delay_alert SET state = 'sent', sent_at = ?, to_json = ?, subject = ?, body = ?, resend_id = ?, expected = ?, late_days = ? WHERE id = ?`)
@@ -257,7 +270,7 @@ module.exports = function delayAlerts(deps) {
       const client = curClient();
       const counts = {}; for (const r of db.prepare('SELECT state, COUNT(*) n FROM delay_alert WHERE client_id = ? GROUP BY state').all(client)) counts[r.state] = r.n;
       const recent = db.prepare(`SELECT id, consignment_uid, registered_at, trigger, promised, expected_before, expected, late_days, short, reason, state, sent_at, error FROM delay_alert WHERE client_id = ? ORDER BY id DESC LIMIT 30`).all(client);
-      const { to, cc, from, replyTo } = recipients();
+      const { to, cc, from, replyTo } = recipients(client);
       res.json({ ok: true, enabled: enabled(), from, reply_to: replyTo, to, cc, window_min: windowMs() / 60000, counts, recent });
     });
     app.get('/delay-alerts/:uid', authenticateRequest, admin, (req, res) => res.json({ ok: true, alerts: history(String(req.params.uid)) }));
@@ -279,5 +292,5 @@ module.exports = function delayAlerts(deps) {
     log.log(`[delay-alerts] mounted — ${enabled() ? 'ON' : 'off (DELAY_ALERTS=true to send)'}`);
   }
 
-  return { register, tick, sendOne, baselineAll, lastTold, history, compose, position, setLastMile, mount, recipients, enabled };
+  return { register, tick, sendOne, baselineAll, lastTold, history, compose, position, setLastMile, mount, recipients, enabled , setPulse };
 };

@@ -114,6 +114,9 @@ module.exports = function pulseMeetings(deps) {
   //   Zoom    https://company.zoom.us/j/123…  or /my/room
   const MEETING_LINK = /https?:\/\/(?:(?:[a-z0-9-]+\.)?teams\.microsoft\.com\/(?:l\/meetup-join|meet)\/[^\s"'<>)\]]+|teams\.live\.com\/meet\/[^\s"'<>)\]]+|meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[?#][^\s"'<>)\]]*)?|[a-z0-9.-]*zoom\.us\/(?:j|my|s|w)\/[^\s"'<>)\]]+)/i;
   try { db.exec('ALTER TABLE pulse_meeting ADD COLUMN open_mode INTEGER NOT NULL DEFAULT 0'); } catch (_) {}
+  try { db.exec('ALTER TABLE pulse_meeting ADD COLUMN repeat_every TEXT'); } catch (_) {}        // Drop A4: weekly | fortnightly | null — the next occurrence is made when this one ends
+  try { db.exec('ALTER TABLE pulse_meeting ADD COLUMN next_id INTEGER'); } catch (_) {}           // the occurrence spawned from this one (made once)
+  try { db.exec('ALTER TABLE pulse_meeting ADD COLUMN series_id INTEGER'); } catch (_) {}         // the first meeting of the series
   const who = (req) => ({ userId: req.auth?.userId || 'anon', orgId: req.auth?.orgId || '', orgRole: req.auth?.orgRole || '' });
   const note = (req, action, body, status, error) => { try { const w = req ? who(req) : { userId: 'pulse', orgId: null, orgRole: null }; audit && audit.run(w.userId, w.orgId, w.orgRole, action, req ? req.path : '/pulse/meeting', req ? req.method : 'BOT', req ? req.ip : '', req ? req.headers['user-agent'] : 'recall', body, status, error); } catch (_) {} };
   const gate = [authenticateRequest, requireRole(['admin']), requireInternalOrg];
@@ -160,6 +163,22 @@ module.exports = function pulseMeetings(deps) {
   }
 
   // ── Creating a meeting ──
+  // Drop A4: a recurring meeting — when an occurrence ends (or fails to join), the next one is made once,
+  // same link, title, mode and organiser, a week or a fortnight on, and Pulse's bot is booked for it.
+  const STEP_DAYS = { weekly: 7, fortnightly: 14 };
+  async function spawnNext(m) {
+    try {
+      const fresh = getM(m.id); if (!fresh || !fresh.repeat_every || fresh.next_id || !STEP_DAYS[fresh.repeat_every]) return null;
+      const base = fresh.scheduled_at ? new Date(fresh.scheduled_at) : new Date(fresh.started_at || now()); if (isNaN(base)) return null;
+      let at = new Date(base.getTime() + STEP_DAYS[fresh.repeat_every] * 86400000); while (at.getTime() < now()) at = new Date(at.getTime() + STEP_DAYS[fresh.repeat_every] * 86400000);
+      const n = createMeeting({ meeting_url: fresh.meeting_url, title: fresh.title, client: fresh.client_id, scheduled_at: at.toISOString(), organiser: fresh.organiser, source: fresh.source || 'panel', created_by: fresh.created_by, created_by_name: fresh.created_by_name });
+      setM(n.id, { open_mode: fresh.open_mode ? 1 : 0, repeat_every: fresh.repeat_every, series_id: fresh.series_id || fresh.id });
+      setM(fresh.id, { next_id: n.id });
+      if (enabled()) { try { await createBot(getM(n.id)); } catch (e) { setM(n.id, { last_error: String(e.message || e).slice(0, 300) }); } }
+      log.log(`[pulse meeting] #${fresh.id} repeats ${fresh.repeat_every} → #${n.id} at ${at.toISOString()}`);
+      return getM(n.id);
+    } catch (e) { log.warn('[pulse meeting] repeat failed #' + m.id + ': ' + e.message); return null; }
+  }
   function createMeeting(o) {
     const url = String(o.meeting_url || '').trim();
     const m = url.match(MEETING_LINK); if (!m) throw new Error('That is not a Teams, Google Meet or Zoom link.');
@@ -316,6 +335,7 @@ module.exports = function pulseMeetings(deps) {
       const b = req.body || {};
       const m = createMeeting({ meeting_url: b.meeting_url, title: b.title, client: curClient(), scheduled_at: b.scheduled_at || null, organiser: b.organiser || null, source: 'panel', created_by: req.auth?.userId || null, created_by_name: b.created_by_name || null });
       if (b.open_mode != null) setM(m.id, { open_mode: b.open_mode ? 1 : 0 });
+      if (STEP_DAYS[b.repeat_every]) setM(m.id, { repeat_every: b.repeat_every, series_id: m.id });
       note(req, 'pulse_meeting_create', { id: m.id, url: m.meeting_url, when: m.scheduled_at, open: !!b.open_mode }, 200, null);
       if (!enabled()) { setM(m.id, { status: 'failed', last_error: 'Recall is not configured (RECALL_API_KEY)' }); return res.status(503).json({ ok: false, error: 'Meetings are not configured on the server yet.', meeting: shape(getM(m.id)) }); }
       await startMeeting(m);
@@ -365,6 +385,15 @@ module.exports = function pulseMeetings(deps) {
     finally { busy.delete(m.id); }
   });
   // Open mode on/off from the panel (also by voice: "Pulse, open mode" / "Pulse, name only").
+  // Drop A4: repeats weekly / fortnightly / not at all. Clearing it on any occurrence ends the series from there.
+  app.post('/pulse/meetings/:id/repeat', ...gate, async (req, res) => {
+    const m = getM(req.params.id); if (!m || m.client_id !== curClient()) return res.status(404).json({ ok: false, error: 'no such meeting' });
+    const every = String((req.body || {}).every || '').toLowerCase() || null; if (every && !STEP_DAYS[every]) return res.status(400).json({ ok: false, error: 'every: weekly | fortnightly | none' });
+    setM(m.id, { repeat_every: every, series_id: every ? (m.series_id || m.id) : m.series_id });
+    let next = null; if (every && ['ended', 'failed'].includes(m.status) && !m.next_id) next = await spawnNext(m);   // set on a past one: book the next now
+    note(req, 'pulse_meeting_repeat', { id: m.id, every }, 200, null);
+    res.json({ ok: true, meeting: shape(getM(m.id)), next: next ? shape(next) : null });
+  });
   app.post('/pulse/meetings/:id/mode', ...gate, async (req, res) => {
     const m = getM(req.params.id); if (!m || m.client_id !== curClient()) return res.status(404).json({ ok: false, error: 'no such meeting' });
     const on = !!(req.body || {}).open;
@@ -379,6 +408,7 @@ module.exports = function pulseMeetings(deps) {
     // Leaving a meeting that is (or looks) live ends it here and now: notes, tasks and the queued
     // actions must not wait for a status webhook that may never come.
     else if (['joining', 'waiting', 'live'].includes(m.status)) { setM(m.id, { status: 'ended', ended_at: iso() }); try { await finish(getM(m.id)); } catch (e) { log.warn('[pulse meeting] finish after leave failed #' + m.id + ': ' + e.message); } }
+    if (getM(m.id).status === 'ended') await spawnNext(m);
     note(req, 'pulse_meeting_leave', { id: m.id }, 200, null);
     res.json({ ok: true, meeting: shape(getM(m.id)) });
   });
@@ -528,6 +558,7 @@ module.exports = function pulseMeetings(deps) {
     setM(m.id, patch);
     log.log(`[pulse meeting] #${m.id} ${ev.event}${sub ? ' ' + sub : ''} → ${patch.status || m.status}`);
     if (patch.status === 'ended') { try { await finish(getM(m.id)); } catch (e) { log.warn('[pulse meeting] finish failed #' + m.id + ': ' + e.message); } }
+    if (patch.status === 'ended' || patch.status === 'failed') await spawnNext(m);
   });
 
   // ── After the meeting: summary, actions, retention ──
