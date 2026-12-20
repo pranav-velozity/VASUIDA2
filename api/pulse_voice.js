@@ -56,6 +56,8 @@ module.exports = function pulseVoice(deps) {
     requests    INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS pulse_voice_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, day TEXT NOT NULL, user_id TEXT, client_id TEXT, role TEXT, stt_seconds REAL NOT NULL DEFAULT 0, tts_chars INTEGER NOT NULL DEFAULT 0)`);   // Drop B7: per request, attributed to the client on screen
+  const vlog = (req, secs, chars) => { try { db.prepare('INSERT INTO pulse_voice_log (at, day, user_id, client_id, role, stt_seconds, tts_chars) VALUES (?,?,?,?,?,?,?)').run(new Date().toISOString(), today(), who(req).userId, String(req.get('x-pinpoint-client') || '').toUpperCase() || null, req.auth && req.auth.orgRole || null, secs || 0, chars || 0); } catch (_) {} };
   const qGet = db.prepare('SELECT stt_seconds, tts_chars, requests FROM pulse_voice_usage WHERE user_id=? AND day=?');
   const qAdd = db.prepare(`INSERT INTO pulse_voice_usage (user_id, day, stt_seconds, tts_chars, requests) VALUES (?, ?, ?, ?, 1)
     ON CONFLICT(user_id, day) DO UPDATE SET stt_seconds = stt_seconds + excluded.stt_seconds, tts_chars = tts_chars + excluded.tts_chars, requests = requests + 1`);
@@ -125,7 +127,7 @@ module.exports = function pulseVoice(deps) {
         return res.status(502).json({ error: 'stt_failed', message: 'Transcription failed.', status: r.status });
       }
       const text = String(j.text || '').trim();
-      qAdd.run(who(req).userId, today(), secs, 0);
+      qAdd.run(who(req).userId, today(), secs, 0); vlog(req, secs, 0);
       note(req, 'pulse_transcribe', { bytes: buf.length, secs, mode, chars: text.length }, 200, null);
       res.json({ text, ms: Date.now() - t0, seconds: Math.round(secs * 10) / 10 });
     } catch (e) {
@@ -173,7 +175,7 @@ module.exports = function pulseVoice(deps) {
     if (overCap(req, res, text.length / CHARS_PER_SECOND)) return;
     try {
       const out = await synthesize(text);
-      qAdd.run(who(req).userId, today(), 0, text.length);
+      qAdd.run(who(req).userId, today(), 0, text.length); vlog(req, 0, text.length);
       note(req, 'pulse_speak', { chars: text.length, voice: out.voice }, 200, null);
       res.setHeader('content-type', 'audio/mpeg');
       res.setHeader('cache-control', 'no-store');

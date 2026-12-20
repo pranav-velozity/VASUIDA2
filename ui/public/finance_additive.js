@@ -273,6 +273,9 @@ function injectSkeleton(host){
         <button class="fin-nav-item" id="fin-nav-clients" onclick="window._finTab('clients')">
           <span class="nav-icon">${icons.clients || icons.expenses}</span>Clients
         </button>
+        <button class="fin-nav-item" id="fin-nav-usage" onclick="window._finTab('usage')">
+          <span class="nav-icon">${icons.rates || icons.expenses}</span>Usage
+        </button>
       </div>
 
       <div style="margin:8px 16px;height:1px;background:rgba(255,255,255,0.07);"></div>
@@ -313,6 +316,7 @@ function injectSkeleton(host){
       <div id="fin-tab-rates" style="display:none;"></div>
       <div id="fin-tab-quotes" style="display:none;"></div>
       <div id="fin-tab-clients" style="display:none;"></div>
+      <div id="fin-tab-usage" style="display:none;"></div>
     </div>
   </div>
   <div class="fin-panel" id="fin-panel"></div>
@@ -537,7 +541,7 @@ function paintStatement(){
 
 window._finTab=function(tab){
   _finState.tab=tab;
-  ['invoices','statement','pl','expenses','rates','quotes','clients'].forEach(t=>{
+  ['invoices','statement','pl','expenses','rates','quotes','clients','usage'].forEach(t=>{
     const btn=el('fin-nav-'+t),content=el('fin-tab-'+t);
     if(btn)btn.classList.toggle('active',t===tab);
     if(content)content.style.display=t===tab?'':'none';
@@ -552,6 +556,7 @@ window._finTab=function(tab){
   if(tab==='rates')renderRatesTab();
   if(tab==='quotes')renderQuotesTab();
   if(tab==='clients'){const h=el('fin-tab-clients');if(h&&window._finClients)window._finClients.render(h);}
+  if(tab==='usage')renderUsageTab();
 };
 
 // ── Rates: the client's invoice line template — rate, quantity source and multiplier ──
@@ -648,6 +653,36 @@ async function renderBillingCard(){
 
 // ── Quotes: who prices door-to-door and air requests for this client, and who hears back ──
 const qapi=(p,o={})=>api(p,{...o,headers:{...(o.headers||{}),'x-pinpoint-client':window.pinpointClient||'ICONIC'}});
+// ── Usage: what each client cost and did this month — Pulse by who was served, voice, Go, the API (Drop B7, admin-only) ──
+let _usageMonth=null;
+async function renderUsageTab(){
+  const host=el('fin-tab-usage'); if(!host) return;
+  host.innerHTML='<div style="padding:24px;color:'+MID+';font-size:12px;">Loading…</div>';
+  try{
+    const d=await api('/finance/usage'+(_usageMonth?'?month='+_usageMonth:'')); _usageMonth=d.month;
+    const th=(t,r)=>'<th style="text-align:'+(r?'right':'left')+';padding:6px 8px;border-bottom:0.5px solid rgba(0,0,0,0.08);font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:'+LIGHT+';white-space:nowrap;">'+t+'</th>';
+    const td=(r)=>'padding:8px;border-bottom:0.5px solid rgba(0,0,0,0.05);font-size:12px;vertical-align:middle;'+(r?'text-align:right;font-variant-numeric:tabular-nums;':'');
+    const usd=(v)=>'$'+Number(v||0).toFixed(2); const n=(v)=>Number(v||0).toLocaleString('en-US');
+    const who=(c)=>{const w=c.by_who||{};const parts=[['client','client'],['partner','partner'],['velozity','VelOzity'],['api','API'],['system','jobs']].filter(([k])=>w[k]).map(([k,l])=>l+' '+usd(w[k]));return parts.length?parts.join(' · '):'—';};
+    const monthLabel=(m)=>{const [y,mo]=m.split('-');return new Date(Date.UTC(+y,+mo-1,1)).toLocaleDateString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});};
+    const sel='<select id="fin-usage-month" style="border:0.5px solid rgba(0,0,0,.14);border-radius:7px;padding:5px 8px;font:inherit;font-size:12px;background:#fff;">'+(d.months||[]).map(m=>'<option value="'+m+'"'+(m===d.month?' selected':'')+'>'+monthLabel(m)+'</option>').join('')+'</select>';
+    const rows=(d.clients||[]).map(c=>'<tr>'
+      +'<td style="'+td()+'"><b>'+esc(c.name)+'</b><div style="font-size:10.5px;color:'+LIGHT+'">'+esc(c.client)+'</div></td>'
+      +'<td style="'+td(1)+'"><b>'+usd(c.pulse_usd)+'</b><div style="font-size:10.5px;color:'+LIGHT+'">'+n(c.pulse_calls)+' calls</div></td>'
+      +'<td style="'+td()+'font-size:11px;color:'+MID+'">'+who(c)+'</td>'
+      +'<td style="'+td(1)+'">'+(c.voice_stt_min?Number(c.voice_stt_min).toFixed(1)+' min':'—')+'<div style="font-size:10.5px;color:'+LIGHT+'">'+(c.voice_tts_chars?n(c.voice_tts_chars)+' chars spoken':'')+'</div></td>'
+      +'<td style="'+td(1)+'">'+(c.go_decisions?n(c.go_decisions):'—')+'</td>'
+      +'<td style="'+td(1)+'">'+(c.api_calls?n(c.api_calls):'—')+'<div style="font-size:10.5px;color:'+LIGHT+'">'+(c.pulse_api_calls?n(c.pulse_api_calls)+' Pulse':'')+'</div></td>'
+      +'</tr>').join('');
+    host.innerHTML='<div class="fin-card" style="padding:16px 18px;">'
+      +'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:10px;"><div><div style="font-size:13px;font-weight:700;">Usage by client <span style="font-weight:400;color:'+MID+';">· what each client cost and did — Pulse by who was served, voice minutes, decisions made on the phone, API calls. VelOzity admins only.</span></div></div>'+sel+'</div>'
+      +'<table style="width:100%;border-collapse:collapse;"><thead><tr>'+th('Client')+th('Pulse',1)+th('By who')+th('Voice',1)+th('Go decisions',1)+th('API calls',1)+'</tr></thead><tbody>'+(rows||'<tr><td colspan="6" style="'+td()+'color:'+MID+'">Nothing this month.</td></tr>')+'</tbody>'
+      +'<tfoot><tr><td style="'+td()+'font-weight:700;">Total</td><td style="'+td(1)+'font-weight:700;">'+usd(d.total_usd)+'</td><td colspan="4"></td></tr></tfoot></table>'
+      +'<div style="margin-top:10px;font-size:11px;color:'+LIGHT+'">Pulse is the model cost at list price (Sydney days). "jobs" are Pulse\'s own runs — briefings, digests, the weekly report. Voice is speech in (minutes) and out (characters). API calls are every /v1 request on the client\'s keys; Pulse via the API is counted within them and separately.</div>'
+      +'</div>';
+    const ms=el('fin-usage-month'); if(ms) ms.onchange=()=>{_usageMonth=ms.value;renderUsageTab();};
+  }catch(e){host.innerHTML='<div style="padding:24px;color:#990033;font-size:12px;">'+esc(e.message)+'</div>';}
+}
 async function renderQuotesTab(){
   const host=el('fin-tab-quotes'); if(!host) return;
   host.innerHTML='<div style="padding:24px;color:'+MID+';font-size:12px;">Loading…</div>';

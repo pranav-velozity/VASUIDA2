@@ -227,7 +227,7 @@ const corsOptions = {
   // x-pulse-enabled must be listed or the browser's preflight rejects every AI call from
   // the SPA — the request never reaches the handler, so the failure looks like a server
   // error rather than a CORS one.
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-pinpoint-client', 'x-pulse-enabled']
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-pinpoint-client', 'x-pulse-enabled', 'x-pinpoint-surface', 'x-api-key']
 };
 // Same-origin requests still carry an Origin header on POST/PUT/DELETE. The allow list
 // holds the SPA hosts, not the API's own, so a page served BY this app posting back to it
@@ -260,6 +260,13 @@ app.use((req, _res, next) => {
 });
 
 app.use(express.json({ limit: '100mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
+// Drop B7: what the phone does is counted per client (Finance → Usage): every change made from Go (table made once db is open)
+app.use((req, res, next) => {
+  if (req.get('x-pinpoint-surface') !== 'go' || !/^(POST|PUT|DELETE)$/.test(req.method) || /^\/(pulse\/(transcribe|speak)|go\/push)/.test(req.path)) return next();
+  res.on('finish', () => { try { if (res.statusCode >= 300) return; const t = new Date(); const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney', year: 'numeric', month: '2-digit', day: '2-digit' }).format(t);
+    db.prepare('INSERT INTO go_usage (at, day, user_id, role, client_id, method, path, status) VALUES (?,?,?,?,?,?,?,?)').run(t.toISOString(), day, req.auth && req.auth.userId || null, req.auth && req.auth.orgRole || null, String(req.get('x-pinpoint-client') || '').toUpperCase() || null, req.method, String(req.originalUrl || req.url).split('?')[0].slice(0, 160), res.statusCode); } catch (_) {} });
+  next();
+});
 
 // Webhook arrival log, mounted ABOVE the rate limiter.
 //
@@ -372,6 +379,7 @@ function toISODate(v) {
 
 // --- DB setup ---
 const db = new Database(DB_FILE);
+db.exec('CREATE TABLE IF NOT EXISTS go_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, day TEXT NOT NULL, user_id TEXT, role TEXT, client_id TEXT, method TEXT, path TEXT, status INTEGER)');   // Drop B7: changes made from the phone, per client
 db.pragma('journal_mode = WAL');
 db.exec(`
 CREATE TABLE IF NOT EXISTS records (
@@ -2122,7 +2130,7 @@ app.post('/pulse/chat',
         system: sysBlocks,
         tools: toolDefs,
         messages: convo,
-      }, { headers: { 'anthropic-beta': 'prompt-caching-2024-07-31' }, _pulseFeature: _feature, _pulseMeta: { client: toolCtx.client, userId: toolCtx.userId } });
+      }, { headers: { 'anthropic-beta': 'prompt-caching-2024-07-31' }, _pulseFeature: _feature, _pulseMeta: { client: toolCtx.client, userId: toolCtx.userId, who: _apiMode ? 'api' : (req.auth && req.auth.internal) ? 'system' : toolCtx.isPartner ? 'partner' : toolCtx.isInternal ? 'velozity' : 'client' } });
       stop = response.stop_reason;
       const toolUses = response.content.filter(b => b.type === 'tool_use');
       if (stop !== 'tool_use' || !toolUses.length) {
