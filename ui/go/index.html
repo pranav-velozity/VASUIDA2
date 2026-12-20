@@ -77,6 +77,7 @@ button{font:inherit;cursor:pointer;border:0;background:none;padding:0;color:inhe
 .seg{display:inline-flex;background:#fff;border:.5px solid rgba(0,0,0,.08);border-radius:12px;padding:2px}.seg button{height:24px;padding:0 10px;border-radius:10px;font-size:10.5px;font-weight:600;color:var(--mid)}.seg button.on{background:var(--ink);color:#fff}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}.stat{background:#F7F7F5;border-radius:11px;padding:8px 6px;text-align:center}.stat b{display:block;font-size:17px;font-weight:800;letter-spacing:-.02em}.stat.bad b{color:#990033}.stat span{font-size:9.5px;color:var(--mut)}
 .rings{display:flex;gap:14px;align-items:center;margin-top:10px}.ring2{position:relative;width:52px;height:52px;flex:none}.ring2 .n{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;font-weight:800;line-height:1}.ring2 .n small{font-size:8px;color:var(--mut);font-weight:600;margin-top:2px}
+.bell{display:none;align-items:center;gap:8px;background:#fff;border:.5px solid var(--line);border-radius:14px;padding:8px 10px 8px 12px;font-size:11px;color:#3A3A40;margin:0 0 2px}.bell.on{display:flex}.bell span{flex:1}
 .who{width:28px;height:28px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;border:1px solid rgba(0,0,0,.08)}
 .cl{font-size:10px;font-weight:600;color:var(--mid);background:#fff;border:1px solid rgba(0,0,0,.08);border-radius:10px;height:22px;padding:0 8px}
 </style>
@@ -84,6 +85,7 @@ button{font:inherit;cursor:pointer;border:0;background:none;padding:0;color:inhe
 <body>
 <div id="app">
   <div class="top"><div><div class="eye" id="eye">Pinpoint Go</div><div class="h1" id="h1">…</div></div><div class="hdr-right" id="hdr"></div></div>
+  <div style="padding:0 14px"><div class="bell" id="bell"><span>Get told the moment something needs you</span><button class="g b ink" id="bell-no" aria-label="Not now"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button><button class="g b mint" id="bell-yes" aria-label="Turn on notifications"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg></button></div></div>
   <div class="scroll" id="list"><div class="empty">Signing in…</div></div>
 </div>
 <div class="talk" id="talk"></div>
@@ -146,6 +148,7 @@ window.__clerkOnLoad = function () { if (window.Clerk) GO.boot(); };
   async function load() {
     const me = await api('GET', '/go/me'); if (!me.ok) { $('#list').innerHTML = '<div class="empty">' + (me.body.error === 'no_access' ? 'This login has no Pinpoint Go access yet. Ask VelOzity.' : esc(me.body.message || me.body.error || 'Could not load')) + '</div>'; return; }
     S.me = me.body; S.voice = me.body.voice || {}; if (!S.client && me.body.role !== 'admin') S.client = (me.body.clients[0] || {}).id || null;
+    push.offer();
     $('#dock').style.display = ''; $('#ask').placeholder = me.body.role === 'client' ? 'Ask VelOzity — “where is 003?”' : me.body.role === 'partner' ? 'Tell Pulse — “delivered, signed by Sam”' : 'Ask Pulse — “what needs me?”';
     await refresh();
   }
@@ -347,6 +350,30 @@ window.__clerkOnLoad = function () { if (window.Clerk) GO.boot(); };
   }
   mic.addEventListener('pointerdown', micDown); mic.addEventListener('pointerup', micUp); mic.addEventListener('pointercancel', micUp); mic.addEventListener('pointerleave', (e) => { if (V.rec) micUp(e); }); mic.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  // ── push: the phone is told when something lands on its queue. Offered once the server has keys and the
+  // browser can do it (on iPhone only from the home screen); declined stays declined on this phone. ──
+  const push = {
+    b64: (s) => { const p = '='.repeat((4 - s.length % 4) % 4); const b = (s + p).replace(/-/g, '+').replace(/_/g, '/'); const raw = atob(b); return Uint8Array.from([...raw].map(c => c.charCodeAt(0))); },
+    can() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; },
+    async offer() {
+      try {
+        if (!push.can()) return; if (Notification.permission === 'denied') return; if (localStorage.getItem('go.push') === 'no') return;
+        const k = await api('GET', '/go/push/key'); if (!k.ok || !k.body.enabled) return; push.key = k.body.key;
+        const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription();
+        if (sub && Notification.permission === 'granted') { await push.register(sub); return; }   // already on: keep the server's copy fresh (role / clients may have changed)
+        $('#bell').classList.add('on');
+      } catch (_) {}
+    },
+    async enable() {
+      try {
+        const perm = await Notification.requestPermission(); if (perm !== 'granted') { $('#bell').classList.remove('on'); toast('Notifications stay off'); return; }
+        const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: push.b64(push.key) });
+        const r = await push.register(sub); $('#bell').classList.remove('on'); toast(r ? 'You will be told when something needs you' : 'Could not turn notifications on');
+      } catch (e) { $('#bell').classList.remove('on'); toast('Could not turn notifications on'); }
+    },
+    async register(sub) { const r = await api('POST', '/go/push/subscribe', { subscription: sub.toJSON ? sub.toJSON() : sub }); return r.ok; },
+  };
+  $('#bell-yes').addEventListener('click', () => push.enable()); $('#bell-no').addEventListener('click', () => { try { localStorage.setItem('go.push', 'no'); } catch (_) {} $('#bell').classList.remove('on'); });
   // keep the queue fresh while the phone is open
   setInterval(() => { if (S.me && !S.busy && document.visibilityState === 'visible') refresh(); }, 60000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.me) refresh(); });

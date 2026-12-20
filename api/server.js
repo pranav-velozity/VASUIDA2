@@ -20820,7 +20820,9 @@ try {
   BI.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, { charges: BI.CHARGES, scheduleDelivery: BI.scheduleDelivery, dashboardData: BI.dashboardData, productsOverview: BI.productsOverview, performance: BI.PERF && BI.PERF.build, reports: BI.REPORTS, forClient: BI.forClient, ref: partnerRef, receiving: partnerReceiving });
 } catch (e) { console.error('[partner ops] mount', e.message); }
 // ── Pinpoint Go (the phone): the decision queue per role, read-only — every yes goes through the routes above ──
-try { require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals }).mount(app); } catch (e) { console.error('[go] mount', e.message); }
+let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
+// Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
+let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
 
 // ── Door-to-door invoicing, per booking (Finance, admin only) ──
