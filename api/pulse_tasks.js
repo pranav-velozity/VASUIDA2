@@ -358,6 +358,9 @@ module.exports = function pulseTasks(deps) {
     // client's mail set-up or the partner organisation's own domain — is read into items for review, on a
     // thread Pulse started or not.
     const pc = partnerClients(from); if (pc.length) return { client: pc[0], clients: pc, persona: 'partner' };
+    // Drop A4: a client's own domain decides before the thread rule, so a client replying to a mail Pulse sent
+    // them (a delay alert) is answered as the client — never as a colleague on the thread.
+    const dom0 = domainClient(from); if (dom0 && dom0.client) return { client: dom0.client, persona: 'client' };
     if (taskRow) {
       // On Pulse's own thread: the people Pulse wrote to may answer; the client is the task's.
       const wrote = db.prepare(`SELECT 1 FROM pulse_email WHERE task_id = ? AND status = 'sent' AND (lower(to_json) LIKE ? OR lower(cc_json) LIKE ?)`).get(taskRow.id, `%"${from}"%`, `%"${from}"%`);
@@ -448,6 +451,16 @@ module.exports = function pulseTasks(deps) {
     const rows = db.prepare('SELECT id, resend_id, from_addr, subject, kind, task_id, received_at, length(text) AS text_len, substr(text,1,160) AS preview FROM pulse_inbound ORDER BY id DESC LIMIT 25').all();
     res.json({ ok: true, inbound: rows, replies: REPLY_MODE(), reply_clients: REPLY_CLIENTS() });
   });
+  // A mail another module sends in Pulse's name (the delay alert) gets a task and a sent record here, so a
+  // reply with the [PP-n] tag threads back to Pulse with the context and is answered as the client.
+  function recordOutbound(o) {
+    const r = db.prepare(`INSERT INTO pulse_task (client_id, title, detail, owner, status, due_at, about, source, created_by, created_by_name, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(o.client, String(o.title || 'Pulse mail').slice(0, 300), String(o.detail || '').slice(0, 4000), 'pulse', 'replied', null, null, o.source || 'alert', 'pulse', null, iso());
+    const taskId = Number(r.lastInsertRowid);
+    db.prepare(`INSERT INTO pulse_email (task_id, client_id, to_json, cc_json, subject, body, status, created_by, created_at, sent_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .run(taskId, o.client, JSON.stringify(o.to || []), JSON.stringify(o.cc || []), String(o.subject || '').slice(0, 200), String(o.body || '').slice(0, 20000), 'sent', 'pulse', iso(), iso());
+    return taskId;
+  }
   // ── Drop A: a partner's email becomes items for VelOzity to approve — never a client send on its own ──
   // "Storage 4 days USD 900 on SHB-004", "delivery booked Fri 14–16, dock 3", "container CMAU1234567 departed
   // today": Pulse reads the mail into charge / delivery / stage items, each held as a proposal with the one
@@ -548,5 +561,5 @@ module.exports = function pulseTasks(deps) {
     recordInbound(ev).catch(e => log.warn('[pulse mail] inbound error: ' + e.message));
   });
 
-  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings, partnerMail, applyProposal };
+  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings, partnerMail, applyProposal, recordOutbound };
 };
