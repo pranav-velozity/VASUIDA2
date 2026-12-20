@@ -7804,8 +7804,11 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
         // Misc lines
         lines.push({ sort_order: lines.length + customsLines.length, description:'', unit_label:'', rate:0, quantity:0, total:0, gst_free:0, is_misc:1 });
         lines.push({ sort_order: lines.length + customsLines.length + 1, description:'', unit_label:'', rate:0, quantity:0, total:0, gst_free:0, is_misc:1 });
+        // Dec 2026: the safety net — one line per container at the card rate (0 switches it off); taxable like the container line
+        const _rNet = rateFor(_c2, 'sea_safety_net', 30);
+        const netLines = _rNet > 0 ? containers.map((c, i) => ({ sort_order: lines.length + customsLines.length + i, description: `Safety Net - ${c.container_id||'—'}`, unit_label: 'Per Container', container_id: c.container_id || '', service_code: 'sea_safety_net', rate: _rNet, quantity: 1, total: _rNet, gst_free: 0, is_misc: 0 })) : [];
         const customs = customsLines.reduce((s,l)=>s+l.total, 0);
-        return res.json({ type:'SEA', week_start, containers, lanes, lines: [...lines, ...customsLines], customs, subtotal:0, gst:0, total:customs });
+        return res.json({ type:'SEA', week_start, containers, lanes, lines: [...lines, ...customsLines, ...netLines], customs, subtotal:0, gst:0, total:customs });
       }
       if (type === 'AIR') {
         // Group by zendesk
@@ -7863,12 +7866,16 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
                                       AND date_local BETWEEN ? AND ? GROUP BY po_number`).all(_c2, week_start, we)) {
           if (_poIsAir.get(String(r.po_number || '').trim().toUpperCase())) airUnits += r.n;
         }
-        const _rLabel = rateFor(_c2, 'vas_additional_labelling', 0.01);
-        const _labelQty = airUnits * 3;
+        // Dec 2026: the PO labels line reads the rate card — rate and labels-per-unit (multiplier, 4) are
+        // editable under Finance → Rates; nothing is hard-coded any more
+        const _lab = (() => { try { return db.prepare('SELECT rate, qty_multiplier, label, gst_free FROM client_rate WHERE client_id=? AND service_code=?').get(_c2, 'air_po_labels'); } catch (_) { return null; } })();
+        const _rLabel = _lab && _lab.rate != null ? Number(_lab.rate) : rateFor(_c2, 'vas_additional_labelling', 0.01);
+        const _perUnit = _lab && _lab.qty_multiplier ? Number(_lab.qty_multiplier) : 4;
+        const _labelQty = Math.round(airUnits * _perUnit);
         const _labelTotal = Math.round(_rLabel * _labelQty * 100) / 100;
-        lines.push({ sort_order: lines.length, description: '3 Additional PO Labels Per Carton',
+        lines.push({ sort_order: lines.length, description: `${_perUnit} Additional PO Labels Per Unit`, service_code: 'air_po_labels',
           unit_label: 'Per Unit', rate: _rLabel, quantity: _labelQty, total: _labelTotal,
-          gst_free: 0, is_misc: 0 });
+          gst_free: _lab && _lab.gst_free ? 1 : 0, is_misc: 0 });
 
         lines.push({ sort_order: lines.length, description:'Customs Processing', unit_label:'Flat Fee', rate:_rCustoms, quantity:airLanes.length||1, total:_rCustoms*(airLanes.length||1), gst_free:1, is_misc:0 });
         lines.push({ sort_order: lines.length+1, description:'', unit_label:'', rate:0, quantity:0, total:0, gst_free:0, is_misc:1 });
@@ -20272,6 +20279,8 @@ CREATE TABLE IF NOT EXISTS client_rate (
       ['vas_storage',              'Storage post-processing',          'unit per day',  0.01],
       ['carton_replacement',       'Carton Replacement \u2013 labour only', 'carton',   1.10],
       ['customs_clearance',        'Customs Clearance',                'container',   158.00],
+      ['sea_safety_net',           'Safety Net',                       'container',    30.00],   // Dec 2026: per sea container, on the SEA invoice
+      ['air_po_labels',            'Additional PO Labels (air)',       'unit',          0.01],   // Dec 2026: air units × multiplier (4) — was hard-coded ×3
       ['sea_container_40ft',       'Sea Container \u2014 40ft',             'container',  8100.00],
       ['sea_container_20ft',       'Sea Container \u2014 20ft',             'container',  5500.00],
     ];
@@ -20325,6 +20334,15 @@ const QTY_SOURCES = ['applied_units', 'carton_delta', 'cartons_replaced', 'palle
 
 // One-time metadata pass: gives the seeded rows their quantity behaviour and ordering,
 // and sets the invoice code used in reference numbers.
+// Dec 2026: the two week-invoice lines added after the templates step ran — give them their template once
+(function rateTemplatesV3(){
+  try {
+    if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='rates_v3'`).get()) return;
+    const up = db.prepare(`UPDATE client_rate SET invoice_type=?, qty_source=?, qty_multiplier=?, sort_order=?, gst_free=? WHERE service_code=? AND invoice_type='VAS' AND qty_source='manual'`);
+    up.run('SEA', 'manual', 1, 3, 0, 'sea_safety_net'); up.run('AIR', 'air_units', 4, 1, 0, 'air_po_labels');
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta', 'rates_v3', 1)`).run();
+  } catch (e) { console.error('[rates:v3]', e.message); }
+})();
 (function rateTemplatesV2(){
   try {
     if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='rates_v2'`).get()) return;
@@ -20341,6 +20359,8 @@ const QTY_SOURCES = ['applied_units', 'carton_delta', 'cartons_replaced', 'palle
       ['inbound_pallet',           'VAS', 'pallets_received',     1, 0, 0],
       ['envelope_dispatched',      'VAS', 'envelopes_dispatched', 1, 1, 0],
       ['customs_clearance',        'FREIGHT', 'manual',           1, 0, 1],
+      ['sea_safety_net',           'SEA', 'manual',               1, 3, 0],
+      ['air_po_labels',            'AIR', 'air_units',            4, 1, 0],
       ['sea_container_40ft',       'SEA', 'manual',               1, 1, 0],
       ['sea_container_20ft',       'SEA', 'manual',               1, 2, 0],
     ];
@@ -20360,7 +20380,7 @@ const QTY_SOURCES = ['applied_units', 'carton_delta', 'cartons_replaced', 'palle
   try {
     if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='rates_v3'`).get()) return;
     const LABELLING_CODES = {
-      vas_base_processing: 0.21, vas_outbound: 0.05, vas_additional_labelling: 0.01,
+      vas_base_processing: 0.21, vas_outbound: 0.05, vas_additional_labelling: 0.01, sea_safety_net: 30, air_po_labels: 0.01,
       vas_polybagging: 0.05, vas_storage: 0.01, carton_replacement: 1.10,
       customs_clearance: 158.00, sea_container_40ft: 8100.00, sea_container_20ft: 5500.00,
     };
@@ -20828,7 +20848,9 @@ try {
   BI.OPS.mountPartner(app, authenticateRequest, tenancyResolve, auditLog, writeOpLimiter, { charges: BI.CHARGES, scheduleDelivery: BI.scheduleDelivery, dashboardData: BI.dashboardData, productsOverview: BI.productsOverview, performance: BI.PERF && BI.PERF.build, reports: BI.REPORTS, forClient: BI.forClient, ref: partnerRef, receiving: partnerReceiving });
 } catch (e) { console.error('[partner ops] mount', e.message); }
 // ── Pinpoint Go (the phone): the decision queue per role, read-only — every yes goes through the routes above ──
-let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
+// Week invoices (Dec 2026): drafts the morning after sign-off, sent from the phone — nothing sends by itself
+let _weekInvoices = null; try { _weekInvoices = require('./week_invoices')({ db, internal: internalAuth, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, log: console }); _weekInvoices.mount(app); _weekInvoices.start(); } catch (e) { console.error('[week invoices] mount', e.message); }
+let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
 let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }

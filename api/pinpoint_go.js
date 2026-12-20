@@ -33,7 +33,7 @@ module.exports = function makeGo(deps) {
     const names = Object.fromEntries(db.prepare('SELECT id, name FROM client').all().map(r => [r.id, r.name || r.id]));
     if (t.org_type === 'internal') {
       const admin = String(req.auth && req.auth.orgRole || '') === 'org:admin_auth';
-      const clients = db.prepare(`SELECT client_id FROM client_capability WHERE capability = 'bookings' AND enabled = 1 AND client_id <> '__meta' ORDER BY client_id`).all().map(r => r.client_id);
+      const clients = [...new Set([...db.prepare(`SELECT client_id FROM client_capability WHERE capability = 'bookings' AND enabled = 1 AND client_id <> '__meta'`).all().map(r => r.client_id), ...db.prepare(`SELECT client_id FROM client_rule WHERE key = 'week_invoices' AND CAST(value AS INTEGER) = 1`).all().map(r => r.client_id)])].sort();   // week-invoice clients (ICONIC) join the admin's list
       return { role: admin ? 'admin' : 'ops', org: t.org_name || 'VelOzity', clients: clients.map(c => ({ id: c, name: names[c] || c })) };
     }
     if (t.org_type === 'client') { const c = t.client_ids[0]; return { role: 'client', org: t.org_name || names[c] || c, clients: c && bookingsOn(c) ? [{ id: c, name: names[c] || c }] : [] }; }
@@ -87,6 +87,8 @@ module.exports = function makeGo(deps) {
         }
       }
     }
+    // Week invoices (Dec 2026): every draft, unsent VAS / SEA / AIR invoice of a signed-off week — ✓ sends it
+    try { if (deps.weekInvoices) out.push(...deps.weekInvoices.cards(client)); } catch (e) { console.warn('[go] week invoices', e.message); }
     // Drop A: what the partner wrote to Pulse's mailbox, read into items — approve here, the desk's routes run
     let props = []; try { props = db.prepare(`SELECT * FROM pulse_mail_proposal WHERE client_id = ? AND status = 'pending' ORDER BY created_at DESC`).all(client); } catch (_) {}
     for (const p of props) {
