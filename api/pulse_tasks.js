@@ -99,6 +99,7 @@ module.exports = function pulseTasks(deps) {
     const dom = a.split('@')[1] || '';
     if (DOMAINS().includes(dom)) return true;
     try { if (db.prepare('SELECT 1 FROM notify_recipient WHERE client_id = ? AND lower(email) = ?').get(client, a)) return true; } catch (_) {}
+    try { const d = domainClient(a); if (d && d.client === client) return true; } catch (_) {}   // the client's own domain, from its mail set-up — no env list to maintain per client
     return false;
   };
   const who = (req) => ({ userId: req.auth?.userId || 'anon', orgId: req.auth?.orgId || '', orgRole: req.auth?.orgRole || '' });
@@ -339,7 +340,24 @@ module.exports = function pulseTasks(deps) {
       if (wrote) return { client: taskRow.client_id, persona: isOps(from) ? 'internal' : 'thread' };
     }
     if (typeof lookupSender === 'function') { try { const r = await lookupSender(from); if (r && r.client) return { client: r.client, persona: r.persona || 'client' }; } catch (e) { log.warn('[pulse mail] sender lookup failed: ' + e.message); } }
+    // Drop A (Dec 2026): anyone writing from a client's own domain is that client's user — the domains come
+    // from each client's mail set-up (Finance → Clients → Mail) and billing addresses, never from an env
+    // fallback, so a Shelfbot address can never be answered with another client's data. A domain that two
+    // clients share, or a public mailbox domain, is not enough to tell: left to a person.
+    const dom = domainClient(from); if (dom && dom.client) return { client: dom.client, persona: 'client' };
+    if (dom && dom.ambiguous) log.log(`[pulse mail] ${from}: domain belongs to ${dom.ambiguous.join(', ')} — not answering`);
     return null;
+  }
+  const PUBLIC_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'yahoo.com.au', 'icloud.com', 'me.com', 'protonmail.com', 'proton.me', 'bigpond.com', 'optusnet.com.au']);
+  function domainClient(from) {
+    const d = String(from.split('@')[1] || '').toLowerCase(); if (!d || PUBLIC_DOMAINS.has(d) || DOMAINS().slice(0, 2).includes(d)) return null;   // VelOzity's own domains are colleagues, not a client
+    const owners = new Set();
+    const add = (client, list) => { for (const a of String(list || '').split(/[\s,;]+/)) { const dd = String(a.split('@')[1] || '').toLowerCase(); if (dd && dd === d) owners.add(client); } };
+    try { for (const r of db.prepare('SELECT client_id, client_to FROM client_mail').all()) add(r.client_id, r.client_to); } catch (_) {}
+    try { for (const r of db.prepare('SELECT client_id, invoice_emails FROM client_billing').all()) add(r.client_id, r.invoice_emails); } catch (_) {}
+    try { for (const r of db.prepare('SELECT client_id, email FROM notify_recipient').all()) add(r.client_id, r.email); } catch (_) {}
+    const list = [...owners]; if (!list.length) return null; if (list.length > 1) return { ambiguous: list };
+    return { client: list[0] };
   }
   async function autoReply(inb) {
     const mode = REPLY_MODE();

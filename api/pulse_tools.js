@@ -66,6 +66,7 @@ module.exports = function makePulseTools(deps) {
     const headers = { 'content-type': 'application/json', 'x-pulse-enabled': '1', 'x-pulse-tool': '1' };
     if (ctx.authorization) headers['authorization'] = ctx.authorization;
     if (ctx.internalToken) headers['x-internal-token'] = ctx.internalToken;   // the mailbox answering as Pulse
+    if (ctx.apiKey) headers['x-api-key'] = ctx.apiKey;   // a client's system asking through /v1/pulse/ask: the key carries to the tools
     if (ctx.client) headers['x-pinpoint-client'] = ctx.client;
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), ctx.timeoutMs || 12000);
@@ -1425,7 +1426,7 @@ module.exports = function makePulseTools(deps) {
   function toolsFor(ctx) {
     const rk = roleKey(ctx);
     // noInternalOnly: a meeting room may have a client in it, so finance never reaches the model there.
-    return TOOLS.filter(t => (!t.internalOnly || (ctx.isInternal && !ctx.noInternalOnly)) && t.roles.includes(rk) && !(t.write && writesOff()));
+    return TOOLS.filter(t => (!t.internalOnly || (ctx.isInternal && !ctx.noInternalOnly)) && t.roles.includes(rk) && !(t.write && (writesOff() || ctx.readOnly)));   // readOnly: the API channel answers, never acts
   }
   function anthropicTools(ctx) {
     return toolsFor(ctx).map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
@@ -1452,6 +1453,14 @@ module.exports = function makePulseTools(deps) {
   // ── Spoken mode ──
   // In a meeting the answer is heard, not read. Short, no tables, references spelled so a
   // listener can write them down, numbers rounded unless the exact figure is the point.
+  // ── /v1/pulse/ask: a client's own system asking ──
+  const API_GUIDE = [
+    '## API channel',
+    'This question arrived through the client\'s API (POST /v1/pulse/ask), from their own system, not a person at a screen. Answer in plain text: 1–4 short sentences, no markdown, no bullet symbols, no tables, no greeting. State facts with their dates and references spelled normally (MSKU1234567).',
+    'You can only READ here. If the question asks for a change (accept, rebook, confirm, amend, cancel), say in one sentence that changes go through the API\'s own endpoints (documented at /v1/docs) or Ask VelOzity, and answer whatever part is a question.',
+    'Never mention cost, margin, markup, VelOzity\'s partner or who does the work. If the question is outside this client\'s shipments, say so in one sentence.',
+  ].join('\n');
+
   // ── Pinpoint Go: the phone ──
   // The person is on a phone with the queue in front of them. One card at a time, decisions by voice.
   const GO_GUIDE = [
@@ -1514,5 +1523,5 @@ module.exports = function makePulseTools(deps) {
     try { const out = await t.undo(record, ctx); return { ok: !out || !out.error, result: out, ms: Date.now() - started }; }
     catch (e) { return { ok: false, result: { error: String(e.message || e) }, ms: Date.now() - started }; }
   }
-  return { TOOLS, toolsFor, anthropicTools, runTool, undoTool, findTool, resolveWeek, isoWeek, mondayOf, GO_GUIDE, SPOKEN_GUIDE, EMAIL_GUIDE, MEETING_GUIDE, speakable, callRoute };
+  return { TOOLS, toolsFor, anthropicTools, runTool, undoTool, findTool, resolveWeek, isoWeek, mondayOf, API_GUIDE, GO_GUIDE, SPOKEN_GUIDE, EMAIL_GUIDE, MEETING_GUIDE, speakable, callRoute };
 };
