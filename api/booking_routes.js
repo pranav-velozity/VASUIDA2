@@ -436,6 +436,7 @@ module.exports = function mountBookings(deps) {
   // the Week Hub already runs on, the forwarder's transit when it is in, else the lane default.
   // Estimates, and say so; once a container is booked, Transit Movements' dates take over.
   const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const WD = require('./workdays'); const ORIGIN = { holidays: false };
   const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
   function datedPlan(b) {
     const legs = []; const ready = b.goods_ready_date; if (!ready) return { estimated: true, legs, note: 'No goods-ready date yet.' };
@@ -446,15 +447,19 @@ module.exports = function mountBookings(deps) {
     // door legs by mode: ready → at the port/airport → sails/flies … arrives → cleared → delivered
     const legsFor = (isAir, rr) => ({ gate: isAir ? 1 : 2, depart: isAir ? 1 : 3, cleared: (rr && rr.arrived_to_dest_cleared_days) || (isAir ? 1 : 2), deliver: (rr && rr.dest_cleared_to_fc_days) || (isAir ? 1 : 3) });
     const L = legsFor(air, r);
-    const gate = addDays(ready, L.gate); const depart = addDays(gate, L.depart); const arrive = addDays(depart, transit); const cleared = addDays(arrive, L.cleared); const delivered = addDays(cleared, L.deliver);
+    // Transit is calendar days (ships and planes move on weekends). The legs either side are working days: origin
+    // legs skip weekends, destination legs (clearance, delivery) skip weekends and NSW public holidays too.
+    const walk = (from, LL, tr) => { const gate = WD.addWorkdays(from, LL.gate, ORIGIN); const depart = WD.addWorkdays(gate, LL.depart, ORIGIN); const arrive = addDays(depart, tr); const cleared = WD.addWorkdays(arrive, LL.cleared); const delivered = WD.addWorkdays(cleared, LL.deliver); return { gate, depart, arrive, cleared, delivered }; };
+    const { gate, depart, arrive, cleared, delivered } = walk(ready, L, transit);
     // Need-by is the client's constraint, not an input to the dates: when the lane misses it, say so and say what would make it —
     // the other mode if it lands in time, otherwise the goods-ready date that would.
     const needBy = b.need_by_date || b.delivery_date || null; let alternative = null, readyBy = null;
     if (needBy && delivered > needBy) {
-      const doorDays = dayDiff(ready, delivered); readyBy = addDays(needBy, -doorDays);
+      // the latest goods-ready date whose walk still lands by need-by (working days make the door time uneven, so walk back)
+      let rb = addDays(needBy, -dayDiff(ready, delivered)); for (let i = 0; i < 7 && walk(addDays(rb, 1), L, transit).delivered <= needBy; i++) rb = addDays(rb, 1); for (let i = 0; i < 14 && walk(rb, L, transit).delivered > needBy; i++) rb = addDays(rb, -1); readyBy = rb;
       const otherMode = air ? 'Sea' : 'Air'; const oo = SISTER[b.origin_port] || null, od = SISTER[b.dest_port] || null; const ol = laneDays(oo, od, otherMode);
       if (ol) { let rr2 = null; try { rr2 = rulesFor ? rulesFor(b.client_id, 'VOZ_KY', otherMode) : null; } catch (_) {} const L2 = legsFor(!air, rr2);
-        const d2 = addDays(addDays(addDays(addDays(addDays(ready, L2.gate), L2.depart), ol.days), L2.cleared), L2.deliver);
+        const d2 = walk(ready, L2, ol.days).delivered;
         alternative = { mode: otherMode, origin_port: oo, dest_port: od, transit_days: ol.days, delivered: d2, makes_it: d2 <= needBy }; }
     }
     const origin = b.origin_port ? { code: b.origin_port, name: b.origin_port_name || b.origin_port, ll: PORT_LL[b.origin_port] || null } : { code: null, name: air ? 'Origin airport' : 'Port of loading', ll: null };
