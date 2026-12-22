@@ -555,7 +555,7 @@ module.exports = function makePulseTools(deps) {
         const r = await callRoute(ctx, 'GET', `/uid-labels/week/${ws}`);
         if (!r.ok) return { error: r.error };
         const d = r.data;
-        return { week: ws, iso: isoWeek(ws), runs: take((d.runs || []).map(x => ({ id: x.id, at: String(x.created_at || '').slice(0, 16), reason: x.reason, labels: x.label_count ?? x.labels, pos: x.po_count ?? x.pos, emailed: !!(x.emailed_at || x.email_sent) })), 10),
+        return { week: ws, iso: isoWeek(ws), runs: take((d.runs || []).map(x => ({ id: x.id, kind: x.kind, at: String(x.created_at || '').slice(0, 16), reason: x.reason, labels: x.label_count ?? x.labels, pos: x.po_count ?? x.pos, emailed: !!(x.emailed_at || x.email_sent) })), 10),
                  pos: take((d.pos || d.rows || []).map(x => ({ po: x.po_number || x.po, format: x.format, issued: x.issued ?? x.label_count, planned: x.planned ?? x.planned_units, new_code: !!(x.flag_new || x.new_code), moved_from: x.moved_from || null })), 60),
                  totals: d.totals || d.tiles || null };
       },
