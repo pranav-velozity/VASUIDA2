@@ -175,7 +175,8 @@ module.exports = function makeGo(deps) {
   // Door-to-door clients: from the dashboard builder (in motion, landing within 7 days, late against the
   // need-by date, next to land). Plan-week clients (ICONIC): this week's receiving and VAS percentages and
   // the transit board's attention count, through the same read tools Pulse uses, as the signed-in person.
-  const hasPlans = (client) => { try { return !!db.prepare('SELECT 1 FROM plans WHERE client_id = ? LIMIT 1').get(client); } catch (_) { return false; } };
+  // The week block belongs to the weekly VAS model (Week Hub): ICONIC, EHP. A door-to-door client with a stray plan row is not one.
+  const hasPlans = (client) => { try { return !!db.prepare(`SELECT 1 FROM client_capability WHERE client_id = ? AND capability = 'week_hub' AND enabled = 1`).get(client) && !!db.prepare('SELECT 1 FROM plans WHERE client_id = ? LIMIT 1').get(client); } catch (_) { return false; } };
   const hasBookings = (client) => { try { return !!db.prepare(`SELECT 1 FROM booking WHERE client_id = ? AND status <> 'draft' LIMIT 1`).get(client); } catch (_) { return false; } };
   async function glanceFor(client, me, req) {
     const out = { client, name: (me.clients.find(c => c.id === client) || {}).name || client, needs_you: 0 };
@@ -194,17 +195,20 @@ module.exports = function makeGo(deps) {
         const weekBlock = async (ws) => { const ctx = { authorization: req.headers['authorization'] || '', apiKey: req.get('x-api-key') || '', readOnly: true, client, role: me.role === 'admin' ? 'Admin' : me.role === 'partner' ? 'Facility' : 'Client', isInternal: me.role === 'admin' || me.role === 'ops', isPartner: me.role === 'partner', noInternalOnly: true, today: today(), userId: req.auth && req.auth.userId || null, timeoutMs: 12000 };
         const [rec, vas, tb] = await Promise.all([pulseTools.runTool('get_receiving', { week: ws }, ctx), pulseTools.runTool('get_vas_progress', { week: ws }, ctx), pulseTools.runTool('get_transit_board', {}, ctx)]);
         const R = rec && rec.result || {}, V = vas && vas.result || {}, T = tb && tb.result || {};
-        return { monday: ws, iso: R.iso || V.iso || null, receiving_pct: R.pos ? Math.round((R.received || 0) / R.pos * 100) : null, received: R.received || 0, pos: R.pos || 0, outstanding: R.outstanding || 0,
+        // A tool that answered with an error leaves its block at zero; say which, on the card and in the log, rather than showing 0 of 0 as a fact.
+        const issues = [['receiving', rec], ['VAS', vas], ['transit', tb]].filter(([, x]) => !x || !x.ok || (x.result && x.result.error)).map(([k, x]) => `${k}: ${(x && x.result && x.result.error) || (x && x.error) || 'no answer'}`);
+        if (issues.length) console.warn('[go] glance', client, ws, issues.join(' | '));
+        return { issues: issues.length ? issues : undefined, monday: ws, iso: R.iso || V.iso || null, receiving_pct: R.pos ? Math.round((R.received || 0) / R.pos * 100) : null, received: R.received || 0, pos: R.pos || 0, outstanding: R.outstanding || 0,
           vas_pct: V.pct == null ? null : V.pct, applied: V.applied || 0, planned: V.planned || 0,
           transit: { total: T.total || 0, attention: (T.needs_attention || []).length, late: (T.needs_attention || []).filter(m => m.health && m.health.key === 'delayed').length, held: (T.needs_attention || []).filter(m => m.health && m.health.held).length, by_health: T.by_health || {} } };
         };
         const says = (w) => w && (w.pos || w.planned || w.transit.total);
         const ws = pulseTools.mondayOf(today()); let w = await weekBlock(ws);
-        if (!says(w)) { const prev = await weekBlock(addDays(ws, -7)); if (says(prev)) w = { ...prev, prior: true }; }   // Monday before the plan is loaded: last week, marked
+        if (!says(w) && !w.issues) { const prev = await weekBlock(addDays(ws, -7)); if (says(prev)) w = { ...prev, prior: true }; }   // Monday before the plan is loaded: last week, marked
         out.week = w;
       } catch (e) { out.week = { error: String(e.message || e) }; }
     }
-    if (out.week && !out.week.error && !out.week.pos && !out.week.planned && !out.week.transit.total) delete out.week;   // a plan-less week says nothing
+    if (out.week && !out.week.error && !out.week.issues && !out.week.pos && !out.week.planned && !out.week.transit.total) delete out.week;   // a plan-less week says nothing
     if (out.d2d && !out.d2d.error && !out.d2d.in_motion && !out.d2d.open_requests) delete out.d2d;
     return out;
   }
