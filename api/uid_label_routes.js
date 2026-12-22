@@ -137,6 +137,10 @@ module.exports = function mountUidLabels(deps) {
   `);
   // emailed_via: 'run' (its own email) | 'digest' (part of the daily email).
   try { if (!db.prepare('PRAGMA table_info(uid_label_run)').all().some(c => c.name === 'emailed_via')) db.exec('ALTER TABLE uid_label_run ADD COLUMN emailed_via TEXT'); } catch (e) { log.warn('[uid-labels] migration:', e.message); }
+  // Spares (Dec 2026): labels issued beside the plan the first time a PO / SKU gets labels, as their own run and PDF.
+  // They never count toward the plan quantity, so a re-upload still issues the difference against the plan alone.
+  try { if (!db.prepare('PRAGMA table_info(uid_label)').all().some(c => c.name === 'spare')) db.exec('ALTER TABLE uid_label ADD COLUMN spare INTEGER NOT NULL DEFAULT 0'); } catch (e) { log.warn('[uid-labels] migration:', e.message); }
+  const spareCount = (client) => { try { const r = db.prepare(`SELECT value FROM client_rule WHERE client_id = ? AND key = 'spare_uid_labels'`).get(client); const n = Math.floor(Number(r && r.value)); return Number.isFinite(n) && n > 0 ? Math.min(n, 50) : 0; } catch (_) { return 0; } };
   const DIGEST_ON = !/^(off|0|false|no)$/i.test(String(process.env.UID_LABEL_DIGEST || 'on'));
   const DIGEST_HOUR = Math.min(23, Math.max(0, Number(process.env.UID_LABEL_DIGEST_HOUR ?? 16)));
 
@@ -284,7 +288,7 @@ module.exports = function mountUidLabels(deps) {
       planned.set(k, cur);
     }
 
-    const issuedStmt = db.prepare(`SELECT COUNT(*) n FROM uid_label WHERE client_id = ? AND week_start = ? AND po_number = ? AND sku_code = ?`);
+    const issuedStmt = db.prepare(`SELECT COUNT(*) n FROM uid_label WHERE client_id = ? AND week_start = ? AND po_number = ? AND sku_code = ? AND spare = 0`);
     const issuedOf = (po, sku) => issuedStmt.get(client, ws, po, sku).n;
 
     // Moves: a (PO, SKU) with nothing issued this week but labels in another week within the
@@ -292,7 +296,7 @@ module.exports = function mountUidLabels(deps) {
     const moved = [];
     const lo = addDays(ws, -7 * MOVE_WINDOW_WEEKS), hi = addDays(ws, 7 * MOVE_WINDOW_WEEKS);
     const elsewhere = db.prepare(`SELECT week_start, COUNT(*) n FROM uid_label
-                                   WHERE client_id = ? AND po_number = ? AND sku_code = ? AND week_start <> ?
+                                   WHERE client_id = ? AND po_number = ? AND sku_code = ? AND week_start <> ? AND spare = 0
                                      AND week_start >= ? AND week_start <= ?
                                    GROUP BY week_start ORDER BY week_start DESC`);
     const planCache = new Map();
@@ -324,7 +328,7 @@ module.exports = function mountUidLabels(deps) {
           }
         }
         const delta = p.qty - issued;
-        if (delta > 0) { toIssue.push(Object.assign({ delta, issued }, p)); total += delta; }
+        if (delta > 0) { toIssue.push(Object.assign({ delta, issued, first: issued === 0 }, p)); total += delta; }   // first: never had labels, here or moved from another week
         else if (delta < 0) over.push({ po: p.po, sku: p.sku, planned: p.qty, issued });
       }
       if (!toIssue.length && !moved.length) return null;
@@ -351,15 +355,33 @@ module.exports = function mountUidLabels(deps) {
         moved, over,
         new_codes: [...newCodes].map(code => ({ code, pos: toIssue.filter(p => deptOf(p.po) === code).map(p => p.po).filter((v, i, a) => a.indexOf(v) === i) })),
       };
+      // Spares: n per PO / SKU seeing labels for the first time — their own run, so their own PDF per PO.
+      const perKey = spareCount(client); const firsts = perKey ? toIssue.filter(p => p.first) : [];
+      let spareRun = null;
+      if (firsts.length) {
+        const n = firsts.length * perKey;
+        spareRun = db.prepare(`INSERT INTO uid_label_run (client_id, week_start, kind, trigger_by, labels, summary)
+                               VALUES (?, ?, 'spare', ?, ?, '{}')`).run(client, ws, triggerBy || 'plan upload', n).lastInsertRowid;
+        const insS = db.prepare(`INSERT INTO uid_label (uid, client_id, week_start, po_number, sku_code, style, ean, product, color, size, dept_code, format, run_id, seq, spare)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`);
+        let sq = 0; const spos = new Map();
+        for (const p of firsts) {
+          const code = deptOf(p.po); const format = formatFor(client, code);
+          for (let i = 0; i < perKey; i++) insS.run(mintOne(taken, exists), client, ws, p.po, p.sku, p.style, p.ean, p.product, p.color, p.size, code, format, spareRun, ++sq);
+          const cur = spos.get(p.po) || { po: p.po, format, labels: 0, skus: 0 }; cur.labels += perKey; cur.skus += 1; spos.set(p.po, cur);
+        }
+        db.prepare('UPDATE uid_label_run SET summary = ? WHERE id = ?').run(JSON.stringify({ pos: [...spos.values()], moved: [], over: [], new_codes: [], per_key: perKey, plan_run: runId }), spareRun);
+        summary.spares = { run_id: spareRun, labels: n, per_key: perKey, keys: firsts.length };
+      }
       db.prepare('UPDATE uid_label_run SET summary = ? WHERE id = ?').run(JSON.stringify(summary), runId);
-      return { runId, summary };
+      return { runId, summary, spareRun };
     });
 
     const out = tx();
     if (!out) return { ok: true, run_id: null, labels: 0, moved: [], over, note: 'nothing to issue' };
-    if (total > 0) prewarm(client, out.runId);
-    log.log(`[uid-labels] run #${out.runId} ${client} ${ws}: ${total} label(s) across ${out.summary.pos.length} PO(s)${moved.length ? `, ${moved.length} moved` : ''}${newCodes.size ? `, new codes ${[...newCodes].join(',')}` : ''}`);
-    return { ok: true, run_id: out.runId, labels: total, ...out.summary };
+    if (total > 0) prewarm(client, out.runId); if (out.spareRun) prewarm(client, out.spareRun);
+    log.log(`[uid-labels] run #${out.runId} ${client} ${ws}: ${total} label(s) across ${out.summary.pos.length} PO(s)${moved.length ? `, ${moved.length} moved` : ''}${newCodes.size ? `, new codes ${[...newCodes].join(',')}` : ''}${out.spareRun ? `, spares run #${out.spareRun} (${out.summary.spares.labels})` : ''}`);
+    return { ok: true, run_id: out.runId, spare_run_id: out.spareRun || null, labels: total, ...out.summary };
   }
 
   // Extras: more labels for a PO/SKU the warehouse needs — always new UIDs.
@@ -728,7 +750,7 @@ module.exports = function mountUidLabels(deps) {
     if (summary.moved && summary.moved.length) notes.push(`${summary.moved.length} PO line${summary.moved.length === 1 ? '' : 's'} moved from an earlier week — nothing printed for those; choose on the page whether to download again or issue new.`);
     if (summary.new_codes && summary.new_codes.length) notes.push(`New department code${summary.new_codes.length === 1 ? '' : 's'} ${summary.new_codes.map(c => c.code).join(', ')} printed as standard — review on the page.`);
     if (summary.over && summary.over.length) notes.push(`${summary.over.length} PO line${summary.over.length === 1 ? '' : 's'} now plan fewer units than already issued — nothing printed, shown as over-issued.`);
-    const kind = run.kind === 'extra' ? `Extra labels requested by ${esc(run.trigger_by || 'the team')}` : 'Plan upload';
+    const kind = run.kind === 'extra' ? `Extra labels requested by ${esc(run.trigger_by || 'the team')}` : run.kind === 'spare' ? `Spare labels — ${(summary.per_key || 5)} per PO / SKU on first issue, keep them apart from the plan labels` : 'Plan upload';
     return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#1C1C1E;max-width:640px">
       <p style="margin:0 0 4px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#6E6E73">Pinpoint · UID labels</p>
       <h2 style="margin:0 0 10px;font-size:20px">${wk} — ${run.labels} label${run.labels === 1 ? '' : 's'} ready to print</h2>
@@ -748,7 +770,7 @@ module.exports = function mountUidLabels(deps) {
       return { sent: false, reason: 'no_recipients' };
     }
     const summary = JSON.parse(run.summary || '{}');
-    const subject = `UID labels ${isoWeek(run.week_start)} — ${run.labels} ready${run.kind === 'extra' ? ' (extra)' : ''}`;
+    const subject = `UID labels ${isoWeek(run.week_start)} — ${run.labels} ready${run.kind === 'extra' ? ' (extra)' : run.kind === 'spare' ? ' (spares)' : ''}`;
     try {
       const out = await sendViaResend({ from: r.from, to: r.to, cc: r.cc, subject, html: emailHtml(run, summary, run.week_start) });
       db.prepare(`UPDATE uid_label_run SET emailed_at = datetime('now'), email_error = NULL, emailed_via = 'run' WHERE id = ?`).run(runId);
@@ -779,7 +801,7 @@ module.exports = function mountUidLabels(deps) {
     for (const r of runs) {
       const w = byWeek.get(r.week_start) || { week: r.week_start, labels: 0, plan: 0, extra: 0, pos: new Map(), moved: 0, over: 0, new_codes: new Set() };
       const sm = JSON.parse(r.summary || '{}');
-      w.labels += r.labels; if (r.kind === 'extra') w.extra++; else w.plan++;
+      w.labels += r.labels; if (r.kind === 'extra') w.extra++; else if (r.kind === 'spare') w.spare = (w.spare || 0) + 1; else w.plan++;
       for (const p of (sm.pos || [])) { const c = w.pos.get(p.po) || { po: p.po, format: p.format, labels: 0 }; c.labels += p.labels; w.pos.set(p.po, c); }
       w.moved += (sm.moved || []).length; w.over += (sm.over || []).length; for (const c of (sm.new_codes || [])) w.new_codes.add(c.code);
       byWeek.set(r.week_start, w);
@@ -791,7 +813,7 @@ module.exports = function mountUidLabels(deps) {
       if (w.moved) notes.push(`${w.moved} PO line${w.moved === 1 ? '' : 's'} moved from an earlier week — nothing printed; choose on the page.`);
       if (w.new_codes.size) notes.push(`New department code${w.new_codes.size === 1 ? '' : 's'} ${[...w.new_codes].join(', ')} printed as standard — review on the page.`);
       if (w.over) notes.push(`${w.over} PO line${w.over === 1 ? '' : 's'} plan fewer units than issued — shown as over-issued.`);
-      const runsTxt = [w.plan ? `${w.plan} plan run${w.plan === 1 ? '' : 's'}` : null, w.extra ? `${w.extra} extra${w.extra === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
+      const runsTxt = [w.plan ? `${w.plan} plan run${w.plan === 1 ? '' : 's'}` : null, w.spare ? `${w.spare} spare run${w.spare === 1 ? '' : 's'}` : null, w.extra ? `${w.extra} extra${w.extra === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
       return `<h3 style="margin:18px 0 6px;font-size:14px">${isoWeek(w.week)} · ${w.labels} label${w.labels === 1 ? '' : 's'} <span style="font-weight:400;color:#6E6E73">· ${runsTxt}</span></h3>
         ${w.pos.size ? `<table style="border-collapse:collapse;font-size:13px">${list([...w.pos.values()].sort((a, b) => a.po.localeCompare(b.po)))}</table>` : ''}
         ${notes.length ? `<ul style="margin:8px 0 0;padding-left:18px;font-size:12.5px;color:#3A3A3C">${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}`;
@@ -856,6 +878,7 @@ module.exports = function mountUidLabels(deps) {
     try {
       const out = reconcile(client, monday, rows, by || 'plan upload');
       if (out.run_id) queueEmail(out.run_id);
+      if (out.spare_run_id) queueEmail(out.spare_run_id);
       return out;
     } catch (e) {
       log.error('[uid-labels] reconcile failed (non-fatal):', e);
@@ -891,14 +914,14 @@ module.exports = function mountUidLabels(deps) {
         const k = po + '\u0000' + sku;
         planned.set(k, (planned.get(k) || 0) + Math.max(0, Math.floor(Number(r.target_qty) || 0)));
       }
-      const issued = db.prepare(`SELECT po_number po, sku_code sku, format, dept_code, COUNT(*) n, MIN(moved_from) moved_from, MAX(issued_at) last_at
+      const issued = db.prepare(`SELECT po_number po, sku_code sku, format, dept_code, SUM(CASE WHEN spare = 0 THEN 1 ELSE 0 END) n, SUM(spare) spares, MIN(moved_from) moved_from, MAX(issued_at) last_at
                                    FROM uid_label WHERE client_id = ? AND week_start = ? GROUP BY po_number, sku_code`).all(client, ws);
       const lines = new Map();
       for (const [k, qty] of planned) { const [po, sku] = k.split('\u0000'); lines.set(k, { po, sku, planned: qty, issued: 0, format: null, dept: deptOf(po), moved_from: null }); }
       for (const i of issued) {
         const k = i.po + '\u0000' + i.sku;
         const cur = lines.get(k) || { po: i.po, sku: i.sku, planned: 0, issued: 0, format: null, dept: i.dept_code, moved_from: null };
-        cur.issued = i.n; cur.format = i.format; cur.moved_from = i.moved_from || null; cur.dept = i.dept_code || cur.dept;
+        cur.issued = i.n; cur.spares = i.spares || 0; cur.format = i.format; cur.moved_from = i.moved_from || null; cur.dept = i.dept_code || cur.dept;
         lines.set(k, cur);
       }
       const fmtOf = new Map(db.prepare('SELECT code, format, is_new FROM uid_label_format WHERE client_id = ?').all(client).map(r => [r.code, r]));
@@ -907,8 +930,8 @@ module.exports = function mountUidLabels(deps) {
         const f = fmtOf.get(l.dept);
         l.format = l.format || (f ? f.format : 'standard');
         l.dept_new = !!(f && f.is_new);
-        const p = pos.get(l.po) || { po: l.po, dept: l.dept, format: l.format, dept_new: l.dept_new, planned: 0, issued: 0, skus: 0, moved_from: null, lines: [] };
-        p.planned += l.planned; p.issued += l.issued; p.skus += 1; p.lines.push(l);
+        const p = pos.get(l.po) || { po: l.po, dept: l.dept, format: l.format, dept_new: l.dept_new, planned: 0, issued: 0, spares: 0, skus: 0, moved_from: null, lines: [] };
+        p.planned += l.planned; p.issued += l.issued; p.spares += (l.spares || 0); p.skus += 1; p.lines.push(l);
         if (l.moved_from) p.moved_from = l.moved_from;
         pos.set(l.po, p);
       }
@@ -927,7 +950,7 @@ module.exports = function mountUidLabels(deps) {
                                       GROUP BY l.run_id, l.po_number`).all(client, ws, ws);
       res.json({ ok: true, week_start: ws, label: isoWeek(ws), has_plan: planRowsFor(ws, client) != null, digest: digestStatus(client),
                  pos: [...pos.values()].sort((a, b) => a.po.localeCompare(b.po)), runs, moved_files: movedFiles,
-                 totals: { planned: [...lines.values()].reduce((a, l) => a + l.planned, 0), issued: [...lines.values()].reduce((a, l) => a + l.issued, 0) } });
+                 totals: { planned: [...lines.values()].reduce((a, l) => a + l.planned, 0), issued: [...lines.values()].reduce((a, l) => a + l.issued, 0), spares: [...lines.values()].reduce((a, l) => a + (l.spares || 0), 0) } });
     } catch (e) { res.status(500).json({ ok: false, error: String(e.message || e) }); }
   });
 
@@ -942,7 +965,7 @@ module.exports = function mountUidLabels(deps) {
       if (!f) return res.status(404).json({ ok: false, error: 'No labels for that PO in this run.' });
       if (String(req.query.reprint || '') === '1') db.prepare('INSERT INTO uid_label_reprint (run_id, po_number, by_user) VALUES (?, ?, ?)').run(runId, po, who(req));
       const fmt = db.prepare('SELECT format FROM uid_label WHERE run_id = ? AND po_number = ? LIMIT 1').get(runId, po);
-      const name = `${safeName(po)}_${isoWeek(run.week_start)}_${fmt && fmt.format === 'footwear' ? '36x76' : '76x36'}_run${runId}.pdf`;
+      const name = `${safeName(po)}_${isoWeek(run.week_start)}_${fmt && fmt.format === 'footwear' ? '36x76' : '76x36'}_run${runId}${run.kind === 'spare' ? '_SPARES' : ''}.pdf`;
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
       res.setHeader('X-Labels', String(f.labels));
@@ -963,13 +986,13 @@ module.exports = function mountUidLabels(deps) {
       if (!pos.length) return res.status(404).json({ ok: false, error: 'No POs selected.' });
       const wk = isoWeek(run.week_start);
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', `attachment; filename="UID_labels_${wk}_run${runId}${want ? `_${pos.length}POs` : ''}.zip"`);
+      res.setHeader('Content-Disposition', `attachment; filename="UID_labels_${wk}_run${runId}${run.kind === 'spare' ? '_SPARES' : ''}${want ? `_${pos.length}POs` : ''}.zip"`);
       res.setHeader('X-Files', String(pos.length));
       const fmtOf = new Map(db.prepare('SELECT po_number po, MIN(format) f FROM uid_label WHERE run_id = ? GROUP BY po_number').all(runId).map(r => [r.po, r.f]));
       async function* files() {
         for (const po of pos) {
           const f = await fileFor(client, runId, po);
-          if (f) yield { name: `${safeName(po)}_${wk}_${fmtOf.get(po) === 'footwear' ? '36x76' : '76x36'}_run${runId}.pdf`, bytes: f.bytes };
+          if (f) yield { name: `${safeName(po)}_${wk}_${fmtOf.get(po) === 'footwear' ? '36x76' : '76x36'}_run${runId}${run.kind === 'spare' ? '_SPARES' : ''}.pdf`, bytes: f.bytes };
         }
       }
       await zipStream(res, files());
@@ -983,7 +1006,7 @@ module.exports = function mountUidLabels(deps) {
       const client = curClient();
       if (!ymdOk(req.params.ws)) return res.status(400).json({ ok: false, error: 'bad week' });
       const ws = mondayOf(req.params.ws), po = str(req.params.po);
-      const rows = db.prepare(`SELECT * FROM uid_label WHERE client_id = ? AND week_start = ? AND po_number = ? ORDER BY run_id, seq`).all(client, ws, po);
+      const rows = db.prepare(`SELECT * FROM uid_label WHERE client_id = ? AND week_start = ? AND po_number = ? AND spare = 0 ORDER BY run_id, seq`).all(client, ws, po);   // the plan pack; spares have their own run file
       if (!rows.length) return res.status(404).json({ ok: false, error: 'Nothing issued for that PO.' });
       const bytes = await renderPdf(rows.map(labelRow), rows[0].format);
       res.setHeader('Content-Type', 'application/pdf');

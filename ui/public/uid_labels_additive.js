@@ -74,7 +74,7 @@
   function trigger(r) {
     const raw = person(r.by);
     const m = /^(plan upload|Check plan now)(?:\s*·\s*(.*))?$/i.exec(raw);
-    const how = m ? (/^plan/i.test(m[1]) ? 'From the plan upload' : 'Check plan now') : (r.kind === 'extra' ? 'Extra labels' : '');
+    const how = r.kind === 'spare' ? `Spare labels · ${(r.summary && r.summary.per_key) || 5} per PO / SKU on first issue — keep apart from the plan labels` : m ? (/^plan/i.test(m[1]) ? 'From the plan upload' : 'Check plan now') : (r.kind === 'extra' ? 'Extra labels' : '');
     const who = m ? (m[2] || '').trim() : raw;
     return { how, who };
   }
@@ -255,7 +255,7 @@
     }
     return `<div class="ul-stats">
       ${stat('Planned units', fmtNum(d.totals.planned), `${plural(d.pos.length, 'PO')} in the ${esc(d.label)} plan`)}
-      ${stat('Issued', fmtNum(d.totals.issued), issuedSub)}
+      ${stat('Issued', fmtNum(d.totals.issued), d.totals.spares ? `${issuedSub} <span class="ul-tag xs">+ ${fmtNum(d.totals.spares)} spares</span>` : issuedSub)}
       ${stat('Footwear · 36×76', fmtNum(fw.reduce((a, p) => a + p.issued, 0)), plural(fw.length, 'PO'))}
       ${stat('Standard · 76×36', fmtNum(st.reduce((a, p) => a + p.issued, 0)), plural(st.length, 'PO'))}
       ${latest}
@@ -283,7 +283,7 @@
     const allShown = selAll.length > 0 && shownSel === selAll.length, noneShown = shownSel === 0;
     const zipBusy = S.busy === `zip:${key}`;
     const q = S.q.trim();
-    const tabs = d.runs.map(r => `<button class="ul-tab" role="tab" aria-selected="${S.tab === r.id}" data-act="tab" data-v="${r.id}">${r.kind === 'extra' ? 'Extras' : 'Run'} #${r.id} <span class="n">${whenShort(r.at)} · ${r.labels ? fmtNum(r.labels) : 'moved in'}</span></button>`).join('')
+    const tabs = d.runs.map(r => `<button class="ul-tab" role="tab" aria-selected="${S.tab === r.id}" data-act="tab" data-v="${r.id}">${r.kind === 'extra' ? 'Extras' : r.kind === 'spare' ? 'Spares' : 'Run'} #${r.id} <span class="n">${whenShort(r.at)} · ${r.labels ? fmtNum(r.labels) : 'moved in'}</span></button>`).join('')
       + `<button class="ul-tab" role="tab" aria-selected="${S.tab === 'all'}" data-act="tab" data-v="all">All issued <span class="n">${esc(d.label)}</span></button>`;
     const fwN = run ? (run.files || []).filter(f => f.format === 'footwear').reduce((a, f) => a + f.labels, 0) : d.pos.filter(p => p.format === 'footwear').reduce((a, p) => a + p.issued, 0);
     const stN = run ? (run.files || []).filter(f => f.format !== 'footwear').reduce((a, f) => a + f.labels, 0) : d.pos.filter(p => p.format !== 'footwear').reduce((a, p) => a + p.issued, 0);
