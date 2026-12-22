@@ -332,21 +332,29 @@ window.__clerkOnLoad = function () { if (window.Clerk) GO.boot(); };
     try { if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance(text); u.rate = 1.02; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); } } catch (_) {}
   }
   // voice in: hold the mic. The clip goes to the API's transcriber when it is set up, else Web Speech.
-  const V = { rec: null, chunks: [], t0: 0, stream: null, sr: null };
+  const V = { rec: null, chunks: [], t0: 0, stream: null, sr: null, down: false, downAt: 0, heard: false };
   const mic = $('#mic');
-  async function micDown(e) { e.preventDefault(); if (S.busy || V.rec || V.sr) return; mic.classList.add('on'); try { if (S.audio) S.audio.pause(); } catch (_) {}
-    if (!S.voice.stt && (window.SpeechRecognition || window.webkitSpeechRecognition)) { const R = window.SpeechRecognition || window.webkitSpeechRecognition; const sr = V.sr = new R(); sr.lang = 'en-AU'; sr.interimResults = false; sr.onresult = (ev) => { const t = ev.results[0][0].transcript; ask(t); }; sr.onend = () => { V.sr = null; mic.classList.remove('on'); }; sr.onerror = () => { V.sr = null; mic.classList.remove('on'); }; try { sr.start(); } catch (_) { V.sr = null; mic.classList.remove('on'); } return; }
-    try { V.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  // why the microphone did not open, in words the person can act on (the browser's own names are opaque)
+  const micWhy = (err) => { const n = err && err.name || ''; return n === 'NotAllowedError' || n === 'SecurityError' ? 'Microphone is blocked for this site — allow it in the browser (padlock by the address), then hold the mic again' : n === 'NotFoundError' ? 'No microphone found on this device' : n === 'NotReadableError' ? 'Microphone is in use by another app' : 'Microphone not available — type instead'; };
+  const srWhy = (code) => code === 'not-allowed' || code === 'service-not-allowed' ? 'Microphone is blocked for this site — allow it in the browser (padlock by the address), then hold the mic again' : code === 'no-speech' || code === 'audio-capture' ? 'Did not hear anything — hold the mic while you speak' : code === 'network' ? 'The phone\'s speech service is unreachable — type instead' : code === 'aborted' ? null : 'Could not hear that — try again';
+  const dropStream = () => { try { if (V.stream) V.stream.getTracks().forEach(t => t.stop()); } catch (_) {} V.stream = null; };
+  async function micDown(e) { e.preventDefault(); if (S.busy || V.rec || V.sr) return; V.down = true; V.downAt = Date.now(); V.heard = false; mic.classList.add('on'); try { if (S.audio) S.audio.pause(); } catch (_) {}
+    if (!S.voice.stt && (window.SpeechRecognition || window.webkitSpeechRecognition)) { const R = window.SpeechRecognition || window.webkitSpeechRecognition; const sr = V.sr = new R(); sr.lang = 'en-AU'; sr.interimResults = false; sr.onresult = (ev) => { V.heard = true; const t = ev.results[0][0].transcript; ask(t); }; sr.onend = () => { V.sr = null; mic.classList.remove('on'); if (!V.heard && Date.now() - V.downAt >= 400) toast('Did not hear anything — hold the mic while you speak'); }; sr.onerror = (ev) => { V.heard = true; V.sr = null; mic.classList.remove('on'); const w = srWhy(ev && ev.error); if (w) toast(w); console.warn('[go] speech', ev && ev.error); }; try { sr.start(); } catch (err) { V.sr = null; mic.classList.remove('on'); toast(micWhy(err)); } return; }
+    let stream = null; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (err) { mic.classList.remove('on'); V.down = false; console.warn('[go] mic', err && err.name); toast(micWhy(err)); return; }
+    // the permission prompt took a while and the finger has already lifted: do not start a recording nobody can stop
+    if (!V.down) { try { stream.getTracks().forEach(t => t.stop()); } catch (_) {} mic.classList.remove('on'); toast('Microphone is ready — hold the mic and speak'); return; }
+    try { V.stream = stream; const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
       V.chunks = []; V.rec = new MediaRecorder(V.stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined); V.rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) V.chunks.push(ev.data); }; V.rec.onstop = onClip; V.t0 = Date.now(); V.rec.start(); }
-    catch (_) { mic.classList.remove('on'); toast('Microphone not available — type instead'); }
+    catch (err) { mic.classList.remove('on'); dropStream(); console.warn('[go] recorder', err && err.message); toast('Recording is not supported in this browser — type instead'); }
   }
-  function micUp(e) { if (e) e.preventDefault(); if (V.sr) { try { V.sr.stop(); } catch (_) {} return; } if (V.rec && V.rec.state !== 'inactive') V.rec.stop(); else mic.classList.remove('on'); }
-  async function onClip() { mic.classList.remove('on'); const dur = Date.now() - V.t0; const blob = new Blob(V.chunks, { type: (V.rec && V.rec.mimeType) || 'audio/webm' }); V.rec = null; try { V.stream.getTracks().forEach(t => t.stop()); } catch (_) {} V.stream = null;
-    if (dur < 400 || !blob.size) return; showTalk(null, null, null, true);
+  function micUp(e) { if (e) e.preventDefault(); const held = Date.now() - V.downAt; V.down = false; if (V.sr) { try { V.sr.stop(); } catch (_) {} return; } if (V.rec && V.rec.state !== 'inactive') V.rec.stop(); else { mic.classList.remove('on'); if (held < 400 && !V.rec) toast('Hold the mic while you speak, let go to send'); } }
+  async function onClip() { try { mic.classList.remove('on'); const dur = Date.now() - V.t0; const blob = new Blob(V.chunks, { type: (V.rec && V.rec.mimeType) || 'audio/webm' }); V.rec = null; dropStream();
+    if (dur < 400 || !blob.size) { toast('Hold the mic while you speak, let go to send'); return; } showTalk(null, null, null, true);
     const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
     const r = await api('POST', '/pulse/transcribe', { audio: b64, mime: blob.type, duration_ms: dur, mode: 'solo' }, pulseClient());
     if (!r.ok) { if (r.status === 503) { S.voice.stt = false; toast('Voice transcription is not set up — using the phone\'s own'); } else toast(r.body.message || 'Could not hear that'); $('#talk').innerHTML = ''; return; }
     const text = String(r.body.text || '').trim(); if (!text) { $('#talk').innerHTML = ''; toast('Did not catch that'); return; } ask(text);
+    } catch (err) { V.rec = null; dropStream(); $('#talk').innerHTML = ''; console.warn('[go] clip', err && err.message); toast('Could not send that — try again'); }
   }
   mic.addEventListener('pointerdown', micDown); mic.addEventListener('pointerup', micUp); mic.addEventListener('pointercancel', micUp); mic.addEventListener('pointerleave', (e) => { if (V.rec) micUp(e); }); mic.addEventListener('contextmenu', (e) => e.preventDefault());
 
