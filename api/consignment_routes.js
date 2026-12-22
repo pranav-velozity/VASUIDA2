@@ -31,6 +31,7 @@
 'use strict';
 
 const { randomUUID } = require('crypto');
+const WORKDAYS = require('./workdays');
 
 module.exports = function mountConsignments(deps) {
   const { express, db, authenticateRequest, requireRole, auditLog, curClient } = deps;
@@ -426,9 +427,10 @@ module.exports = function mountConsignments(deps) {
 
     const arrivedReal = (m.arrived && m.arrived.actual_at) || null;
     const arriveBasis = arrivedReal || planned.arrived;
-    planned.dest_cleared = arriveBasis ? addDays(arriveBasis, r.arrived_to_dest_cleared_days) : null;
+    // Clearance and the run to the FC are working days — weekends and NSW public holidays do not count.
+    planned.dest_cleared = arriveBasis ? WORKDAYS.addWorkdays(arriveBasis, r.arrived_to_dest_cleared_days) : null;
     planned.fc_receipt = planned.dest_cleared
-      ? addDays(planned.dest_cleared, r.dest_cleared_to_fc_days) : null;
+      ? WORKDAYS.addWorkdays(planned.dest_cleared, r.dest_cleared_to_fc_days) : null;
 
     return { planned, rules: r, departure_basis: departedReal ? 'actual' : 'plan' };
   }
