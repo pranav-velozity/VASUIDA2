@@ -14,7 +14,7 @@
    difference is the charge), plus any extra freight cost the partner names, marked up. */
 'use strict';
 
-module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail, mailCfg, shell, facts, esc, appBase, summaryRows, load }) {
+module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail, mailCfg, shell, facts, esc, appBase, summaryRows, load, ackLink }) {
   const L = log || console;
   db.exec(`CREATE TABLE IF NOT EXISTS booking_charge (
     id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, client_id TEXT NOT NULL, category TEXT NOT NULL, description TEXT,
@@ -23,6 +23,7 @@ module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail
     created_at TEXT NOT NULL, sent_at TEXT, reviewed_at TEXT, reviewed_by TEXT, acknowledged_at TEXT, acknowledged_by TEXT, voided_at TEXT, void_reason TEXT);
     CREATE INDEX IF NOT EXISTS ix_booking_charge ON booking_charge(client_id, booking_id, created_at);`);
   try { db.exec('ALTER TABLE booking_charge ADD COLUMN invoice_id TEXT'); } catch (_) {}
+  try { db.exec('ALTER TABLE booking_charge ADD COLUMN resent_at TEXT'); } catch (_) {}
 
   // what the partner may name — the wording the client reads is ours, not theirs
   const CATEGORIES = {
@@ -77,14 +78,16 @@ module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail
     return { charge: c, auto, notify };
   }
   // the client is told: page, mail, API/webhook (the system event below is what the webhook reads)
-  async function tell(client, b, c) {
+  async function tell(client, b, c, again) {
     const cfg = mailCfg(client); const money = (v) => 'USD ' + Number(v).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+    // one click acknowledges, no sign-in: a one-use link for 14 days (the booking page remains the signed-in way)
+    let link = appBase() + '/#bookings/' + b.id; try { if (ackLink) link = ackLink(client, b, c) || link; } catch (_) {}
     const html = shell(`${b.ref} — additional charge`, `<p style="font-size:13px;margin:0 0 10px;">An additional charge applies to <b>${esc(b.ref)}</b>. It is a third-party requirement on this shipment, passed through to you; it will appear on the invoice as its own line.</p>
       <div style="border:1px solid #E5E5EA;border-radius:12px;padding:12px 16px;margin:0 0 12px;"><div style="display:flex;justify-content:space-between;gap:12px;font-size:14px;"><b>${esc(c.label)}</b><b>${money(c.amount)}</b></div>${c.explain ? `<div style="font-size:12px;color:#6E6E73;margin-top:2px;">${esc(c.explain)}.</div>` : ''}<div style="font-size:12.5px;margin-top:8px;white-space:pre-wrap;">${esc(c.description || '')}</div></div>`
       + facts(summaryRows(b).filter(x => ['Reference', 'Mode', 'Goods', 'Ports'].includes(x[0])))
-      + `<p style="font-size:13px;margin-top:14px;">Please acknowledge it on the booking so your records match ours. There is nothing else to do; the shipment continues.</p><p><a href="${esc(appBase() + '/#bookings/' + b.id)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Acknowledge</a></p>`);
-    const r = await mail(cfg.client_to, `Additional charge on ${b.ref} — ${c.label}, ${money(c.amount)}`, html, `Additional charge on ${b.ref}: ${c.label}, ${money(c.amount)}. ${c.description || ''} Acknowledge: ${appBase()}/#bookings/${b.id}`, client, 'client_to');
-    event(client, b.id, { user: null, role: 'system' }, b.status, b.status, `charge added: ${c.label} · USD ${c.amount} · client told: ${r.id ? 'sent' : (r.skipped ? 'skipped (' + r.reason + ')' : 'failed')} · ${c.category} ${c.id}`);
+      + `<p style="font-size:13px;margin-top:14px;">Please acknowledge it on the booking so your records match ours. There is nothing else to do; the shipment continues.</p><p><a href="${esc(link)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;padding:10px 16px;border-radius:9px;font-weight:600;font-size:13px;">Acknowledge</a></p><p style="font-size:11.5px;color:#6E6E73;margin-top:6px;">One click, no sign-in needed. The link works once and for 14 days.</p>`);
+    const r = await mail(cfg.client_to, `${again ? 'Reminder: a' : 'A'}dditional charge on ${b.ref} — ${c.label}, ${money(c.amount)}`, html, `Additional charge on ${b.ref}: ${c.label}, ${money(c.amount)}. ${c.description || ''} Acknowledge: ${link}`, client, 'client_to');
+    event(client, b.id, { user: null, role: 'system' }, b.status, b.status, `charge ${again ? 'resent' : 'added'}: ${c.label} · USD ${c.amount} · client told: ${r.id ? 'sent' : (r.skipped ? 'skipped (' + r.reason + ')' : 'failed')} · ${c.category} ${c.id}`);
     return r;
   }
   async function review(client, b, cid, body, who) {
@@ -96,6 +99,13 @@ module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail
     const amt = num(x.amount); if (amt != null && amt > 0 && amt !== c.amount) db.prepare('UPDATE booking_charge SET amount = ? WHERE id = ?').run(r2(amt), cid);
     db.prepare('UPDATE booking_charge SET status = ?, sent_at = ?, reviewed_at = ?, reviewed_by = ? WHERE id = ?').run('sent', t, t, who.user || null, cid);
     const c2 = get(client, cid); const notify = await tell(client, b, c2); return { charge: c2, notify };
+  }
+  // the same email again, with a fresh link, for a charge the client has not acknowledged
+  async function resend(client, b, cid, who) {
+    const c = get(client, cid); if (!c || c.booking_id !== b.id) return { error: 'not_found' };
+    if (c.status !== 'sent') return { error: 'wrong_state', message: c.status === 'acknowledged' ? 'The client has already acknowledged this charge.' : 'Only a charge that was sent to the client can be re-sent.' };
+    const r = await tell(client, b, c, true); db.prepare('UPDATE booking_charge SET resent_at = ? WHERE id = ?').run(now(), cid);
+    return { charge: get(client, cid), notify: r };
   }
   function acknowledge(client, b, cid, who) {
     const c = get(client, cid); if (!c || c.booking_id !== b.id || !visibleToClient(c)) return { error: 'not_found' };
@@ -114,5 +124,5 @@ module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail
   function invoiceLines(client, bid, gstFree) { return list(client, bid).filter(c => visibleToClient(c) && !c.invoice_id).map(c => ({ description: `Additional charge — ${c.label}${c.description ? ' (' + c.description.slice(0, 80) + ')' : ''}`, unit_label: 'charge', rate: c.amount, quantity: 1, total: c.amount, gst_free: gstFree ? 1 : 0, charge_id: c.id })); }
 
   function markInvoiced(ids, invoiceId) { const u = db.prepare('UPDATE booking_charge SET invoice_id = ? WHERE id = ?'); for (const i of ids) u.run(invoiceId, i); }
-  return { CATEGORIES, list, get, forClient, visibleToClient, add, review, acknowledge, voidCharge, invoiceLines, markInvoiced, label };
+  return { CATEGORIES, list, get, forClient, visibleToClient, add, review, acknowledge, resend, voidCharge, invoiceLines, markInvoiced, label };
 };
