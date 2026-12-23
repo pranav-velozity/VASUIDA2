@@ -37,7 +37,7 @@ module.exports = function makeGo(deps) {
       const clients = [...new Set([...db.prepare(`SELECT client_id FROM client_capability WHERE capability = 'bookings' AND enabled = 1 AND client_id <> '__meta'`).all().map(r => r.client_id), ...db.prepare(`SELECT client_id FROM client_rule WHERE key = 'week_invoices' AND CAST(value AS INTEGER) = 1`).all().map(r => r.client_id), ...(() => { try { return db.prepare(`SELECT DISTINCT client_id FROM plans WHERE client_id IS NOT NULL AND client_id <> ''`).all().map(r => r.client_id); } catch (_) { return []; } })()])].sort();   // plan-week clients (ICONIC) and week-invoice clients join the admin's list, so Glance and the Queue cover them
       return { role: admin ? 'admin' : 'ops', org: t.org_name || 'VelOzity', clients: clients.map(c => ({ id: c, name: names[c] || c })) };
     }
-    if (t.org_type === 'client') { const c = t.client_ids[0]; return { role: 'client', org: t.org_name || names[c] || c, clients: c && bookingsOn(c) ? [{ id: c, name: names[c] || c }] : [] }; }
+    if (t.org_type === 'client') { const c = t.client_ids[0]; const seaOn = (x) => { try { return deps.sea && deps.sea.level(x) >= 2; } catch (_) { return false; } }; return { role: 'client', org: t.org_name || names[c] || c, clients: c && (bookingsOn(c) || seaOn(c)) ? [{ id: c, name: names[c] || c }] : [] }; }
     if (t.org_type === 'partner') return { role: 'partner', org: t.org_name || 'partner', clients: (t.client_ids || []).filter(partnerOn).map(c => ({ id: c, name: names[c] || c })) };
     return { role: null, reason: 'org_type' };
   }
@@ -99,6 +99,8 @@ module.exports = function makeGo(deps) {
     }
     // Week invoices (Dec 2026): every draft, unsent VAS / SEA / AIR invoice of a signed-off week — ✓ sends it
     try { if (deps.weekInvoices) out.push(...deps.weekInvoices.cards(client)); } catch (e) { console.warn('[go] week invoices', e.message); }
+    // Sea quotes: a costed week awaiting the client — ✓ sends the reminder
+    try { if (deps.sea) out.push(...deps.sea.cards(client, 'admin')); } catch (e) { console.warn('[go] sea', e.message); }
     // Drop A: what the partner wrote to Pulse's mailbox, read into items — approve here, the desk's routes run
     let props = []; try { props = db.prepare(`SELECT * FROM pulse_mail_proposal WHERE client_id = ? AND status = 'pending' ORDER BY created_at DESC`).all(client); } catch (_) {}
     for (const p of props) {
@@ -117,6 +119,7 @@ module.exports = function makeGo(deps) {
   // ── the client: what only they can say yes to ──
   function clientCards(client) {
     const out = []; const rule = BI.RULE(client); const fee = Number(rule.delivery_change_fee_usd) || 0;
+    try { if (deps.sea) out.push(...deps.sea.cards(client, 'client')); } catch (e) { console.warn('[go] sea', e.message); }
     const rows = db.prepare(`SELECT id FROM booking WHERE client_id = ? AND status IN ('released','confirmed') ORDER BY updated_at DESC`).all(client).map(r => BI.load(client, r.id)).filter(Boolean);
     for (const b of rows) {
       const base = { client, booking_id: b.id, ref: b.ref, mode: b.mode };

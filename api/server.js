@@ -20882,7 +20882,7 @@ try {
 // Week invoices (Dec 2026): drafts the morning after sign-off, sent from the phone — nothing sends by itself
 let _weekInvoices = null; try { _weekInvoices = require('./week_invoices')({ db, internal: internalAuth, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, log: console }); _weekInvoices.mount(app); _weekInvoices.start(); } catch (e) { console.error('[week invoices] mount', e.message); }
 let _sea = null; try { _sea = require('./sea_quotes')({ db, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _sea.mount(app); _sea.start(); } catch (e) { console.error('[sea] mount', e.message); }
-let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
+let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices, sea: _sea }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
 let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }

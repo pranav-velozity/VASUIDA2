@@ -1309,6 +1309,7 @@ module.exports = function makePulseTools(deps) {
   ];
   // Simulator (multi-lot) tools — their own module; same registry, same guards.
   TOOLS.push(...require('./pulse_sim_tools')({ callRoute, ymdOk, mondayOf, addDays, weekFromText, fmtShort: (s) => fmtShort(s), take }));
+  TOOLS.push(...require('./pulse_sea_tools')({ callRoute, take }));
 
   // ── Write-tool helpers ──
   const STAGE_LABEL = { packing_list_ready: 'packing list ready', origin_cleared: 'origin cleared', departed: 'departure', arrived: 'arrival', dest_cleared: 'destination clearance', fc_receipt: 'FC receipt' };
