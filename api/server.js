@@ -7804,9 +7804,12 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
           gst_free: 1,
           is_misc: 0
         }));
-        // Misc lines
+        // Dec 2026: the fixed landside line per container (in-land, clearance, last-mile, safety net); 0 = no line
+        const _rLand = rateFor(_c2, 'sea_landside', 0);
+        const landLines = _rLand > 0 ? containers.map((c, i) => ({ sort_order: lines.length + i, description: `In-land, clearance, last-mile, safety net \u2014 ${c.container_id||'\u2014'}`, unit_label: 'Per Container', container_id: c.container_id || '', service_code: 'sea_landside', rate: _rLand, quantity: 1, total: _rLand, gst_free: 0, is_misc: 0 })) : [];
+        lines.push(...landLines); customsLines.forEach((l, i) => { l.sort_order = lines.length + i; });
+        // One blank line for anything ad hoc
         lines.push({ sort_order: lines.length + customsLines.length, description:'', unit_label:'', rate:0, quantity:0, total:0, gst_free:0, is_misc:1 });
-        lines.push({ sort_order: lines.length + customsLines.length + 1, description:'', unit_label:'', rate:0, quantity:0, total:0, gst_free:0, is_misc:1 });
         // Dec 2026: the safety net — one line per container at the card rate (0 switches it off); taxable like the container line
         const _rNet = rateFor(_c2, 'sea_safety_net', 30);
         const netLines = _rNet > 0 ? containers.map((c, i) => ({ sort_order: lines.length + customsLines.length + i, description: `Safety Net - ${c.container_id||'—'}`, unit_label: 'Per Container', container_id: c.container_id || '', service_code: 'sea_safety_net', rate: _rNet, quantity: 1, total: _rNet, gst_free: 0, is_misc: 0 })) : [];
@@ -8852,6 +8855,13 @@ function renderInvoicePdfBuffer(inv) {
       const ptTotal = ptLines.reduce((a, l) => a + (parseFloat(l.total) || 0), 0);
       doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text(`Paid on behalf of ${who}`, 200, y + 5, { width: 225, align: 'right' }).text(fmtUSD(ptTotal), 430, y + 5, { width: 109, align: 'right' }); y += 18;
       doc.fontSize(7).font('Helvetica').fillColor(MID).text('Government and statutory charges paid to the Australian Border Force and the Department of Agriculture for this shipment, recharged at cost. Receipts available on request.', 56, y, { width: W - 12 }); y += 22;
+    } else if (type === 'SEA' && mainLines.some(l => /^In-land, clearance/i.test(String(l.description || '')))) {
+      // Sea (Dec 2026): ocean freight per container, then the fixed landside line per container, each under its own band
+      const ocean = mainLines.filter(l => !/^In-land, clearance/i.test(String(l.description || ''))), land = mainLines.filter(l => /^In-land, clearance/i.test(String(l.description || '')));
+      doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill(); doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text('SEA FREIGHT \u00b7 PER CONTAINER', 56, y + 4); y += 14;
+      ocean.forEach((l, i) => drawLine(l, i));
+      doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill(); doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text('IN-LAND, CLEARANCE, LAST-MILE, SAFETY NET \u00b7 PER CONTAINER', 56, y + 4); y += 14;
+      land.forEach((l, i) => drawLine(l, ocean.length + i));
     } else {
     mainLines.forEach((l, i) => drawLine(l, i));
     }
@@ -20303,8 +20313,9 @@ CREATE TABLE IF NOT EXISTS client_rate (
       ['customs_clearance',        'Customs Clearance',                'container',   158.00],
       ['sea_safety_net',           'Safety Net',                       'container',    30.00],   // Dec 2026: per sea container, on the SEA invoice
       ['air_po_labels',            'Additional PO Labels (air)',       'unit',          0.01],   // Dec 2026: air units × multiplier (4) — was hard-coded ×3
-      ['sea_container_40ft',       'Sea Container \u2014 40ft',             'container',  8100.00],
-      ['sea_container_20ft',       'Sea Container \u2014 20ft',             'container',  5500.00],
+      ['sea_container_40ft',       'Sea freight \u2014 40ft (default)',    'container',  8100.00],   // Dec 2026: ocean freight only; the approved sailing's price replaces it
+      ['sea_container_20ft',       'Sea freight \u2014 20ft (default)',    'container',  5500.00],
+      ['sea_landside',             'In-land, clearance, last-mile, safety net', 'container', 0.00],   // Dec 2026: fixed per container, either size; 0 = no line
     ];
     // Gate on vas_labelling, not vas_ops: a fulfilment client does VAS-shaped work but
     // bills entirely different lines, and would otherwise inherit the labelling rate card.
@@ -20371,9 +20382,33 @@ const QTY_SOURCES = ['applied_units', 'carton_delta', 'cartons_replaced', 'palle
   try {
     if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='rates_v3'`).get()) return;
     const up = db.prepare(`UPDATE client_rate SET invoice_type=?, qty_source=?, qty_multiplier=?, sort_order=?, gst_free=? WHERE service_code=? AND invoice_type='VAS' AND qty_source='manual'`);
-    up.run('SEA', 'manual', 1, 3, 0, 'sea_safety_net'); up.run('AIR', 'air_units', 4, 1, 0, 'air_po_labels');
+    up.run('SEA', 'manual', 1, 3, 0, 'sea_safety_net'); up.run('AIR', 'air_units', 4, 1, 0, 'air_po_labels'); up.run('SEA', 'manual', 1, 2, 0, 'sea_landside');
     db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta', 'rates_v3', 1)`).run();
   } catch (e) { console.error('[rates:v3]', e.message); }
+})();
+// Dec 2026: the SEA invoice is three parts per container — ocean freight (the approved sailing's price, else the
+// default), the fixed landside line (in-land, clearance, last-mile, safety net) and customs. The old all-in
+// container rate becomes the ocean default; ICONIC's landside is seeded from its last invoice (2,636) and its
+// separate Safety Net line retired, since the 2,636 includes it. Other clients: landside 0 (no line), all-in unchanged.
+(function rateSeaSplitV1(){
+  try {
+    if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='rates_sea_split_v1'`).get()) return;
+    const ins = db.prepare(`INSERT OR IGNORE INTO client_rate (client_id, service_code, label, unit, rate, currency, invoice_type, qty_source, qty_multiplier, sort_order, gst_free) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+    for (const c of db.prepare(`SELECT DISTINCT client_id FROM client_rate WHERE service_code IN ('sea_container_40ft','sea_container_20ft')`).all()) {
+      ins.run(c.client_id, 'sea_landside', 'In-land, clearance, last-mile, safety net', 'container', 0, 'USD', 'SEA', 'manual', 1, 2, 0);
+      db.prepare(`UPDATE client_rate SET label = 'Sea freight \u2014 40ft (default)' WHERE client_id = ? AND service_code = 'sea_container_40ft' AND label LIKE 'Sea Container%'`).run(c.client_id);
+      db.prepare(`UPDATE client_rate SET label = 'Sea freight \u2014 20ft (default)' WHERE client_id = ? AND service_code = 'sea_container_20ft' AND label LIKE 'Sea Container%'`).run(c.client_id);
+    }
+    const ic = db.prepare(`SELECT service_code, rate FROM client_rate WHERE client_id = 'ICONIC' AND service_code IN ('sea_container_40ft','sea_container_20ft')`).all();
+    if (ic.length) {
+      const LAND = 2636;
+      db.prepare(`UPDATE client_rate SET rate = ? WHERE client_id = 'ICONIC' AND service_code = 'sea_landside'`).run(LAND);
+      for (const r of ic) db.prepare(`UPDATE client_rate SET rate = ? WHERE client_id = 'ICONIC' AND service_code = ?`).run(Math.max(0, Math.round((Number(r.rate) || 0) - LAND)), r.service_code);
+      db.prepare(`UPDATE client_rate SET rate = 0 WHERE client_id = 'ICONIC' AND service_code = 'sea_safety_net'`).run();
+      console.log('[rates] ICONIC sea split: landside 2,636 per container; ocean default = all-in - 2,636; Safety Net line retired (inside landside)');
+    }
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta', 'rates_sea_split_v1', 1)`).run();
+  } catch (e) { console.error('[rates:sea-split]', e.message); }
 })();
 (function rateTemplatesV2(){
   try {
