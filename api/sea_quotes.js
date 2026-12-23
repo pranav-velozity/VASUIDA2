@@ -358,21 +358,20 @@ module.exports = function seaQuotes(deps) {
   const sydNowStr = () => { const d = sydDay(); const h = String(sydHour()).padStart(2, '0'); return `${d}T${h}:00`; };
   const alertsOf = (d) => { try { return JSON.parse(d.alerts || '[]') || []; } catch (_) { return []; } };
   const approvers = (client) => { const { mailCfg } = mailBits(); try { return mailCfg(client).client_to || null; } catch (_) { return null; } };
-  function approveLink(d, req) { db.prepare(`DELETE FROM sq_token WHERE decision_id = ? AND purpose = 'approve' AND used_at IS NULL`).run(d.id); const { apiBase } = mailBits(); return `${apiBase(req)}/sea/approve?token=${makeToken(d.id, 'approve', 10)}`; }
   async function alertClient(d, kind, req) {
     const { mail, shell, appBase } = mailBits(); if (!mail) return { error: 'mail_unavailable' };
     const perf = performance(d.client_id); const R = recommend(d, perf); if (!R.a) return { skipped: 'nothing_bookable' };
-    const wk = label(d); const link = approveLink(d, req); const page = appBase() + '/#freight-quotes'; const by = decideBy(d);
+    const wk = label(d); const page = appBase() + '/#freight-quotes'; const by = decideBy(d);
     const line = (s, tag) => `<tr><td style="padding:6px 10px 6px 0;font-size:13px;"><b>${tag}</b> ${esc(s.name)}${s.service ? ' · ' + esc(s.service) : ''}</td><td style="padding:6px 10px;font-size:13px;">sails ${esc(fmtD(s.etd))} · at your FC <b>${esc(fmtD(s.at_fc))}</b></td><td style="padding:6px 0;font-size:13px;text-align:right;">${s.total != null ? money(s.total) : ''}</td></tr>`;
     const head = kind === 'first' ? `The sailings for <b>${esc(wk)}</b> (ex-factory ${esc(fmtD(d.anchor_date))}) are priced.` : kind === 'auto' ? `Nobody chose a sailing for <b>${esc(wk)}</b> by ${esc(fmtD(by))}, so Pinpoint has booked the one below — the same line as your last approval where it could.` : `A reminder: <b>${esc(wk)}</b> (ex-factory ${esc(fmtD(d.anchor_date))}) still needs a sailing${kind === 'last' ? ` — <b>by ${esc(fmtD(by))}</b>, after which it is booked as below` : ''}.`;
     const html = shell(`${wk} · ${kind === 'auto' ? 'sailing booked' : 'choose the sailing'}`, `<p style="font-size:13px;">${head}</p>
       <table style="border-collapse:collapse;width:100%;margin:10px 0;">${line(R.a, 'Plan A')}${R.b ? line(R.b, 'Plan B') : ''}</table>
       <p style="font-size:12.5px;color:#1C1C1E;"><b>Pulse:</b> ${esc(R.why_a)}${R.why_b ? ' Plan B — ' + esc(R.why_b) : ''}</p>
       <p style="font-size:12.5px;color:#6E6E73;">${d.containers_20 || 0} × 20' · ${d.containers_40 || 0} × 40' HQ · ${kind === 'auto' ? `Change it on Pinpoint until Monday noon; after that the booking stands.` : `Decide by ${esc(fmtD(by))}${cfg(d.client_id).auto_choose ? ', else it is booked as above' : ''}.`}</p>
-      ${kind === 'auto' ? '' : `<p style="margin:18px 0;"><a href="${esc(link)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 18px;border-radius:9px;">Approve Plan A and B</a> &nbsp; <a href="${esc(page)}" style="font-size:13px;color:#990033;font-weight:600;">See every sailing</a></p>`}
-      <p style="font-size:11px;color:#6E6E73;">All five lines, with their last ten arrivals and both plans, are on Pinpoint → Freight quotes → Sea.</p>`);
+      <p style="margin:18px 0;"><a href="${esc(page)}" style="display:inline-block;background:#990033;color:#fff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 18px;border-radius:9px;">${kind === 'auto' ? 'See it on Pinpoint' : 'Choose the sailing on Pinpoint'}</a></p>
+      <p style="font-size:11px;color:#6E6E73;">Approval is on Pinpoint (Freight quotes → Sea) or in Pinpoint Go, signed in — never from this mail. All five lines, with their last ten arrivals and both plans, are there.</p>`);
     const subj = kind === 'auto' ? `${wk} · sailing booked: ${R.a.name}` : `${wk} · choose the sailing${kind === 'last' ? ' — by ' + fmtD(by) : ''}`;
-    const r = await mail(approvers(d.client_id), subj, html, `${subj} — ${kind === 'auto' ? page : link}`, d.client_id, 'client_to');
+    const r = await mail(approvers(d.client_id), subj, html, `${subj} — ${page}`, d.client_id, 'client_to');
     if (r && !r.error && !r.skipped) db.prepare('UPDATE sq_decision SET alerts = ?, updated_at = ? WHERE id = ?').run(JSON.stringify([...alertsOf(d), { kind, at: now(), to: r.to }]), now(), d.id);
     return r;
   }
@@ -428,7 +427,6 @@ module.exports = function seaQuotes(deps) {
     }
     return out;
   }
-  function approvePage(body, title) { return pageShell(`<div class="card done">${body}</div>`, title); }
 
   // ── who is asking ──
   function who(req) {
@@ -475,17 +473,9 @@ module.exports = function seaQuotes(deps) {
       db.prepare(`UPDATE sq_decision SET state = 'costed', plan_a = NULL, plan_b = NULL, approved_by = NULL, approved_at = NULL, approved_how = NULL, approved_total = NULL, updated_at = ? WHERE id = ?`).run(now(), d.id); res.json(view(decision(d.id), { internal: w.internal, perf: performance(w.client) })); });
     app.post('/sea/decisions/:id/remind', ...admin, writeOpLimiter, async (req, res) => { const w = who(req); const d = decision(req.params.id); if (!d || d.client_id !== w.client) return res.status(404).json({ error: 'not_found' }); if (level(w.client) < 2) return res.status(409).json({ error: 'internal', message: 'Sea quotes are internal for ' + w.client + '; the client is not alerted' }); try { const r = await alertClient(d, alertsOf(d).length ? 'reminder' : 'first', req); res.json(r); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
     app.post('/sea/alerts/run', ...admin, writeOpLimiter, async (req, res) => { const b = req.body || {}; try { res.json(await alertRun({ client: str(b.client).toUpperCase() || undefined, today: isYmd(b.today) ? b.today : undefined, hour: num(b.hour), req })); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
-    // the one-tap approval in the mail: Pulse's A and B as they stand when it is clicked
-    app.get('/sea/approve', writeOpLimiter, (req, res) => { const r = tokenLookup(req.query.token, 'approve'); if (r.error) return res.status(403).type('html').send(approvePage(`<h1>${r.error === 'expired' ? 'This link has expired.' : 'This link is not valid.'}</h1><div class="sub">Open Pinpoint → Freight quotes to choose the sailing.</div>`, 'Link unavailable'));
-      const d = r.d; const wk = label(d); if (d.state === 'approved') { const a = sailings(d.id).find(s => s.id === d.plan_a); return res.type('html').send(approvePage(`<div class="tick" style="font-size:34px;color:#34C759">&#10003;</div><h1>${esc(wk)} is already approved${a ? ' — ' + esc(a.name) : ''}.</h1><div class="sub">${esc(d.approved_by || '')} · ${esc(fmtD(String(d.approved_at).slice(0, 10)))}</div>`, wk + ' approved')); }
-      const R = recommend(d, performance(d.client_id)); if (!R.a) return res.type('html').send(approvePage(`<h1>Nothing to approve yet.</h1><div class="sub">The sailings for ${esc(wk)} are not priced.</div>`, wk));
-      const x = approve(d, R.a.id, R.b ? R.b.id : null, 'email:' + (approvers(d.client_id) || 'client'), 'client'); if (x.error) return res.status(400).type('html').send(approvePage(`<h1>Could not approve.</h1><div class="sub">${esc(x.message || x.error)}</div>`, wk));
-      db.prepare('UPDATE sq_token SET used_at = ? WHERE token = ?').run(now(), r.tok.token);
-      res.type('html').send(approvePage(`<div class="tick" style="font-size:34px;color:#34C759">&#10003;</div><h1>${esc(wk)} approved — Plan A ${esc(R.a.name)}${R.b ? ', Plan B ' + esc(R.b.name) : ''}.</h1><div class="sub">${money(x.total)} · at your FC ${esc(fmtD(R.a.at_fc))}. VelOzity books it from here.</div>`, wk + ' approved')); });
     app.post('/sea/decisions/:id/partner-link', ...admin, writeOpLimiter, async (req, res) => { const w = who(req); const d = decision(req.params.id); if (!d || d.client_id !== w.client) return res.status(404).json({ error: 'not_found' }); try { res.json(await sendPartnerLink(d, req, !!d.partner_sent_at)); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
     app.get('/sea/performance', authenticateRequest, (req, res) => { const w = gate(req, res); if (!w) return; res.json({ client: w.client, carriers: Object.values(performance(w.client)) }); });
     app.post('/sea/run', ...admin, writeOpLimiter, async (req, res) => { try { res.json(await run({ client: str((req.body || {}).client).toUpperCase() || undefined, today: isYmd((req.body || {}).today) ? req.body.today : undefined, req })); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
-    // the partner's link: public, token-gated
     app.get('/sea/partner', (req, res) => { const r = tokenLookup(req.query.token, 'partner'); if (r.error) return res.status(403).type('html').send(pageShell(`<div class="card done"><h1>${r.error === 'expired' ? 'This link has expired.' : 'This link is not valid.'}</h1><div class="sub">Please contact operations@velozity.au.</div></div>`, 'Link unavailable')); res.type('html').send(pageShell(partnerPage(r.d).replace(JSON.stringify(req_token_placeholder), JSON.stringify(str(req.query.token))), `${r.d.client_id} · ${label(r.d)} sailings`)); });
     app.post('/sea/partner/submit', writeOpLimiter, (req, res) => { const b = req.body || {}; const r = tokenLookup(b.token, 'partner'); if (r.error) return res.status(403).json({ error: r.error }); try { const out = submitPartner(r.d, b); db.prepare('UPDATE sq_token SET used_at = COALESCE(used_at, ?) WHERE token = ?').run(now(), r.tok.token); res.json({ ok: true, ...out }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
   }
