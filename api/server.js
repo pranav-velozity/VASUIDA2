@@ -7717,9 +7717,12 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
       // Container rates by size. Air has no standard container rate, so it stays user-entered.
       const _r40 = rateFor(_c2, 'sea_container_40ft', 8100);
       const _r20 = rateFor(_c2, 'sea_container_20ft', 5500);
+      // Sea quotes (rule on, week approved): the frozen approved price per box replaces the rate card.
+      const _approved = (() => { try { return _sea && _sea.approvedFor(_c2, week_start); } catch (_) { return null; } })();
       const containerRate = (c) => {
         if (type !== 'SEA') return 0;
         const size = parseInt(String(c.size_ft || '').replace(/\D/g, ''), 10);
+        if (_approved) return size === 20 ? (_approved.price_20 != null ? _approved.price_20 : _r20) : (_approved.price_40 != null ? _approved.price_40 : _r40);
         if (size === 20) return _r20;
         return _r40;                       // 40ft is the default where size is unstated
       };
@@ -7777,7 +7780,7 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
       if (type === 'SEA') {
         const lines = containers.map((c, i) => ({
           sort_order: i,
-          description: `Container ${c.container_id||'—'}`,
+          description: `Container ${c.container_id||'—'}${_approved ? ` · ${_approved.carrier}${_approved.service ? ' ' + _approved.service : ''} · approved ${_approved.label}` : ''}`,
           unit_label: c.size_ft ? `${c.size_ft}' HC` : '40\' HC',
           container_id: c.container_id || '',
           container_type: c.size_ft ? `${c.size_ft}' HC` : '40\' HC',
@@ -20881,7 +20884,7 @@ try {
 // ── Pinpoint Go (the phone): the decision queue per role, read-only — every yes goes through the routes above ──
 // Week invoices (Dec 2026): drafts the morning after sign-off, sent from the phone — nothing sends by itself
 let _weekInvoices = null; try { _weekInvoices = require('./week_invoices')({ db, internal: internalAuth, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, log: console }); _weekInvoices.mount(app); _weekInvoices.start(); } catch (e) { console.error('[week invoices] mount', e.message); }
-let _sea = null; try { _sea = require('./sea_quotes')({ db, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _sea.mount(app); _sea.start(); } catch (e) { console.error('[sea] mount', e.message); }
+let _sea = null; try { _sea = require('./sea_quotes')({ db, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, consignments: consignmentRoutes._internals || {}, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _sea.mount(app); _sea.start(); } catch (e) { console.error('[sea] mount', e.message); }
 let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices, sea: _sea }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
 let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }
