@@ -19,7 +19,7 @@
                                the client's Dashboard, booking detail, Products, Performance and
                                Reports, scrubbed of every money field (mountPartner). */
 'use strict';
-module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignments, track, pickedUp, event, today, dayDiff, mondayOf, pickupRows, markCollected, coordsOf, progressOf, docs, RULE, charges }) {
+module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignments, track, pickedUp, event, today, dayDiff, mondayOf, pickupRows, markCollected, coordsOf, progressOf, docs, RULE, charges, onDelivered }) {
   const str = (v) => (v == null ? '' : String(v)).trim();
   const isYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
   const crypto = require('crypto');
@@ -111,6 +111,7 @@ module.exports = function ({ db, log, CI, T49, load, datedPlan, linkedConsignmen
     else { const d = isYmd(str(x.date)) ? str(x.date) : today(); if (d > today()) return { status: 400, body: { error: 'future', message: 'A milestone cannot be in the future.' } };
       CI.upsertMilestone.run({ uid, stage, planned: planned[stage] || null, actual: d, state: 'amended', user: (user && (user.user || user.name)) || (user && user.role) || 'person', detail: str(x.note).slice(0, 200) || null, at: now }); }
     try { CI.refreshPlanned(uid); } catch (_) {}
+    if (stage === 'fc_receipt' && !x.clear && onDelivered) { try { onDelivered(client, b.id); } catch (_) {} }   // delivered: the invoice is drafted (door-to-door)
     const LBL = { origin_cleared: b.mode === 'Air' ? 'at the airport' : 'at the port', departed: b.mode === 'Air' ? 'flown' : 'sailed', arrived: 'arrived', dest_cleared: 'cleared', fc_receipt: 'delivered' };
     event(client, b.id, user, b.status, b.status, x.clear ? `${LBL[stage]} cleared back to planned` : `${LBL[stage]} ${isYmd(str(x.date)) ? str(x.date) : today()}${c.reference ? ' · ' + c.reference : ''}${str(x.note) ? ' · ' + str(x.note).slice(0, 120) : ''}`);
     return { status: 200, body: { ok: true, ops: view(client, load(client, b.id), { partner: user && user.role === 'partner' }) } };
