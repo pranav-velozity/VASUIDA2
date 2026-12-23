@@ -78,7 +78,16 @@ module.exports = function makeGo(deps) {
         if (d2d) {
           let delivered = null; try { const v = BI.OPS.view(client, b, {}); delivered = v.stages && v.stages[5] && v.stages[5].actual; } catch (_) {}
           const inv = (b.invoices || []).find(i => i.kind === 'invoice');
-          if (delivered && !inv) {
+          if (inv && inv.status === 'draft') {
+            // drafted on delivery: ✓ sends it through the desk's own route; blocked until billing details exist
+            let billing = null; try { billing = db.prepare('SELECT legal_name, invoice_emails FROM client_billing WHERE client_id = ?').get(client); } catch (_) {}
+            const blocked = !(billing && billing.legal_name && billing.invoice_emails) ? 'billing name or invoice emails missing' : null;
+            const sent = (b.charges || []).filter(c => ['sent', 'acknowledged'].includes(c.status));
+            out.push({ ...base, id: 'invoice:' + b.id, kind: 'invoice', title: b.ref, sub: `Invoice drafted${delivered ? ' · delivered ' + fmtDay(delivered) : ''} · ${inv.ref_number} · ${client}`, amount: Math.round((Number(inv.total) || 0) * 100) / 100, age_min: minutesSince((delivered || inv.invoice_date) + 'T00:00:00Z'), blocked,
+              chips: [{ text: 'D2D ' + money(b.price_amount).replace('USD ', ''), tone: 'grey' }, ...sent.map(c => ({ text: `${clabel(c)} ${money(c.amount).replace('USD ', '')}`, tone: 'grey' })), ...(b.goods_value_usd > 0 ? [{ text: `GST on ${money(b.goods_value_usd).replace('USD ', '')}`, tone: 'grey' }] : []), ...(blocked ? [{ text: blocked, tone: 'wine' }] : [])],
+              yes: blocked ? null : { label: 'Send', say: `Send invoice ${inv.ref_number} for ${b.ref} to ${client}, ${money(inv.total)}`, method: 'POST', path: `/finance/invoice/${inv.id}/send`, body: {} },
+              no: { label: 'Later', say: `Leave the invoice for ${b.ref}`, local: true } });
+          } else if (delivered && !inv) {
             const sent = (b.charges || []).filter(c => ['sent', 'acknowledged'].includes(c.status)); const extra = sent.reduce((a, c) => a + (Number(c.amount) || 0), 0);
             out.push({ ...base, id: 'invoice:' + b.id, kind: 'invoice', title: b.ref, sub: `Invoice · delivered ${fmtDay(delivered)} · ${client}`, amount: Math.round(((b.price_amount || 0) + extra) * 100) / 100, age_min: minutesSince(delivered + 'T00:00:00Z'),
               chips: [{ text: 'D2D ' + money(b.price_amount).replace('USD ', ''), tone: 'grey' }, ...sent.map(c => ({ text: `${clabel(c)} ${money(c.amount).replace('USD ', '')}`, tone: 'grey' })), ...(Number(rule.invoice_gst_free) !== 0 ? [{ text: 'GST-free', tone: 'grey' }] : [])],

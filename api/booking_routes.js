@@ -97,6 +97,7 @@ module.exports = function mountBookings(deps) {
   try { db.exec(`ALTER TABLE client_address ADD COLUMN precision TEXT`); } catch (_) {}   // rooftop | street | city | area | given (dragged on the canvas)
   try { db.exec(`ALTER TABLE booking ADD COLUMN split_from TEXT`); } catch (_) {}
   try { db.exec(`ALTER TABLE booking ADD COLUMN revised_at TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE booking ADD COLUMN goods_value_usd REAL`); } catch (_) {}   // the client's purchase price of the goods, typed by Finance for the import GST line
   try { db.exec(`ALTER TABLE booking ADD COLUMN client_ref TEXT`); db.exec(`CREATE INDEX IF NOT EXISTS idx_booking_client_ref ON booking(client_id, client_ref)`); } catch (_) {}   // the client's own reference (public API)
   for (const c of ['released_at TEXT', 'released_by TEXT', 'accepted_at TEXT', 'accepted_by TEXT', 'accepted_role TEXT', 'cost_legs TEXT', 'price_lines TEXT']) { try { db.exec(`ALTER TABLE booking ADD COLUMN ${c}`); } catch (_) {} }
   // customs on the line: HS code and unit purchase price, so duty and GST are checked before a price goes out (the catalogue fills in what the line leaves blank)
@@ -231,6 +232,7 @@ module.exports = function mountBookings(deps) {
     return b;
   }
   function forClient(b, internal) { if (internal || !b) return b; const o = { ...b }; for (const k of INTERNAL_ONLY) delete o[k];
+    if (Array.isArray(o.invoices)) o.invoices = o.invoices.filter(i => i.status !== 'draft');   // a draft is VelOzity's until it is sent
     // options: only released ones, without cost; the internal note never leaves
     o.options = o.options_client || []; delete o.options_client; delete o.pulse_note_internal; delete o.pulse_option_id; if (o.status !== 'released' && o.status !== 'confirmed') { o.options = []; o.recommendation = null; }
     // A price exists for VelOzity from the moment it is set; the client sees it only once it is released to them.
@@ -822,7 +824,7 @@ module.exports = function mountBookings(deps) {
     const client = curClient(); const b = load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const out = markCollected(client, b, req.params.pid, req.body, who(req)); res.status(out.status).json(out.body);
   });
   // ── Operations: container / AWB, tracking, milestones (booking_ops.js) — staff write, clients read ──
-  const OPS = require('./booking_ops')({ db, log, CI, T49: deps.t49 || null, docs: () => DOCS, RULE, charges: () => CHARGES, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), event, today: () => today(), dayDiff: (a, b) => dayDiff(a, b), mondayOf, pickupRows, markCollected, coordsOf: (c, a) => coordsOf(c, a), progressOf: (it, t) => COMMAND.progressOf(it, t) });
+  const OPS = require('./booking_ops')({ db, log, CI, T49: deps.t49 || null, docs: () => DOCS, RULE, charges: () => CHARGES, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), event, today: () => today(), dayDiff: (a, b) => dayDiff(a, b), mondayOf, pickupRows, markCollected, coordsOf: (c, a) => coordsOf(c, a), progressOf: (it, t) => COMMAND.progressOf(it, t) , onDelivered: (c, id) => { try { if (router._internals && router._internals.onDelivered) router._internals.onDelivered(c, id); } catch (e) { (log || console).warn('[bookings] on delivered', e.message); } } });
   // Performance (Reports & Insights): twelve months of what was measured — booking_performance.js
   const PERF = require('./booking_performance')({ db, load, datedPlan: (b) => datedPlan(b), linkedConsignments: (c, b) => linkedConsignments(c, b), track: (b, p, c) => track(b, p, c), pickedUp: (c, b) => pickedUp(c, b), pickupRows: (c) => pickupRows(c), utilisation: (b) => utilisation(b), dayDiff: (a, b) => dayDiff(a, b), today: () => today(), TYPE_LABEL });
   PERF.mount(router, authenticateRequest, requireBookings, auditLog, curClient, log);

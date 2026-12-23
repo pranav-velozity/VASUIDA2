@@ -735,7 +735,7 @@ async function renderRatesTab(){
     const rows=d.rates||[], sources=d.qty_sources||Object.keys(QTY_LABEL);
     const groups={};
     rows.forEach(r=>{(groups[r.invoice_type||'VAS']=groups[r.invoice_type||'VAS']||[]).push(r);});
-    const GROUP={VAS:'VAS invoice lines',SEA:'Sea invoice lines',AIR:'Air invoice lines',
+    const GROUP={VAS:'VAS invoice lines',SEA:'Sea invoice lines',AIR:'Air invoice lines',D2D:'Door-to-door invoice lines (per delivered booking)',
                  FREIGHT:'Sea &amp; Air invoice lines',CONFIG:'Client terms'};
     // CONFIG rows are settings (markup %, over-delivery tolerance): a value and a unit, never a quantity source — they are never invoiced.
     const CONFIG_HINT={over_delivery_tolerance:'Units above planned + tolerance on a PO × SKU line count as over-delivery on the PO x SKU Summary and the Supplier Discrepancy report.',

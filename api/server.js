@@ -20289,6 +20289,16 @@ CREATE TABLE IF NOT EXISTS client_rate (
     for (const c of db.prepare(`SELECT client_id FROM client_capability WHERE capability='vas_labelling' AND enabled=1`).all()) {
       for (const [code, label, unit, rate] of VAS_DEFAULTS) ins.run(c.client_id, code, label, unit, rate, 'USD');
     }
+    // Door-to-door clients (Dec 2026): the two Australian import fees that go on every delivered booking's
+    // invoice, per shipment, at the client's agreed amount. Seeded at 0: Finance sets the figure on Rates.
+    const D2D_DEFAULTS = [
+      ['quarantine_processing',    'Quarantine processing',            'shipment',      0.00],
+      ['declaration_processing',   'Declaration processing',           'shipment',      0.00],
+    ];
+    const insD = db.prepare(`INSERT OR IGNORE INTO client_rate (client_id, service_code, label, unit, rate, currency, invoice_type, qty_source, qty_multiplier, sort_order, gst_free) VALUES (?,?,?,?,?,?,'D2D','manual',1,?,0)`);
+    for (const c of db.prepare(`SELECT client_id FROM client_capability WHERE capability='bookings' AND enabled=1 AND client_id <> '__meta'`).all()) {
+      D2D_DEFAULTS.forEach(([code, label, unit, rate], i) => { try { insD.run(c.client_id, code, label, unit, rate, 'USD', 10 + i); } catch (_) { ins.run(c.client_id, code, label, unit, rate, 'USD'); } });
+    }
   } catch (e) { console.error('[rates:seed]', e.message); }
 })();
 
@@ -20415,6 +20425,7 @@ function clientInvoiceTypes(clientId) {
   const types = ['VAS'];                       // every client bills service work
   // 'CONFIG' is deliberately absent: those rows are settings, not something to invoice.
   if (has('freight_lanes') || has('transit_clearing')) { types.push('SEA', 'AIR'); }
+  if (has('bookings')) types.push('D2D');        // door-to-door: per-booking invoice lines (import fees)
   types.push('MISC');                          // over-and-above charges, any client
   return types;
 }
@@ -20854,6 +20865,7 @@ let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, 
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
 let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
+try { bookingRoutes._internals.onDelivered = (client, id) => draftD2DInvoice(client, id, 'delivered'); } catch (e) { console.error('[booking invoice] hook', e.message); }
 
 // ── Door-to-door invoicing, per booking (Finance, admin only) ──
 // One invoice from the released price: line 1 door to door, line 2 the VelOzity service charge, GST-free
@@ -20878,39 +20890,67 @@ function d2dInvoiceLines(b, rule) {
   if (!d2d) return null;   // not a door-to-door priced booking
   const gstFree = Number(rule.invoice_gst_free) !== 0;
   const charges = (() => { try { return bookingRoutes._internals.CHARGES.invoiceLines(b.client_id, b.id, gstFree); } catch (_) { return []; } })();
+  // The two Australian import fees, per shipment, at the client's rate (0 on the card = not billed).
+  const fee = (code, label) => { const r = rateFor(b.client_id, code, 0); return r > 0 ? [{ description: `${label} — ${b.ref}`, unit_label: 'shipment', rate: r, quantity: 1, total: r, gst_free: gstFree ? 1 : 0, service_code: code }] : []; };
+  // Import GST on the goods: 10% of the goods value (the client's purchase price, USD), a pass-through, so GST-free
+  // itself. The value is what Finance typed on the booking, else the catalogue's customs-value estimate.
+  const gv = goodsValueOf(b); const gstLine = gv > 0 ? [{ description: `Import GST — 10% of goods value USD ${gv.toFixed(2)} — ${b.ref}`, unit_label: 'disbursement', rate: Math.round(gv * 0.10 * 100) / 100, quantity: 1, total: Math.round(gv * 0.10 * 100) / 100, gst_free: 1, goods_value: gv }] : [];
   return [{ description: `Door to door, all inclusive — ${b.ref}`, unit_label: 'shipment', rate: d2d.amount, quantity: 1, total: d2d.amount, gst_free: gstFree ? 1 : 0 },
           ...(svc && svc.amount > 0 ? [{ description: `VelOzity service charge — ${b.ref}${svc.note ? ' (' + svc.note + ')' : ''}`, unit_label: 'shipment', rate: svc.amount, quantity: 1, total: svc.amount, gst_free: gstFree ? 1 : 0 }] : []),
-          ...charges];
+          ...charges, ...fee('quarantine_processing', 'Quarantine processing'), ...fee('declaration_processing', 'Declaration processing'), ...gstLine];
+}
+// A bookings client switched on after boot gets the two import-fee rows the first time they are needed.
+function ensureD2DRates(clientId) {
+  try { const ins = db.prepare(`INSERT OR IGNORE INTO client_rate (client_id, service_code, label, unit, rate, currency, invoice_type, qty_source, qty_multiplier, sort_order, gst_free) VALUES (?,?,?,?,0,'USD','D2D','manual',1,?,0)`);
+    ins.run(clientId, 'quarantine_processing', 'Quarantine processing', 'shipment', 10); ins.run(clientId, 'declaration_processing', 'Declaration processing', 'shipment', 11); } catch (_) {}
+}
+// Only a goods value Finance typed makes a GST line: the catalogue estimate prefills the box but never invoices by itself.
+function goodsValueOf(b) { const typed = Number(b.goods_value_usd); return typed > 0 ? Math.round(typed * 100) / 100 : 0; }
+// Draft on delivered (Dec 2026): the moment a door-to-door booking is marked delivered, its invoice is drafted from
+// the released price, the charges sent to the client, the import fees and the GST on the goods. Nothing is sent:
+// the draft waits on the Go queue (✓ sends) or on Finance → the booking. Once per booking.
+function draftD2DInvoice(client, bookingId, why) {
+  try {
+    const BI = bookingRoutes._internals; const b = BI.load(client, bookingId); if (!b || b.status !== 'confirmed') return null;
+    const have = db.prepare("SELECT id, status FROM fin_invoices WHERE client_id = ? AND booking_id = ? AND type = 'D2D'").get(client, b.id); if (have) return have;
+    const rule = BI.RULE(client); const lines = d2dInvoiceLines(b, rule); if (!lines || !lines.length) return null;
+    const inv = makeBookingInvoice(client, b, rule, 'D2D', lines, null, null, 'drafted'); try { BI.CHARGES.markInvoiced(lines.filter(l => l.charge_id).map(l => l.charge_id), inv.id); } catch (_) {}
+    console.log(`[booking invoice] drafted ${inv.ref_number} for ${b.ref} (${why || 'delivered'})`); return inv;
+  } catch (e) { console.error('[booking invoice] draft', e.message); return null; }
+}
+function makeBookingInvoice(client, b, rule, type, lines, meta, notes, verb) {
+  const BI = bookingRoutes._internals; const today = new Date().toISOString().slice(0, 10); const terms = Number(rule.payment_terms_days) || 0;
+  const due = new Date(Date.now() + terms * 86400000).toISOString().slice(0, 10); const week = b.week_start || today;
+  const n = db.prepare('SELECT COUNT(*) n FROM fin_invoices WHERE type = ? AND week_start = ? AND client_id = ?').get(type, week, client).n;
+  const ref = genInvoiceRef(type, week, n); const id = uuidv4();
+  const taxable = lines.filter(l => !l.gst_free).reduce((a, l) => a + (Number(l.total) || 0), 0); const subtotal = Math.round(lines.reduce((a, l) => a + (Number(l.total) || 0), 0) * 100) / 100;
+  const gst = Math.round(taxable * 0.10 * 100) / 100; const total = Math.round((subtotal + gst) * 100) / 100;
+  db.prepare(`INSERT INTO fin_invoices (id, client_id, type, week_start, ref_number, status, invoice_date, due_date, subtotal, gst, customs, misc_total, total, notes, booking_id, booking_ref, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, client, type, week, ref, 'draft', today, due, subtotal, gst, 0, 0, total, notes || null, b.id, b.ref, meta ? JSON.stringify(meta) : null);
+  lines.forEach((l, i) => db.prepare(`INSERT INTO fin_invoice_lines (id, invoice_id, sort_order, description, unit_label, rate, quantity, total, gst_free, is_misc) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), id, i, l.description, l.unit_label || '', Number(l.rate) || 0, Number(l.quantity) || 0, Number(l.total) || 0, l.gst_free ? 1 : 0, 0));
+  const inv = db.prepare('SELECT * FROM fin_invoices WHERE id = ?').get(id); inv.lines = db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(id);
+  BI.event(client, b.id, { user: null, role: 'system' }, b.status, b.status, `invoice ${verb || 'issued'} ${ref} · ${type === 'GST' ? 'gst_advice' : 'invoice'} · USD ${total.toFixed(2)}`);
+  return inv;
 }
 app.post('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['admin']), requireInternalOrg, writeOpLimiter, auditLog('booking_invoice'), async (req, res) => {
   try {
     const client = curClient(); const BI = bookingRoutes._internals; const b = BI.load(client, req.params.id); if (!b) return res.status(404).json({ error: 'not_found' });
     const x = req.body || {}; const rule = BI.RULE(client);
     if (b.status !== 'confirmed') return res.status(409).json({ error: 'wrong_state', message: 'Only a confirmed booking can be invoiced.' });
+    if (x.goods_value != null) { const gv = Number(x.goods_value); if (!(gv >= 0)) return res.status(400).json({ error: 'invalid', message: 'Goods value must be a number in USD.' }); db.prepare('UPDATE booking SET goods_value_usd = ? WHERE id = ? AND client_id = ?').run(gv > 0 ? Math.round(gv * 100) / 100 : null, b.id, client); b.goods_value_usd = gv > 0 ? gv : null; }
     const today = new Date().toISOString().slice(0, 10); const terms = Number(rule.payment_terms_days) || 0;
     const due = new Date(Date.now() + terms * 86400000).toISOString().slice(0, 10);
     const week = b.week_start || today; const out = { invoice: null, gst_advice: null, sent: [] };
     const have = db.prepare("SELECT * FROM fin_invoices WHERE client_id = ? AND booking_id = ? AND type = 'D2D'").get(client, b.id);
-    const mk = (type, lines, meta, notes) => {
-      const n = db.prepare('SELECT COUNT(*) n FROM fin_invoices WHERE type = ? AND week_start = ? AND client_id = ?').get(type, week, client).n;
-      const ref = genInvoiceRef(type, week, n); const id = uuidv4();
-      const taxable = lines.filter(l => !l.gst_free).reduce((a, l) => a + (Number(l.total) || 0), 0); const subtotal = Math.round(lines.reduce((a, l) => a + (Number(l.total) || 0), 0) * 100) / 100;
-      const gst = Math.round(taxable * 0.10 * 100) / 100; const total = Math.round((subtotal + gst) * 100) / 100;
-      db.prepare(`INSERT INTO fin_invoices (id, client_id, type, week_start, ref_number, status, invoice_date, due_date, subtotal, gst, customs, misc_total, total, notes, booking_id, booking_ref, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(id, client, type, week, ref, 'draft', today, due, subtotal, gst, 0, 0, total, notes || null, b.id, b.ref, meta ? JSON.stringify(meta) : null);
-      lines.forEach((l, i) => db.prepare(`INSERT INTO fin_invoice_lines (id, invoice_id, sort_order, description, unit_label, rate, quantity, total, gst_free, is_misc) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), id, i, l.description, l.unit_label || '', Number(l.rate) || 0, Number(l.quantity) || 0, Number(l.total) || 0, l.gst_free ? 1 : 0, 0));
-      const inv = db.prepare('SELECT * FROM fin_invoices WHERE id = ?').get(id); inv.lines = db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(id);
-      BI.event(client, b.id, { user: null, role: 'system' }, b.status, b.status, `invoice issued ${ref} · ${type === 'GST' ? 'gst_advice' : 'invoice'} · USD ${total.toFixed(2)}`);
-      return inv;
-    };
+    const mk = (type, lines, meta, notes) => makeBookingInvoice(client, b, rule, type, lines, meta, notes, 'issued');
     // 1. the invoice (once per booking; "again" reissues only if the first is still a draft)
     if (!x.gst_only) {
       if (have && have.status !== 'draft') out.invoice = have;
-      else if (have && have.status === 'draft' && !x.reissue) out.invoice = have;
+      else if (have && have.status === 'draft' && !x.reissue && !Array.isArray(x.lines) && x.goods_value == null) { out.invoice = Object.assign(have, { lines: db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(have.id) }); }
       else {
+        if (have) {   /* the old draft goes first so its charges come back into the new lines */ db.prepare('DELETE FROM fin_invoices WHERE id = ?').run(have.id); try { db.prepare('UPDATE booking_charge SET invoice_id = NULL WHERE invoice_id = ?').run(have.id); } catch (_) {} }
         const lines = Array.isArray(x.lines) && x.lines.length ? x.lines.map(l => ({ description: String(l.description || '').slice(0, 200), unit_label: 'shipment', rate: Number(l.total) || 0, quantity: 1, total: Number(l.total) || 0, gst_free: l.gst_free != null ? (l.gst_free ? 1 : 0) : (Number(rule.invoice_gst_free) !== 0 ? 1 : 0) })) : d2dInvoiceLines(b, rule);
         if (!lines || !lines.length) return res.status(409).json({ error: 'no_price', message: 'This booking has no door-to-door price to invoice from.' });
-        if (have) { db.prepare('DELETE FROM fin_invoices WHERE id = ?').run(have.id); try { db.prepare('UPDATE booking_charge SET invoice_id = NULL WHERE invoice_id = ?').run(have.id); } catch (_) {} }
         out.invoice = mk('D2D', lines, null, String(x.notes || '').slice(0, 500) || null);
         try { BI.CHARGES.markInvoiced(lines.filter(l => l.charge_id).map(l => l.charge_id), out.invoice.id); } catch (_) {}
       }
@@ -20982,6 +21022,7 @@ function rateFor(clientId, code, fallback) {
 app.get('/finance/rates', authenticateRequest, requireRole(['admin']), requireInternalOrg, (req, res) => {
   try {
     const clientId = String(req.query.client_id || curClient());
+    try { if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id = ? AND capability = 'bookings' AND enabled = 1`).get(clientId)) ensureD2DRates(clientId); } catch (_) {}
     res.json({ client_id: clientId,
       invoice_code: clientInvoiceCode(clientId),
       invoice_types: clientInvoiceTypes(clientId),
