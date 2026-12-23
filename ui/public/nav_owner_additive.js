@@ -22,7 +22,7 @@
   if (window.pinpointNav) return;
   // The static items in index.html and what gates them (mirrors tenancy_additive's NAV_CAPS).
   const NAV_CAPS = { 'nav-weekhub': 'week_hub', 'nav-receiving': 'receiving_ops', 'nav-vas-labelling': 'vas_labelling', 'nav-exec': 'executive', 'nav-map': 'live_map', 'nav-reports': 'reports' };
-  const NAV_ORDER = ['nav-home', 'nav-weekhub', 'nav-bookings', 'nav-ops', 'nav-receiving', 'nav-map', 'nav-products', 'nav-vas-dd', 'nav-exec', 'nav-performance', 'nav-reports', 'nav-insights', 'nav-aqi', 'nav-finance'];
+  const NAV_ORDER = ['nav-home', 'nav-weekhub', 'nav-bookings', 'nav-ops', 'nav-receiving', 'nav-map', 'nav-freight', 'nav-products', 'nav-vas-dd', 'nav-exec', 'nav-performance', 'nav-reports', 'nav-insights', 'nav-aqi', 'nav-finance'];
   function orderNav() {
     const nav = document.getElementById('pn-nav-items'); if (!nav) return;
     const want = NAV_ORDER.map(id => document.getElementById(id)).filter(n => n && n.parentNode === nav);
