@@ -297,7 +297,10 @@
   }
 
   // ── boot ──
-  const boot = () => { styles(); injectNav(); section(); wrapRouter(); if (String(location.hash || '') === '#performance') setTimeout(() => { try { window.show('#performance'); } catch (_) {} }, 120); };
+  // Reports & Downloads rebuilds its page on every open (renderReportsPage sets innerHTML), which wiped the
+  // card injected at boot. Re-inject after each render, so the card is there whenever the page is.
+  function wrapReports() { const orig = window.renderReportsPage; if (typeof orig !== 'function' || orig.__perfWrapped) return false; const w = function () { const r = orig.apply(this, arguments); try { injectNav(); } catch (e) { console.warn('[performance] card', e.message); } return r; }; w.__perfWrapped = true; window.renderReportsPage = w; return true; }
+  const boot = () => { styles(); injectNav(); if (!wrapReports()) document.addEventListener('DOMContentLoaded', wrapReports); section(); wrapRouter(); if (String(location.hash || '') === '#performance') setTimeout(() => { try { window.show('#performance'); } catch (_) {} }, 120); };
   if (document.body) boot(); else document.addEventListener('DOMContentLoaded', boot);
   window.addEventListener('tenancy:ready', () => { injectNav(); _data = null; _sel = null; if (_isOpen) open(true).catch(() => {}); });
   window.renderPerformance = () => open(true);
