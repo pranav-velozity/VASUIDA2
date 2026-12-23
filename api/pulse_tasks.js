@@ -523,7 +523,7 @@ module.exports = function pulseTasks(deps) {
   }
   // apply one proposal through the desk's own routes
   async function applyProposal(p, user) {
-    const it = JSON.parse(p.payload || '{}'); const H = { 'content-type': 'application/json', 'x-pulse-enabled': '1', 'x-pinpoint-client': p.client_id };
+    const it = JSON.parse(p.payload || '{}'); const H = { 'content-type': 'application/json', 'x-pulse-enabled': '1', 'x-pinpoint-client': p.client_id, 'x-internal-as': `Pulse mail · ${String(p.from_addr || p.from || 'partner').slice(0, 40)}${user ? ` · ok ${String(user).slice(0, 24)}` : ''}` };
     if (!p.booking_id) return { error: 'no_booking', message: 'This item is not matched to a booking — record it from the booking itself.' };
     const post = (path, body) => internal.json(path, { method: 'POST', headers: H, body: JSON.stringify(body) });
     if (p.kind === 'charge') { const cur = String(it.currency || 'USD').toUpperCase(); if (cur !== 'USD') return { error: 'currency', message: `The partner's cost is in ${cur} — enter it in USD from the booking.` };
