@@ -56,6 +56,13 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     week_invoices: [() => 0, 0, 1, 'Week invoices', 'Once a week shows Receiving and VAS signed off in the Week Hub, its VAS, SEA and AIR invoices are created as drafts (06:00 Sydney, daily look-back of four weeks) and put on the VelOzity admin queue in Pinpoint Go to send. 1: on.', 'on/off'],
     pulse_api_daily_cap: [() => 200, 0, 5000, 'Pulse API calls per day', 'How many questions a day this client may ask Pulse through POST /v1/pulse/ask across all its API keys (Sydney day). 0: the API channel is off for this client. Every call is metered to the client in Finance.', 'calls'],
     delivery_change_fee_usd: [() => 0, 0, 5000, 'Delivery slot change fee', 'Charged to the client (USD, as shown to them) when they ask to move a booked delivery day or window; 0: no fee. Added as an additional charge the moment the change is asked for.', 'USD'],
+    // ── Sea freight quotes: the client chooses the sailing (Freight quotes → Sea) ──
+    sea_quotes:       [() => 0, 0, 2, 'Sea quotes', '0: off — nothing runs, nothing shows. 1: internal — the partner costs each week, VelOzity sees the page, the client sees nothing. 2: on — the client approves Plan A / B; the approved sailing feeds the plan and the SEA invoice.', '0 off · 1 internal · 2 on'],
+    sea_anchor:       [() => 0, 0, 1, 'Sea quotes anchor', '0: the goods-ready date on each booking. 1: the ex-factory week — every Monday the week “weeks ahead” out is opened and the partner asked to cost it (ICONIC).', '0 goods ready · 1 ex-factory week'],
+    sea_lead_days:    [() => 2, 0, 15, 'Sea sailing lead', 'Working days from the anchor (handover Monday or goods ready) to the earliest usable cut-off; a sailing closing before that is shown but not bookable. ICONIC: 4 (Monday → Friday).', 'days'],
+    sea_markup_pct:   [() => 12, 0, 100, 'Markup · sea quotes', 'On the carrier’s published container rate, ocean freight only; origin and destination charges stay on the rate card. Overridable per week on the VelOzity view.', '%'],
+    sea_horizon_weeks: [() => 4, 1, 8, 'Sea quotes weeks ahead', 'For the ex-factory anchor: how many weeks ahead the week is opened each Monday.', 'weeks'],
+    sea_auto_choose:  [() => 1, 0, 1, 'Sea quotes Friday auto-choice', 'No approval by Friday: the carrier of the last approval (closest transit, else Pulse’s pick) is booked and marked auto. 0: the week waits.', 'on/off'],
     hs_required:      [() => 0, 0, 1, 'HS code and value before release', '1: a price cannot be released until every line carries an HS code and a unit purchase price, so duty and GST are checked before the client sees a number.', 'on/off'],
   };
   function rules(client) {
