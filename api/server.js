@@ -8776,7 +8776,7 @@ function renderInvoicePdfBuffer(inv) {
     const _meta = (() => { try { return inv.meta ? (typeof inv.meta === 'string' ? JSON.parse(inv.meta) : inv.meta) : {}; } catch (_) { return {}; } })();
     const descText = _custom ? _custom
       : type === 'D2D'
-      ? `Door-to-door freight services provided to ${_party} by VelOzity for booking ${inv.booking_ref || ''}: pickup, export clearance, international carriage, import clearance and delivery${_to}. Import GST and duty are not part of this invoice; they are paid at clearance and advised separately at cost.`
+      ? `Door-to-door freight services provided to ${_party} by VelOzity for booking ${inv.booking_ref || ''}: pickup, export clearance, international carriage, import clearance and delivery${_to}. ${(inv.lines || []).some(l => l.pass_through) ? `Government and statutory charges paid on behalf of ${_party} are shown as their own group, at cost.` : 'Import GST and duty are not part of this invoice; they are paid at clearance and advised separately at cost.'}`
       : type === 'GST'
       ? `Import GST${_meta.duty_aud > 0 ? ' and duty' : ''} paid to the Australian Border Force on behalf of ${_party} for booking ${inv.booking_ref || ''}${_meta.entry_number ? ` (entry ${_meta.entry_number})` : ''}, recharged at cost: AUD ${Number(_meta.aud_paid || 0).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at ${Number(_meta.fx_rate || 0)} AUD per USD. No GST applies to this recharge. The finalised import declaration and the Border Force receipt are attached.`
       : type === 'MISC'
@@ -8832,14 +8832,33 @@ function renderInvoicePdfBuffer(inv) {
       y += rowH;
     }
 
+    // Door to door (Dec 2026): two groups — VelOzity's services, then what was paid on the client's behalf at cost —
+    // each with its own subtotal, so the client sees which part is VelOzity's.
+    const ptLines = type === 'D2D' ? lines.filter(l => l.pass_through) : [];
+    if (type === 'D2D' && ptLines.length) {
+      const svcLines = lines.filter(l => !l.pass_through);
+      doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill();
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text('VELOZITY SERVICES', 56, y + 4);
+      y += 14; svcLines.forEach((l, i) => drawLine(l, i));
+      const svcTotal = svcLines.reduce((a, l) => a + (parseFloat(l.total) || 0), 0);
+      doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text('VelOzity services', 270, y + 5, { width: 155, align: 'right' }).text(fmtUSD(svcTotal), 430, y + 5, { width: 109, align: 'right' }); y += 20;
+      const who = _bill.legal_name || inv.client_id;
+      doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill();
+      doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text(`PAID ON BEHALF OF ${String(who).toUpperCase()} · AT COST`, 56, y + 4);
+      y += 14; ptLines.forEach((l, i) => drawLine({ ...l, description: (l.description || '') + '   · at cost' }, svcLines.length + i));
+      const ptTotal = ptLines.reduce((a, l) => a + (parseFloat(l.total) || 0), 0);
+      doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text(`Paid on behalf of ${who}`, 200, y + 5, { width: 225, align: 'right' }).text(fmtUSD(ptTotal), 430, y + 5, { width: 109, align: 'right' }); y += 18;
+      doc.fontSize(7).font('Helvetica').fillColor(MID).text('Government and statutory charges paid to the Australian Border Force and the Department of Agriculture for this shipment, recharged at cost. Receipts available on request.', 56, y, { width: W - 12 }); y += 22;
+    } else {
     mainLines.forEach((l, i) => drawLine(l, i));
+    }
     if (miscLines.length) {
       doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill();
       doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text('MISCELLANEOUS', 56, y + 4);
       y += 14;
       miscLines.forEach((l, i) => drawLine(l, mainLines.length + i));
     }
-    if (customsLines.length) {
+    if (customsLines.length && !(type === 'D2D' && ptLines.length)) {
       doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill();
       doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text('CUSTOMS / GST-FREE', 56, y + 4);
       y += 14;
@@ -20532,6 +20551,7 @@ try {
   if (!c.includes('sent_to'))  db.exec("ALTER TABLE fin_invoices ADD COLUMN sent_to TEXT");
   if (!c.includes('send_count')) db.exec("ALTER TABLE fin_invoices ADD COLUMN send_count INTEGER NOT NULL DEFAULT 0");
   if (!c.includes('booking_id')) db.exec("ALTER TABLE fin_invoices ADD COLUMN booking_id TEXT");       // door-to-door: one invoice per booking
+  try { if (!db.prepare("PRAGMA table_info(fin_invoice_lines)").all().some(x => x.name === 'pass_through')) db.exec("ALTER TABLE fin_invoice_lines ADD COLUMN pass_through INTEGER NOT NULL DEFAULT 0"); } catch (e) { console.warn('[fin] pass_through column', e.message); }   // Dec 2026: paid on the client's behalf, at cost
   if (!c.includes('booking_ref')) db.exec("ALTER TABLE fin_invoices ADD COLUMN booking_ref TEXT");
   if (!c.includes('meta')) db.exec("ALTER TABLE fin_invoices ADD COLUMN meta TEXT");                   // GST advice: entry number, AUD paid, rate
 } catch (e) { console.error('[fin_invoices:send-migration]', e.message); }
@@ -20891,14 +20911,17 @@ function d2dInvoiceLines(b, rule) {
   const gstFree = Number(rule.invoice_gst_free) !== 0;
   const charges = (() => { try { return bookingRoutes._internals.CHARGES.invoiceLines(b.client_id, b.id, gstFree); } catch (_) { return []; } })();
   // The two Australian import fees, per shipment, at the client's rate (0 on the card = not billed).
-  const fee = (code, label) => { const r = rateFor(b.client_id, code, 0); return r > 0 ? [{ description: `${label} — ${b.ref}`, unit_label: 'shipment', rate: r, quantity: 1, total: r, gst_free: gstFree ? 1 : 0, service_code: code }] : []; };
+  const fee = (code, label) => { const r = rateFor(b.client_id, code, 0); return r > 0 ? [{ description: `${label} — ${b.ref}`, unit_label: 'shipment', rate: r, quantity: 1, total: r, gst_free: gstFree ? 1 : 0, service_code: code, pass_through: PASS_THROUGH_CODES.has(code) ? 1 : 0 }] : []; };
   // Import GST on the goods: 10% of the goods value (the client's purchase price, USD), a pass-through, so GST-free
   // itself. The value is what Finance typed on the booking, else the catalogue's customs-value estimate.
-  const gv = goodsValueOf(b); const gstLine = gv > 0 ? [{ description: `Import GST — 10% of goods value USD ${gv.toFixed(2)} — ${b.ref}`, unit_label: 'disbursement', rate: Math.round(gv * 0.10 * 100) / 100, quantity: 1, total: Math.round(gv * 0.10 * 100) / 100, gst_free: 1, goods_value: gv }] : [];
+  const gv = goodsValueOf(b); const gstLine = gv > 0 ? [{ description: `Import GST — 10% of goods value USD ${gv.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — ${b.ref}`, unit_label: 'disbursement', rate: Math.round(gv * 0.10 * 100) / 100, quantity: 1, total: Math.round(gv * 0.10 * 100) / 100, gst_free: 1, goods_value: gv, pass_through: 1 }] : [];
   return [{ description: `Door to door, all inclusive — ${b.ref}`, unit_label: 'shipment', rate: d2d.amount, quantity: 1, total: d2d.amount, gst_free: gstFree ? 1 : 0 },
           ...(svc && svc.amount > 0 ? [{ description: `VelOzity service charge — ${b.ref}${svc.note ? ' (' + svc.note + ')' : ''}`, unit_label: 'shipment', rate: svc.amount, quantity: 1, total: svc.amount, gst_free: gstFree ? 1 : 0 }] : []),
           ...charges, ...fee('quarantine_processing', 'Quarantine processing'), ...fee('declaration_processing', 'Declaration processing'), ...gstLine];
 }
+// Paid on the client's behalf, at cost: government and statutory charges. Shown as their own group on the invoice,
+// with their own subtotal, so the client can see what is VelOzity's and what is not.
+const PASS_THROUGH_CODES = new Set(['quarantine_processing', 'declaration_processing']);
 // A bookings client switched on after boot gets the two import-fee rows the first time they are needed.
 function ensureD2DRates(clientId) {
   try { const ins = db.prepare(`INSERT OR IGNORE INTO client_rate (client_id, service_code, label, unit, rate, currency, invoice_type, qty_source, qty_multiplier, sort_order, gst_free) VALUES (?,?,?,?,0,'USD','D2D','manual',1,?,0)`);
@@ -20927,7 +20950,7 @@ function makeBookingInvoice(client, b, rule, type, lines, meta, notes, verb) {
   const gst = Math.round(taxable * 0.10 * 100) / 100; const total = Math.round((subtotal + gst) * 100) / 100;
   db.prepare(`INSERT INTO fin_invoices (id, client_id, type, week_start, ref_number, status, invoice_date, due_date, subtotal, gst, customs, misc_total, total, notes, booking_id, booking_ref, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(id, client, type, week, ref, 'draft', today, due, subtotal, gst, 0, 0, total, notes || null, b.id, b.ref, meta ? JSON.stringify(meta) : null);
-  lines.forEach((l, i) => db.prepare(`INSERT INTO fin_invoice_lines (id, invoice_id, sort_order, description, unit_label, rate, quantity, total, gst_free, is_misc) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), id, i, l.description, l.unit_label || '', Number(l.rate) || 0, Number(l.quantity) || 0, Number(l.total) || 0, l.gst_free ? 1 : 0, 0));
+  lines.forEach((l, i) => db.prepare(`INSERT INTO fin_invoice_lines (id, invoice_id, sort_order, description, unit_label, rate, quantity, total, gst_free, is_misc, pass_through) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), id, i, l.description, l.unit_label || '', Number(l.rate) || 0, Number(l.quantity) || 0, Number(l.total) || 0, l.gst_free ? 1 : 0, 0, l.pass_through ? 1 : 0));
   const inv = db.prepare('SELECT * FROM fin_invoices WHERE id = ?').get(id); inv.lines = db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(id);
   BI.event(client, b.id, { user: null, role: 'system' }, b.status, b.status, `invoice ${verb || 'issued'} ${ref} · ${type === 'GST' ? 'gst_advice' : 'invoice'} · USD ${total.toFixed(2)}`);
   return inv;
@@ -20949,7 +20972,7 @@ app.post('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['adm
       else if (have && have.status === 'draft' && !x.reissue && !Array.isArray(x.lines) && x.goods_value == null) { out.invoice = Object.assign(have, { lines: db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(have.id) }); }
       else {
         if (have) {   /* the old draft goes first so its charges come back into the new lines */ db.prepare('DELETE FROM fin_invoices WHERE id = ?').run(have.id); try { db.prepare('UPDATE booking_charge SET invoice_id = NULL WHERE invoice_id = ?').run(have.id); } catch (_) {} }
-        const lines = Array.isArray(x.lines) && x.lines.length ? x.lines.map(l => ({ description: String(l.description || '').slice(0, 200), unit_label: 'shipment', rate: Number(l.total) || 0, quantity: 1, total: Number(l.total) || 0, gst_free: l.gst_free != null ? (l.gst_free ? 1 : 0) : (Number(rule.invoice_gst_free) !== 0 ? 1 : 0) })) : d2dInvoiceLines(b, rule);
+        const lines = Array.isArray(x.lines) && x.lines.length ? x.lines.map(l => ({ description: String(l.description || '').slice(0, 200), unit_label: 'shipment', rate: Number(l.total) || 0, quantity: 1, total: Number(l.total) || 0, gst_free: l.gst_free != null ? (l.gst_free ? 1 : 0) : (Number(rule.invoice_gst_free) !== 0 ? 1 : 0) , pass_through: l.pass_through ? 1 : 0 })) : d2dInvoiceLines(b, rule);
         if (!lines || !lines.length) return res.status(409).json({ error: 'no_price', message: 'This booking has no door-to-door price to invoice from.' });
         out.invoice = mk('D2D', lines, null, String(x.notes || '').slice(0, 500) || null);
         try { BI.CHARGES.markInvoiced(lines.filter(l => l.charge_id).map(l => l.charge_id), out.invoice.id); } catch (_) {}
@@ -20961,7 +20984,7 @@ app.post('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['adm
       const g = x.gst_advice; const aud = Number(g.aud_paid), rate = Number(g.fx_rate);
       if (!(aud > 0) || !(rate > 0)) return res.status(400).json({ error: 'invalid', message: 'The GST advice needs the AUD amount paid and the AUD-per-USD rate of the day.' });
       const usd = Math.round(aud / rate * 100) / 100; const entry = String(g.entry_number || '').trim().slice(0, 40); const dutyAud = Number(g.duty_aud) || 0;
-      const lines = [{ description: `Import GST${dutyAud > 0 ? ' and duty' : ''} paid to the Australian Border Force on your behalf — ${b.ref}${entry ? ' · entry ' + entry : ''} · AUD ${aud.toFixed(2)} @ ${rate}`, unit_label: 'disbursement', rate: usd, quantity: 1, total: usd, gst_free: 1 }];
+      const lines = [{ description: `Import GST${dutyAud > 0 ? ' and duty' : ''} paid to the Australian Border Force on your behalf — ${b.ref}${entry ? ' · entry ' + entry : ''} · AUD ${aud.toFixed(2)} @ ${rate}`, unit_label: 'disbursement', rate: usd, quantity: 1, total: usd, gst_free: 1, pass_through: 1 }];
       out.gst_advice = mk('GST', lines, { entry_number: entry || null, aud_paid: aud, fx_rate: rate, usd, duty_aud: dutyAud || null }, null);
       // the entry and the receipt ride along when they are on file
       try { const D = BI.docs(); const rows = D && D.rows ? D.rows(client, b.id).filter(d => !d.pickup_id && (D.CLEARANCE_DOCS || []).includes(d.doc_key) && d.file_key && ['uploaded', 'accepted'].includes(d.status)) : [];
