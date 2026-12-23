@@ -464,7 +464,7 @@ module.exports = function mountBookings(deps) {
     }
     const origin = b.origin_port ? { code: b.origin_port, name: b.origin_port_name || b.origin_port, ll: PORT_LL[b.origin_port] || null } : { code: null, name: air ? 'Origin airport' : 'Port of loading', ll: null };
     const dest = b.dest_port ? { code: b.dest_port, name: b.dest_port_name || b.dest_port, ll: PORT_LL[b.dest_port] || null } : { code: null, name: air ? 'Destination airport' : 'Port of discharge', ll: null };
-    return { estimated: true, transit_days: transit, transit_source: transitSource, origin, dest, need_by: needBy, late: !!(needBy && delivered > needBy), ready_by: readyBy, alternative,
+    return { estimated: true, transit_days: transit, transit_source: transitSource, legs: L, origin, dest, need_by: needBy, late: !!(needBy && delivered > needBy), ready_by: readyBy, alternative,
       stages: [{ key: 'pickup', label: 'Picked up', date: ready, note: b.pickups.length > 1 ? b.pickups.length + ' pickups' : null }, { key: 'gate', label: air ? 'At the airport' : 'At the port', date: gate }, { key: 'depart', label: air ? 'Flies' : 'Sails', date: depart }, { key: 'arrive', label: 'Arrives', date: arrive }, { key: 'cleared', label: 'Cleared', date: cleared }, { key: 'delivered', label: 'Delivered', date: delivered, need_by: b.need_by_date || b.delivery_date || null, late: !!((b.need_by_date || b.delivery_date) && delivered > (b.need_by_date || b.delivery_date)) }] };
   }
   function utilisation(b) {
@@ -477,7 +477,7 @@ module.exports = function mountBookings(deps) {
     let left = cbm, leftKg = kg; const filled = boxes.sort((a, b2) => b2.cap.cbm - a.cap.cbm).map(x => { const take = Math.min(left, x.cap.cbm), takeKg = Math.min(leftKg, x.cap.kg); left -= take; leftKg -= takeKg; return { ...x, cbm: Math.round(take * 10) / 10, kg: Math.round(takeKg), fill_pct: Math.round(take / x.cap.cbm * 100), kg_pct: Math.round(takeKg / x.cap.kg * 100) }; });
     return { mode: 'FCL', boxes: filled, cbm, kg, capacity_cbm: capCbm, capacity_kg: capKg, fill_pct: capCbm ? Math.round(cbm / capCbm * 100) : null, over_cbm: Math.max(0, Math.round((cbm - capCbm) * 10) / 10), over_kg: Math.max(0, Math.round(kg - capKg)), suggestion: cbm > capCbm ? `Over by ${Math.round((cbm - capCbm) * 10) / 10} cbm — add a ${cbm - capCbm > 33 ? '40HQ' : '20GP'}` : (boxes.length > 1 && cbm <= capCbm - (boxes[boxes.length - 1].cap.cbm) ? `Fits without the ${boxes[boxes.length - 1].size_ft}` : null) };
   }
-  router.get('/:id/plan', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const v = forClient(b, req.bookingsInternal); res.json({ plan: datedPlan(b), utilisation: utilisation(b), addresses: freshAddresses(b), booking: { id: v.id, ref: v.ref, mode: v.mode, load_type: v.load_type, pickups: v.pickups.map(p => ({ address_id: p.address_id, address: p.address, ready_date: p.ready_date, picked_up_at: p.picked_up_at || null })), delivery: v.delivery, delivery_address_id: v.delivery_address_id } }); });
+  router.get('/:id/plan', authenticateRequest, requireBookings, (req, res) => { const b = load(curClient(), req.params.id); if (!b) return res.status(404).json({ error: 'not_found' }); const v = forClient(b, req.bookingsInternal); res.json({ plan: withActuals(b, datedPlan(b)), utilisation: utilisation(b), addresses: freshAddresses(b), booking: { id: v.id, ref: v.ref, mode: v.mode, load_type: v.load_type, pickups: v.pickups.map(p => ({ address_id: p.address_id, address: p.address, ready_date: p.ready_date, picked_up_at: p.picked_up_at || null })), delivery: v.delivery, delivery_address_id: v.delivery_address_id } }); });
   // The canvas draws the pin where the address book says it is NOW (a pin dragged after the booking was made moves the booking too).
   function freshAddresses(b) { const ids = [...new Set([b.delivery_address_id, ...b.pickups.map(p => p.address_id)].filter(Boolean))]; const out = {}; if (ids.length) for (const a of db.prepare(`SELECT id, lat, lng, precision FROM client_address WHERE client_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(b.client_id, ...ids)) out[a.id] = a; return out; }
   // What a form that is still being typed would look like — same plan and utilisation, nothing saved.
@@ -664,6 +664,30 @@ module.exports = function mountBookings(deps) {
     const needBy = plan.need_by || null; const deliveredAt = stages[5].actual;
     const vs = needBy && (deliveredAt || expected) ? dayDiff(needBy, deliveredAt || expected) : null;   // + = late
     return { stages, current: cur, expected_delivery: deliveredAt || expected, need_by: needBy, days_vs_need_by: vs, outlook: deliveredAt ? (vs != null && vs > 0 ? `delivered ${vs}d late` : 'delivered') : vs == null ? 'no need-by date' : vs > 0 ? `${vs}d behind` : vs < 0 ? `${-vs}d early` : 'on the day' };
+  }
+  // The booking page draws the same stages Transit Movements marks: an actual date wins over the plan, the stages
+  // after the last actual re-plan from it (transit in calendar days, the rest in working days), and 'estimated'
+  // is only true while nothing has happened yet. One source for the client's page, the API and Go.
+  function withActuals(b, plan) {
+    if (!plan || !plan.stages || !plan.stages.length) return plan;
+    try {
+      const cons = linkedConsignments(b.client_id, b); const picked = pickedUp(b.client_id, b); const T = track({ ...b, _picked: picked }, plan, cons);
+      const A = Object.fromEntries(T.stages.map(s => [s.key, s])); const air = b.mode === 'Air'; const L = plan.legs || {};
+      const keys = plan.stages.map(s => s.key); let lastActual = null, lastKey = null;
+      for (const s of plan.stages) { const a = A[s.key]; s.planned = s.date; s.actual = a && a.actual || null; s.state = a && a.state || 'future'; if (s.actual) { lastActual = s.actual; lastKey = s.key; } }
+      if (lastActual) {
+        // re-plan what is still to come from the last thing that happened
+        let from = lastActual, k = keys.indexOf(lastKey);
+        for (let i = k + 1; i < plan.stages.length; i++) { const s = plan.stages[i];
+          const next = s.key === 'gate' ? WD.addWorkdays(from, L.gate || (air ? 1 : 2), ORIGIN) : s.key === 'depart' ? WD.addWorkdays(from, L.depart || (air ? 1 : 3), ORIGIN) : s.key === 'arrive' ? addDays(from, plan.transit_days || 0) : s.key === 'cleared' ? WD.addWorkdays(from, L.cleared || (air ? 1 : 2)) : WD.addWorkdays(from, L.deliver || (air ? 1 : 3));
+          s.date = s.actual || next; from = s.date; }
+        for (const s of plan.stages) if (s.actual) s.date = s.actual;
+        plan.estimated = false; plan.current = T.current; plan.expected_delivery = plan.stages[plan.stages.length - 1].date;
+        const last = plan.stages[plan.stages.length - 1]; if (plan.need_by) { plan.late = last.date > plan.need_by; last.late = plan.late; last.need_by = plan.need_by; }
+      }
+      plan.outlook = T.outlook;
+    } catch (e) { (log || console).warn('[bookings] plan actuals', e.message); }
+    return plan;
   }
   // current coordinates for an address on a booking (the address book may have been corrected since)
   function coordsOf(client, a) { if (!a) return { lat: null, lng: null }; let r = null; try { if (a.id) r = db.prepare('SELECT lat, lng FROM client_address WHERE client_id = ? AND id = ?').get(client, a.id); } catch (_) {} const la = r && Number.isFinite(r.lat) ? r.lat : Number.isFinite(a.lat) ? a.lat : null, ln = r && Number.isFinite(r.lng) ? r.lng : Number.isFinite(a.lng) ? a.lng : null; return { lat: la, lng: ln }; }

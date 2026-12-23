@@ -161,7 +161,8 @@
   // adds a button the form can act on; the detail page says "ask VelOzity" instead.
   function verdict(plan, opts) {
     if (!plan || !plan.need_by || !plan.stages || !plan.stages.length) return '';
-    const landed = plan.stages[plan.stages.length - 1].date; const alt = plan.alternative;
+    const lastSt = plan.stages[plan.stages.length - 1]; const landed = lastSt.date; const alt = plan.alternative;
+    if (lastSt.actual) return `<div class="bkc-verdict ${plan.late ? 'late' : 'ok'}">Delivered <b>${dmy(lastSt.actual)}</b> — ${plan.late ? 'after' : 'in time for'} ${dmy(plan.need_by)}.</div>`;
     if (!plan.late) return `<div class="bkc-verdict ok">Lands <b>${dmy(landed)}</b> — in time for ${dmy(plan.need_by)}.</div>`;
     const by = alt && alt.makes_it ? `<b>${esc(alt.mode)}</b> (${esc(alt.origin_port)} → ${esc(alt.dest_port)}, ${alt.transit_days} d) would land <b>${dmy(alt.delivered)}</b>${opts && opts.switchable ? ` <button type="button" data-act="switch-mode" data-mode="${esc(alt.mode)}" data-o="${esc(alt.origin_port)}" data-d="${esc(alt.dest_port)}">Switch to ${esc(alt.mode.toLowerCase())}</button>` : ' — ask VelOzity to switch'}`
       : `goods ready by <b>${dmy(plan.ready_by)}</b> would make it${alt ? `; ${esc(alt.mode.toLowerCase())} would land ${dmy(alt.delivered)}, also late` : ''}`;
@@ -169,13 +170,17 @@
   }
   function strip(plan, today, opts) {
     styles(); if (!plan || !plan.stages || !plan.stages.length) return `<div class="bkc-est">${esc((plan && plan.note) || 'No dates yet — add a goods-ready date.')}</div>`;
-    today = today || new Date().toISOString().slice(0, 10); const st = plan.stages; let nowIdx = st.findIndex(s => s.date > today); if (nowIdx === -1) nowIdx = st.length;
+    today = today || new Date().toISOString().slice(0, 10); const st = plan.stages;
+    // Stages carry what Transit Movements marked: done = an actual date, now = the first stage without one. Only a plan
+    // with nothing marked yet falls back to the calendar (a planned date before today reads as done).
+    const marked = st.some(s => s.state); let nowIdx = st.findIndex(s => s.date > today); if (nowIdx === -1) nowIdx = st.length;
+    const cls = (s, i) => marked ? (s.state === 'done' ? 'done' : s.state === 'next' ? 'now' : '') : (i < nowIdx - 1 ? 'done' : i === nowIdx - 1 || (i === 0 && nowIdx === 0) ? 'now' : '');
     const docs = opts && opts.documents && opts.documents.required ? opts.documents : null;
-    const beats = st.map((s, i) => `<div class="bkc-st ${i < nowIdx - 1 ? 'done' : i === nowIdx - 1 || (i === 0 && nowIdx === 0) ? 'now' : ''}${s.late ? ' late' : ''}"><div class="d"></div><div class="l">${esc(s.label)}</div><div class="t">${dmy(s.date)}</div>${s.need_by ? `<div class="n">${s.late ? 'needed by ' + dmy(s.need_by) : 'in time for ' + dmy(s.need_by)}</div>` : s.note ? `<div class="n">${esc(s.note)}</div>` : ''}</div>`);
+    const beats = st.map((s, i) => `<div class="bkc-st ${cls(s, i)}${s.late ? ' late' : ''}"><div class="d"></div><div class="l">${esc(s.label)}</div><div class="t">${dmy(s.date)}</div>${s.need_by ? `<div class="n">${s.late ? 'needed by ' + dmy(s.need_by) : 'in time for ' + dmy(s.need_by)}</div>` : s.actual && s.planned && s.planned !== s.actual ? `<div class="n">planned ${dmy(s.planned)}</div>` : s.note ? `<div class="n">${esc(s.note)}</div>` : ''}</div>`);
     // the documents beat sits between picked up and the port: the paperwork must be in before the goods sail
     if (docs) beats.splice(1, 0, `<div class="bkc-st doc${docs.complete ? ' done' : ''}" data-beat="documents"><div class="d"></div><div class="l">Documents</div><div class="t">${docs.done} of ${docs.required}</div><div class="n">${docs.complete ? 'all in' : 'before it sails'}</div></div>`);
     return `<div class="bkc-strip${docs ? ' docs' : ''}">${beats.join('')}</div>
-      <div class="bkc-est">${plan.estimated ? `Estimated · ${plan.transit_days} days ${esc(plan.origin && plan.origin.code ? (plan.origin.code + ' → ' + (plan.dest.code || '?')) : 'port to port')} (${esc(plan.transit_source)})` : ''}</div>${verdict(plan, opts)}`;
+      <div class="bkc-est">${plan.estimated ? `Estimated · ${plan.transit_days} days ${esc(plan.origin && plan.origin.code ? (plan.origin.code + ' → ' + (plan.dest.code || '?')) : 'port to port')} (${esc(plan.transit_source)})` : marked ? `Dates after the last marked stage re-plan from it · ${plan.transit_days} days ${esc(plan.origin && plan.origin.code ? (plan.origin.code + ' → ' + (plan.dest.code || '?')) : 'port to port')}` : ''}</div>${verdict(plan, opts)}`;
   }
 
   // ── the containers, drawn ──

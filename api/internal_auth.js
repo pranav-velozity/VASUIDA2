@@ -78,7 +78,10 @@ module.exports = function createInternalAuth(options) {
     }
     // Borrows VelOzity's own internal org, so the job is treated exactly as a VelOzity admin
     // would be: same tenancy, same capabilities, nothing invented for it.
-    req.auth = { userId, orgRole, orgId: opts.orgId || null, internal: true };
+    // An internal caller may say who it acts for ('pulse-mail · ops@partner'), so a milestone or charge it writes
+    // is attributed to that, not to the job name. Only with a valid token, only loopback: never from outside.
+    const as = String(req.headers['x-internal-as'] || '').replace(/[^\w .@:+\-·]/g, '').slice(0, 80);
+    req.auth = { userId: as || userId, orgRole, orgId: opts.orgId || null, internal: true };
     return true;
   }
 
