@@ -452,9 +452,13 @@ module.exports = function mountConsignments(deps) {
 
   // Planned dates are refreshed whenever anything they depend on changes. Never touches a
   // stage that a person or a carrier has spoken for.
+  // Hooks a later module may set: beforePlan(c) runs before the plan is computed and may write to the row
+  // (the approved sea sailing fills carrier, ETD, ETA and transit where nobody typed them).
+  const HOOKS = {};
   function refreshPlanned(uid) {
-    const c = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ?').get(uid);
+    let c = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ?').get(uid);
     if (!c) return;
+    if (HOOKS.beforePlan) { try { if (HOOKS.beforePlan(c)) c = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ?').get(uid); } catch (e) { console.warn('[consignments] beforePlan', e.message); } }
     const m = milestonesFor(uid);
     const { planned } = computePlanned(c, m);
 
@@ -2746,7 +2750,7 @@ module.exports = function mountConsignments(deps) {
     }
   });
 
-  router._internals = { setReasons, computePlanned, refreshPlanned, shape, STAGES, DEFAULT_RULES, rulesFor, migrateWeek, clearLegacy, weekStatus, CUTOVER_WEEK, milestonesFor, upsertMilestone,
+  router._internals = { HOOKS, setReasons, computePlanned, refreshPlanned, shape, STAGES, DEFAULT_RULES, rulesFor, migrateWeek, clearLegacy, weekStatus, CUTOVER_WEEK, milestonesFor, upsertMilestone,
     logEstimate, recordPorts, addViaPort, routeOf, statusOf, contentsFor, originFor, pulseTransit, weekFacts, verifySummary, plainSummary, baselinePlan, terminalFor };
   return router;
 };

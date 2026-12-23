@@ -18,7 +18,7 @@
 // VelOzity view, approval by an admin. Drop 2: the client page, alerts, Friday auto-choice, Pulse,
 // Go. Drop 3: hand-off into the week plan, the SEA invoice, the partner booking mail, /v1.
 module.exports = function seaQuotes(deps) {
-  const { db, RULE, BI, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log } = deps; const L = log || console;
+  const { db, RULE, BI, consignments, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log } = deps; const L = log || console;
   const crypto = require('crypto'); const WD = require('./workdays'); const ORIGIN = { holidays: false };
   const str = (v) => String(v == null ? '' : v).trim(); const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -61,7 +61,7 @@ module.exports = function seaQuotes(deps) {
       markup_pct REAL NOT NULL DEFAULT 0,
       plan_a TEXT, plan_b TEXT,
       approved_by TEXT, approved_at TEXT, approved_how TEXT, approved_total REAL,
-      partner_sent_at TEXT, partner_costed_at TEXT, partner_by TEXT, partner_note TEXT,
+      partner_sent_at TEXT, partner_costed_at TEXT, partner_by TEXT, partner_note TEXT, partner_told_at TEXT,
       alerts TEXT, created_at TEXT NOT NULL, updated_at TEXT,
       UNIQUE (client_id, anchor_kind, anchor_date, booking_id)
     );
@@ -78,6 +78,7 @@ module.exports = function seaQuotes(deps) {
       expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL
     );
   `);
+  try { db.exec('ALTER TABLE sq_decision ADD COLUMN partner_told_at TEXT'); } catch (_) {}
 
   // ── rules ──
   const rule = (client, k, dflt) => { try { const v = RULE(client)[k]; return v == null ? dflt : Number(v); } catch (_) { return dflt; } };
@@ -392,7 +393,7 @@ module.exports = function seaQuotes(deps) {
     for (const client of clients) for (const d of db.prepare(`SELECT * FROM sq_decision WHERE client_id = ? AND state = 'costed' AND cutoff_from > ? ORDER BY anchor_date`).all(client, today)) {
       const by = decideBy(d); const al = alertsOf(d); const kinds = al.map(x => x.kind); const wk = label(d);
       try {
-        if (dow === 5 && today >= by && hour >= 16 && cfg(client).auto_choose) { const r = autoChoose(d); if (r.ok) { out.auto.push({ client, week: wk, plan_a: r.plan_a }); await alertClient(decision(d.id), 'auto', opts && opts.req); } else out.skipped.push(`${client} ${wk}: auto ${r.skipped || r.error}`); continue; }
+        if (dow === 5 && today >= by && hour >= 16 && cfg(client).auto_choose) { const r = autoChoose(d); if (r.ok) { out.auto.push({ client, week: wk, plan_a: r.plan_a }); await alertClient(decision(d.id), 'auto', opts && opts.req); await afterApprove(d.id, opts && opts.req); } else out.skipped.push(`${client} ${wk}: auto ${r.skipped || r.error}`); continue; }
         if (hour < 9 || hour >= 16) continue;
         const want = dow === 2 ? 'first' : dow === 4 ? 'reminder' : dow === 5 ? 'last' : null; if (!want) continue;
         if (al.some(x => x.at.slice(0, 10) === today)) continue;
@@ -427,6 +428,53 @@ module.exports = function seaQuotes(deps) {
     }
     return out;
   }
+
+  // ── drop 3: the approved sailing drives the week plan, the SEA invoice and the partner's booking ──
+  // The approved decision for a client's week, with its Plan A sailing — what the invoice and the plan read.
+  function approvedFor(client, weekStart) {
+    if (level(client) < 2) return null;
+    const d = db.prepare(`SELECT * FROM sq_decision WHERE client_id = ? AND anchor_kind = 'week' AND anchor_date = ? AND state = 'approved'`).get(client, weekStart); if (!d || !d.plan_a) return null;
+    const a = sailings(d.id).find(s => s.id === d.plan_a); if (!a) return null; const b = d.plan_b ? sailings(d.id).find(s => s.id === d.plan_b) : null;
+    return { decision_id: d.id, label: label(d), week_start: d.anchor_date, carrier: a.name, scac: a.scac, service: a.service, cutoff: a.cutoff, etd: a.etd, eta: a.eta, transit_days: a.transit_days, price_20: a.price_20, price_40: a.price_40, containers_20: d.containers_20, containers_40: d.containers_40, approved_at: d.approved_at, approved_how: d.approved_how, plan_b: b ? { carrier: b.name, service: b.service, cutoff: b.cutoff, etd: b.etd, eta: b.eta, transit_days: b.transit_days } : null };
+  }
+  // Into a Sea consignment of that week: carrier, ETD, ETA and transit where nobody typed them (a person's
+  // own carrier or quote is never overwritten; a rule default is). Returns true when the row changed.
+  function applyToConsignment(c) {
+    if (!c || c.mode !== 'Sea' || !c.week_start || level(c.client_id) < 2) return false;
+    const ap = approvedFor(c.client_id, c.week_start); if (!ap) return false;
+    const sets = []; const vals = [];
+    if (!str(c.carrier)) { sets.push('carrier = ?'); vals.push(ap.carrier); if (!str(c.scac) && ap.scac) { sets.push('scac = ?'); vals.push(ap.scac); } }
+    if (!c.carrier_etd && ap.etd) { sets.push('carrier_etd = ?'); vals.push(ap.etd); }
+    if (!c.carrier_eta && ap.eta) { sets.push('carrier_eta = ?'); vals.push(ap.eta); }
+    if (!Number(c.transit_confirmed) && ap.transit_days != null) { sets.push('transit_days = ?', 'transit_confirmed = 1'); vals.push(ap.transit_days); }
+    if (!sets.length) return false;
+    sets.push('carrier_est_at = COALESCE(carrier_est_at, ?)', 'updated_at = ?'); vals.push(now(), now());
+    db.prepare(`UPDATE consignment SET ${sets.join(', ')} WHERE consignment_uid = ?`).run(...vals, c.consignment_uid); return true;
+  }
+  // After an approval: every Sea consignment already on the week gets the sailing and a fresh plan.
+  function pushToPlan(d) {
+    if (d.anchor_kind !== 'week' || !consignments || !consignments.refreshPlanned) return 0; let n = 0;
+    for (const r of db.prepare(`SELECT consignment_uid FROM consignment WHERE client_id = ? AND week_start = ? AND mode = 'Sea' AND COALESCE(status,'') <> 'cancelled'`).all(d.client_id, d.anchor_date)) { try { consignments.refreshPlanned(r.consignment_uid); n++; } catch (e) { L.warn('[sea] plan ' + r.consignment_uid + ': ' + e.message); } }
+    return n;
+  }
+  if (consignments && consignments.HOOKS) consignments.HOOKS.beforePlan = applyToConsignment;
+  // The partner: book it. One mail per approval (and one if an auto-choice is undone).
+  async function tellPartner(d, kind, req) {
+    const { mail, shell, mailCfg, appBase } = mailBits(); if (!mail) return { error: 'mail_unavailable' };
+    const wk = label(d); const a = sailings(d.id).find(s => s.id === d.plan_a); const b = d.plan_b ? sailings(d.id).find(s => s.id === d.plan_b) : null; const to = mailCfg(d.client_id).partner_to;
+    if (kind === 'reopened') { const r = await mail(to, `${d.client_id} · ${wk}: hold the booking`, shell(`${wk}: hold the booking`, `<p style="font-size:13px;">${esc(d.client_id)} is choosing again for <b>${esc(wk)}</b>; please hold any booking made from the earlier note. A new one follows once they decide.</p>`), `${wk}: hold the booking`, d.client_id, 'partner_to'); return r; }
+    if (!a) return { skipped: 'no_plan_a' };
+    const boxes = [d.containers_20 ? `${d.containers_20} × 20'` : null, d.containers_40 ? `${d.containers_40} × 40' HQ` : null].filter(Boolean).join(' + ') || 'containers to be confirmed';
+    const html = shell(`${d.client_id} · ${wk}: please book ${a.name}`, `<p style="font-size:13px;">${esc(d.client_id)} has chosen the sailing for <b>${esc(wk)}</b> (ex-factory ${esc(fmtD(d.anchor_date))}). Please book:</p>
+      <table style="border-collapse:collapse;font-size:13px;"><tr><td style="padding:4px 14px 4px 0;color:#6E6E73;">Carrier</td><td><b>${esc(a.name)}</b>${a.service ? ' · ' + esc(a.service) : ''}</td></tr><tr><td style="padding:4px 14px 4px 0;color:#6E6E73;">Cut-off</td><td>${esc(fmtD(a.cutoff))}</td></tr><tr><td style="padding:4px 14px 4px 0;color:#6E6E73;">ETD · ETA</td><td>${esc(fmtD(a.etd))} · ${esc(fmtD(a.eta))} (${a.transit_days != null ? a.transit_days + ' d' : '—'})</td></tr><tr><td style="padding:4px 14px 4px 0;color:#6E6E73;">Containers</td><td>${esc(boxes)}</td></tr>${b ? `<tr><td style="padding:4px 14px 4px 0;color:#6E6E73;">If it rolls</td><td>Plan B ${esc(b.name)}${b.service ? ' · ' + esc(b.service) : ''}, cut-off ${esc(fmtD(b.cutoff))}, ETD ${esc(fmtD(b.etd))} — book it and tell us</td></tr>` : ''}</table>
+      <p style="font-size:13px;margin-top:14px;">Once booked, record each container and the MBL in Pinpoint (Transit Movements) so tracking starts; the plan dates follow the sailing above.</p>
+      <p style="font-size:11px;color:#6E6E73;">Rates as costed on your link for ${esc(wk)}${a.cost_20 != null || a.cost_40 != null ? `: ${a.cost_20 != null ? 'USD ' + round(a.cost_20).toLocaleString('en-US') + " / 20'" : ''}${a.cost_20 != null && a.cost_40 != null ? ' · ' : ''}${a.cost_40 != null ? 'USD ' + round(a.cost_40).toLocaleString('en-US') + " / 40' HQ" : ''}` : ''}.</p>`);
+    const r = await mail(to, `${d.client_id} · ${wk}: please book ${a.name}${a.service ? ' ' + a.service : ''} · ${boxes}`, html, `${wk}: book ${a.name}, cut-off ${fmtD(a.cutoff)}, ETD ${fmtD(a.etd)}, ${boxes}`, d.client_id, 'partner_to');
+    if (r && !r.error && !r.skipped) db.prepare('UPDATE sq_decision SET partner_told_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), d.id);
+    return r;
+  }
+  // what follows an approval, however it came (client, admin, auto, Pulse): the plan, the partner
+  async function afterApprove(did, req) { const d = decision(did); if (!d || d.state !== 'approved') return; let planned = 0; try { planned = pushToPlan(d); } catch (e) { L.warn('[sea] push to plan: ' + e.message); } try { if (level(d.client_id) >= 2) await tellPartner(d, 'book', req); } catch (e) { L.warn('[sea] partner mail: ' + e.message); } return { planned }; }
 
   // ── who is asking ──
   function who(req) {
@@ -467,11 +515,16 @@ module.exports = function seaQuotes(deps) {
       res.json(view(decision(d.id), { internal: w.internal, perf: performance(w.client) })); });
     app.post('/sea/decisions/:id/approve', authenticateRequest, writeOpLimiter, (req, res) => { const w = gate(req, res); if (!w) return; if (w.internal && w.role !== 'admin') return res.status(403).json({ error: 'forbidden' }); const d = decision(req.params.id); if (!d || d.client_id !== w.client) return res.status(404).json({ error: 'not_found' }); if (d.state === 'approved') return res.status(409).json({ error: 'approved', message: 'already approved' }); const b = req.body || {};
       const R = recommend(d, performance(w.client)); const planA = str(b.plan_a) || (R.a && R.a.id); const planB = 'plan_b' in b ? (str(b.plan_b) || null) : (R.b && R.b.id !== planA ? R.b.id : (R.a && R.a.id !== planA ? R.a.id : null));
-      const r = approve(d, planA, planB, (req.auth && (req.auth.email || req.auth.userId)) || w.role, w.internal ? 'admin' : 'client'); if (r.error) return res.status(400).json(r); res.json(view(decision(d.id), { internal: w.internal, perf: performance(w.client) })); });
+      const r = approve(d, planA, planB, (req.auth && (req.auth.email || req.auth.userId)) || w.role, w.internal ? 'admin' : 'client'); if (r.error) return res.status(400).json(r); afterApprove(d.id, req).catch(() => {}); res.json(view(decision(d.id), { internal: w.internal, perf: performance(w.client) })); });
     // an auto-chosen week can be undone until Monday noon Sydney; it goes back to costed for a real choice
     app.post('/sea/decisions/:id/reopen', authenticateRequest, writeOpLimiter, (req, res) => { const w = gate(req, res); if (!w) return; const d = decision(req.params.id); if (!d || d.client_id !== w.client) return res.status(404).json({ error: 'not_found' }); const until = reopenUntil(d); if (!until) return res.status(409).json({ error: 'not_auto', message: 'only an auto-chosen week can be reopened' }); if (sydNowStr() > until && !(w.internal && w.role === 'admin')) return res.status(409).json({ error: 'too_late', message: 'the booking stands from Monday noon' });
-      db.prepare(`UPDATE sq_decision SET state = 'costed', plan_a = NULL, plan_b = NULL, approved_by = NULL, approved_at = NULL, approved_how = NULL, approved_total = NULL, updated_at = ? WHERE id = ?`).run(now(), d.id); res.json(view(decision(d.id), { internal: w.internal, perf: performance(w.client) })); });
+      const told = !!d.partner_told_at; db.prepare(`UPDATE sq_decision SET state = 'costed', plan_a = NULL, plan_b = NULL, approved_by = NULL, approved_at = NULL, approved_how = NULL, approved_total = NULL, partner_told_at = NULL, updated_at = ? WHERE id = ?`).run(now(), d.id); if (told) tellPartner(d, 'reopened', req).catch(() => {}); res.json(view(decision(d.id), { internal: w.internal, perf: performance(w.client) })); });
     app.post('/sea/decisions/:id/remind', ...admin, writeOpLimiter, async (req, res) => { const w = who(req); const d = decision(req.params.id); if (!d || d.client_id !== w.client) return res.status(404).json({ error: 'not_found' }); if (level(w.client) < 2) return res.status(409).json({ error: 'internal', message: 'Sea quotes are internal for ' + w.client + '; the client is not alerted' }); try { const r = await alertClient(d, alertsOf(d).length ? 'reminder' : 'first', req); res.json(r); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
+    app.post('/sea/decisions/:id/tell-partner', ...admin, writeOpLimiter, async (req, res) => { const w = who(req); const d = decision(req.params.id); if (!d || d.client_id !== w.client) return res.status(404).json({ error: 'not_found' }); if (d.state !== 'approved') return res.status(409).json({ error: 'not_approved' }); try { res.json(await tellPartner(d, 'book', req)); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
+    // the client's systems: the approved sailing per week (and the open ones), never cost
+    app.get('/sea/sailings', authenticateRequest, (req, res) => { const w = gate(req, res, 2); if (!w) return; const wk = str(req.query.week).toUpperCase(); const rows = db.prepare('SELECT * FROM sq_decision WHERE client_id = ? ORDER BY anchor_date DESC LIMIT 26').all(w.client).filter(d => !wk || label(d) === wk || d.anchor_date === wk);
+      res.json({ client: w.client, weeks: rows.map(d => { const v = view(d, { internal: false }); const a = v.sailings.find(s => s.is_a) || null, b = v.sailings.find(s => s.is_b) || null; const pick = (s) => s ? { carrier: s.name, service: s.service, cutoff: s.cutoff, etd: s.etd, eta: s.eta, at_fc: s.at_fc, transit_days: s.transit_days, usd_20: s.price_20, usd_40hq: s.price_40 } : null;
+        return { week: v.label, ex_factory: v.anchor_date, status: v.state, decide_by: v.decide_by, containers_20: v.containers_20, containers_40hq: v.containers_40, plan_a: pick(a), plan_b: pick(b), approved: v.state === 'approved' ? { at: v.approved_at, by: v.approved_by, how: v.approved_how, total_usd: v.approved_total } : null, sailings_offered: v.state === 'approved' ? undefined : v.sailings.filter(s => s.bookable).map(pick) }; }) }); });
     app.post('/sea/alerts/run', ...admin, writeOpLimiter, async (req, res) => { const b = req.body || {}; try { res.json(await alertRun({ client: str(b.client).toUpperCase() || undefined, today: isYmd(b.today) ? b.today : undefined, hour: num(b.hour), req })); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
     app.post('/sea/decisions/:id/partner-link', ...admin, writeOpLimiter, async (req, res) => { const w = who(req); const d = decision(req.params.id); if (!d || d.client_id !== w.client) return res.status(404).json({ error: 'not_found' }); try { res.json(await sendPartnerLink(d, req, !!d.partner_sent_at)); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
     app.get('/sea/performance', authenticateRequest, (req, res) => { const w = gate(req, res); if (!w) return; res.json({ client: w.client, carriers: Object.values(performance(w.client)) }); });
@@ -480,5 +533,5 @@ module.exports = function seaQuotes(deps) {
     app.post('/sea/partner/submit', writeOpLimiter, (req, res) => { const b = req.body || {}; const r = tokenLookup(b.token, 'partner'); if (r.error) return res.status(403).json({ error: r.error }); try { const out = submitPartner(r.d, b); db.prepare('UPDATE sq_token SET used_at = COALESCE(used_at, ?) WHERE token = ?').run(now(), r.tok.token); res.json({ ok: true, ...out }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
   }
   const req_token_placeholder = '__SEA_TOKEN__';
-  return { mount, start: () => { start(); startAlerts(); }, run, alertRun, open, approve, performance, view, recommend, cards, cfg, level, carriers, matchCarrier, _internals: { putCarrier, putRate, writeSailing, submitPartner, decision, sailings, plannedContainers, stats } };
+  return { mount, start: () => { start(); startAlerts(); }, run, alertRun, open, approve, approvedFor, applyToConsignment, pushToPlan, afterApprove, performance, view, recommend, cards, cfg, level, carriers, matchCarrier, _internals: { putCarrier, putRate, writeSailing, submitPartner, decision, sailings, plannedContainers, stats } };
 };
