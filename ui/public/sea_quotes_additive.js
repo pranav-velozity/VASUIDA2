@@ -9,7 +9,7 @@
    Also: a "Sea carriers" card on Finance → Rates — the five-carrier panel and the monthly rates
    (the partner fills these through their link; the desk can enter or correct them here).
 
-   Additive: registers nav-freight, owns #freight-quotes, wraps window.show like Performance does. */
+   Additive: hosts itself inside the Air Quotes modal (Sea tab) and Quote Review (Sea tab); #freight-quotes opens the modal on Sea. */
 (function () {
   if (window.__seaLoaded) return; window.__seaLoaded = true;
   const el = id => document.getElementById(id);
@@ -33,7 +33,7 @@
   let _status = null, _data = null, _open = false, _client = null; const INT = () => !!(_data && _data.config && 'markup_pct' in _data.config);
   function styles() {
     if (el('sea-css')) return; const s = document.createElement('style'); s.id = 'sea-css'; s.textContent = `
-      #page-freight{padding:0 0 40px;font-family:inherit;color:${C.ink}}
+      .sea-root{padding:0 0 40px;font-family:inherit;color:${C.ink}}
       .sea-wrap{display:flex;flex-direction:column;gap:16px}
       .sea-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
       .sea-crumb{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:${C.mute}}
@@ -86,11 +86,11 @@
       .sea-hist.hd{border:none;font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:${C.mute};padding:8px 0 4px}
       @keyframes seaSonar{0%{r:5;stroke-opacity:.85;stroke-width:2}100%{r:26;stroke-opacity:0;stroke-width:.5}}@keyframes seaOrb{0%,100%{opacity:1;r:4}50%{opacity:.55;r:3}}
       .sea-ring{fill:none;stroke:${C.rose};stroke-width:1.2;animation:seaSonar 3s ease-out infinite}.sea-orb{fill:${C.rose};animation:seaOrb 2.4s ease-in-out infinite}
-      #page-freight.sea-narrow .sea-body{grid-template-columns:1fr}
-      #page-freight.sea-narrow .sea-cols{grid-template-columns:140px 1fr 76px 54px 60px 70px 66px;gap:10px}
-      #page-freight.sea-narrow .sea-tiles{grid-template-columns:repeat(2,1fr)}
-      #page-freight.sea-narrow .sea-info{grid-template-columns:1fr 1fr}
-      #page-freight.sea-narrow .sea-hd .l.t{display:none}
+      .sea-root.sea-narrow .sea-body{grid-template-columns:1fr}
+      .sea-root.sea-narrow .sea-cols{grid-template-columns:140px 1fr 76px 54px 60px 70px 66px;gap:10px}
+      .sea-root.sea-narrow .sea-tiles{grid-template-columns:repeat(2,1fr)}
+      .sea-root.sea-narrow .sea-info{grid-template-columns:1fr 1fr}
+      .sea-root.sea-narrow .sea-hd .l.t{display:none}
       .sea-empty{background:#fff;border:.5px solid ${C.line};border-radius:14px;padding:28px;text-align:center;color:${C.mute};font-size:13px}
       /* Finance → Rates card */
       .sea-fin table{width:100%;border-collapse:collapse}.sea-fin th{text-align:left;padding:6px 8px;border-bottom:.5px solid ${C.line};font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:${C.faint}}
@@ -99,27 +99,27 @@
   }
 
   // ── page ──
-  function section() { let s = el('page-freight'); if (!s) { s = document.createElement('section'); s.id = 'page-freight'; s.className = 'hidden'; s.style.display = 'none'; const main = document.querySelector('main.vo-wrap') || document.querySelector('main'); if (main) main.appendChild(s); try { new ResizeObserver(() => { const w = s.getBoundingClientRect().width; if (w) s.classList.toggle('sea-narrow', w < 1180); }).observe(s); } catch (_) {} } return s; }
-  const PAGES = ['page-dashboard', 'page-intake', 'page-exec', 'page-receiving', 'page-reports', 'page-map', 'page-finance', 'page-d2d', 'page-elevate', 'page-uid-labels', 'page-flow', 'page-performance'];
+  let _host = null;
+  function section() {
+    let s = el('sea-root'); if (!s) { s = document.createElement('div'); s.id = 'sea-root'; s.className = 'sea-root'; try { new ResizeObserver(() => { const w = s.getBoundingClientRect().width; if (w) s.classList.toggle('sea-narrow', w < 1180); }).observe(s); } catch (_) {} }
+    return s;
+  }
+  // Host the sea page inside any container (the Air Quotes modal's Sea tab, Quote Review's Sea tab).
+  function mountInto(host, opts) { if (!host) return; const s = section(); if (s.parentNode !== host) host.appendChild(s); _host = host; _open = true; open(!!(opts && opts.force)).catch(e => console.error('[sea] open failed', e)); }
   function wrapRouter() {
     if (window.__seaRouted) return; window.__seaRouted = true; const orig = window.show;
     window.show = function (hash) {
       let h = String(hash || location.hash || '').trim(); if (h.startsWith('#/')) h = '#' + h.slice(2);
-      if (h === '#freight-quotes') {
-        PAGES.forEach(id => { const p = el(id); if (p) { p.classList.add('hidden'); p.style.display = 'none'; } });
-        if (typeof window.hideReceivingPage === 'function') { try { window.hideReceivingPage(); } catch (_) {} }
-        if (location.hash !== '#freight-quotes') history.replaceState(null, '', '#freight-quotes');
-        const s = section(); s.classList.remove('hidden'); s.style.display = 'block';
-        document.querySelectorAll('.pn-nav-item').forEach(x => x.classList.remove('active')); const n = el('nav-freight'); if (n) n.classList.add('active');
-        _open = true; open(true).catch(e => console.error('[sea] open failed', e)); return;
+      if (h === '#freight-quotes') { // the old page link (Go cards, mails): the Air Quotes modal on Sea, on the Week Hub
+        const go = () => { if (window._aq && window._aq.open) window._aq.open('sea'); else setTimeout(go, 400); };
+        if (typeof orig === 'function') orig.call(this, '#week-hub'); setTimeout(go, 300); return;
       }
-      _open = false; const s = el('page-freight'); if (s) { s.classList.add('hidden'); s.style.display = 'none'; }
       if (typeof orig === 'function') return orig.apply(this, arguments);
     };
   }
   async function open(force) {
     styles(); const s = section();
-    if (!_data || force) { s.innerHTML = `<div class="sea-empty">Loading sailings…</div>`; try { _data = await req('/sea/decisions?limit=16'); } catch (e) { s.innerHTML = `<div class="sea-empty">${esc(e.status === 404 ? 'Sea quotes are not on for ' + (window.pinpointClient || 'this client') + ' — Finance → Clients → Rules → Sea quotes.' : e.message)}</div>`; return; } }
+    if (!_data || force) { if (!_data) s.innerHTML = `<div class="sea-empty">Loading sailings…</div>`; try { _data = await req('/sea/decisions?limit=16'); } catch (e) { s.innerHTML = `<div class="sea-empty">${esc(e.status === 404 ? 'Sea quotes are not on for ' + (window.pinpointClient || 'this client') + ' yet.' : e.message)}</div>`; return; } }
     paint();
   }
   const S = { pickA: null, pickB: null, hover: null };
@@ -128,8 +128,7 @@
     const live = d.decisions.filter(x => x.state !== 'approved'); const cur = live.length ? live[live.length - 1] : null; const hist = d.decisions.filter(x => x.state === 'approved');
     const st = d.stats || {}; const client = d.client;
     s.innerHTML = `<div class="sea-wrap">
-      <div class="sea-head"><div><div class="sea-crumb">Pinpoint · ${INT() ? 'VelOzity · ' : ''}${esc(client)}</div><h1 class="sea-h1">Freight quotes</h1><div class="sea-sub">${INT() ? `What ${esc(client)} sees, plus cost, margin and where the partner is. Rose never reaches the client.` : `Every Monday Pinpoint opens the week ${esc((d.config && d.config.horizon_weeks) || 4)} weeks out. Pick a sailing; the plan, the containers and the invoice follow it.`}</div></div>
-        <div class="sea-tabs"><button class="sea-tab" id="sea-tab-air">Air</button><button class="sea-tab on">Sea${live.length ? `<span class="b">${live.length}</span>` : ''}</button></div></div>
+      <div class="sea-head"><div><div class="sea-sub">${INT() ? `What ${esc(client)} sees, plus cost, margin and where the partner is. Rose never reaches the client.` : `Every Monday Pinpoint opens the week ${esc((d.config && d.config.horizon_weeks) || 4)} weeks out. Pick a sailing; the plan, the containers and the invoice follow it.`}</div></div>${live.length ? `<span class="sea-chip">${live.length} to decide</span>` : ''}</div>
       <div class="sea-tiles">
         <div class="sea-tile"><div class="k">Per 40' HQ</div><div class="v">${st.per_40 != null ? 'USD ' + nf(st.per_40) : '—'}</div><div class="n">approved · last 12</div></div>
         <div class="sea-tile"><div class="k">Per 20'</div><div class="v">${st.per_20 != null ? 'USD ' + nf(st.per_20) : '—'}</div><div class="n">approved · last 12</div></div>
@@ -137,7 +136,6 @@
         <div class="sea-tile"><div class="k">Decided in time</div><div class="v">${st.decided_n ? st.decided_in_time + ' of ' + st.decided_n : '—'}</div><div class="n">${INT() ? 'approved by the client, not auto' : 'weeks you chose before Friday'}</div></div></div>
       <div id="sea-cur"></div>
       <div class="sea-card soft" id="sea-hist"></div></div>`;
-    el('sea-tab-air').onclick = () => { const b = el('aq-btn-open'); if (b) b.click(); else alert('Air quotes open from the Week Hub for now.'); };
     paintCurrent(cur, live); paintHist(hist);
   }
   function paintCurrent(cur, live) {
@@ -232,18 +230,28 @@
 
   // ── status, nav, boot ──
   async function status() {
-    if (window.pinpointIsPartner || window.pinpointPartnerOps) return;
+    if (window.pinpointIsPartner || window.pinpointPartnerOps) { _status = null; return; }
     try { _status = await req('/sea/status'); } catch (e) { _status = null; }
-    if (window.pinpointNav) window.pinpointNav.set('nav-freight', { off: !(_status && _status.shown) });
     if (_open && _client !== (window.pinpointClient || null)) { _data = null; S.pickA = S.pickB = null; open(true); }
     _client = window.pinpointClient || null;
   }
+  // The approved and awaiting weeks for Quote Review's Sea tab (VelOzity): one compact block above the cost capture.
+  async function reviewBlock(host) {
+    if (!host || !window.pinpointIsInternal) return; styles();
+    let d; try { d = await req('/sea/decisions?limit=16'); } catch (e) { host.innerHTML = ''; return; }
+    const live = d.decisions.filter(x => x.state !== 'approved'), hist = d.decisions.filter(x => x.state === 'approved');
+    const row = (x) => { const a = x.sailings.find(s => s.is_a) || x.sailings.find(s => s.id === (x.pulse || {}).plan_a) || {}, b = x.sailings.find(s => s.is_b) || x.sailings.find(s => s.id === (x.pulse || {}).plan_b); return `<div class="sea-hist"><div><b>${esc(x.label)}</b></div><div>${esc(a.name || '—')}${x.state !== 'approved' && a.name ? ' <span style="color:' + C.mute + ';font-size:11px">Pulse</span>' : ''}</div><div style="color:${C.mute}">${b ? 'B · ' + esc(b.name) : '—'}</div><div>${x.containers_20 ? x.containers_20 + " × 20'" : ''}${x.containers_20 && x.containers_40 ? ' · ' : ''}${x.containers_40 ? x.containers_40 + " × 40' HQ" : ''}</div><div style="text-align:right">${nf(x.state === 'approved' ? x.approved_total : a.total)}${a.margin != null ? ` <span style="color:${C.rose};font-size:11.5px">· ${nf(a.margin)}</span>` : ''}</div><div style="color:${C.mute}">${x.state === 'approved' ? esc(x.approved_how === 'auto' ? 'auto' : x.approved_by || '—') + ' · ' + esc(fmt(String(x.approved_at || '').slice(0, 10), true)) : (x.costed ? 'awaiting ' + esc(x.client) + ' · by ' + esc(fmt(x.decide_by, true)) : 'awaiting the partner')}</div></div>`; };
+    host.innerHTML = `<div class="sea-card soft" style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center"><div class="sea-crumb">Sea sailings · ${esc(d.client)} · chosen on Freight quotes</div><a href="#" id="sea-rv-open" style="font-size:12px;color:${C.rose};font-weight:600">open the sailings →</a></div>
+      <div class="sea-hist hd"><div>Week</div><div>Plan A</div><div>Plan B</div><div>Containers</div><div style="text-align:right">USD · <span style="color:${C.rose}">margin</span></div><div>Status</div></div>
+      ${[...live, ...hist].length ? [...live, ...hist].map(row).join('') : `<div class="sea-note" style="padding:10px 0">No week opened yet — Sea quotes level ≥ 1 and a carrier panel open the first one on Monday.</div>`}</div>`;
+    const a = el('sea-rv-open'); if (a) a.onclick = (e) => { e.preventDefault(); const c = el('aqi-close'); if (c) c.click(); window.show('#freight-quotes'); };
+  }
+  window._seaQuotes = { mountInto, reviewBlock, shown: () => !!(_status && _status.shown), status, refresh: () => { _data = null; S.pickA = S.pickB = null; if (_open) open(true); } };
   function boot() {
     styles(); wrapRouter();
-    if (window.pinpointNav) window.pinpointNav.register({ id: 'nav-freight', label: 'Freight quotes', href: '#freight-quotes', partner: 'hide', off: true });
     let last = null; setInterval(() => { const k = (window.pinpointClient || '') + '|' + (window.Clerk?.session ? 1 : 0); if (k !== last) { last = k; status(); } }, 1500);
     new MutationObserver(() => { if (window.pinpointIsInternal && el('fin-tab-rates') && el('fin-tab-rates').querySelector('table') && !el('sea-fin')) finCard(); }).observe(document.body, { childList: true, subtree: true });
-    if (String(location.hash || '') === '#freight-quotes') setTimeout(() => { try { window.show('#freight-quotes'); } catch (_) {} }, 150);
+    if (String(location.hash || '') === '#freight-quotes') setTimeout(() => { try { window.show('#freight-quotes'); } catch (_) {} }, 1500);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
