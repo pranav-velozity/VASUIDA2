@@ -20957,7 +20957,8 @@ function d2dInvoiceLines(b, rule) {
   const gstFree = Number(rule.invoice_gst_free) !== 0;
   const charges = (() => { try { return bookingRoutes._internals.CHARGES.invoiceLines(b.client_id, b.id, gstFree); } catch (_) { return []; } })();
   // The two Australian import fees, per shipment, at the client's rate (0 on the card = not billed).
-  const fee = (code, label) => { const r = rateFor(b.client_id, code, 0); return r > 0 ? [{ description: `${label} — ${b.ref}`, unit_label: 'shipment', rate: r, quantity: 1, total: r, gst_free: gstFree ? 1 : 0, service_code: code, pass_through: PASS_THROUGH_CODES.has(code) ? 1 : 0 }] : []; };
+  const quoted = (code) => lines.find(l => l.key === code);   // the quote already carried this fee: invoice it as quoted, not from the card again
+  const fee = (code, label) => { const q = quoted(code); if (q) return [{ description: `${label} — ${b.ref}`, unit_label: 'shipment', rate: Number(q.amount) || 0, quantity: 1, total: Number(q.amount) || 0, gst_free: gstFree ? 1 : 0, service_code: code, pass_through: 1 }]; const r = rateFor(b.client_id, code, 0); return r > 0 ? [{ description: `${label} — ${b.ref}`, unit_label: 'shipment', rate: r, quantity: 1, total: r, gst_free: gstFree ? 1 : 0, service_code: code, pass_through: PASS_THROUGH_CODES.has(code) ? 1 : 0 }] : []; };
   // Import GST on the goods: 10% of the goods value (the client's purchase price, USD), a pass-through, so GST-free
   // itself. The value is what Finance typed on the booking, else the catalogue's customs-value estimate.
   const gv = goodsValueOf(b); const gstLine = gv > 0 ? [{ description: `Import GST — 10% of goods value USD ${gv.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — ${b.ref}`, unit_label: 'disbursement', rate: Math.round(gv * 0.10 * 100) / 100, quantity: 1, total: Math.round(gv * 0.10 * 100) / 100, gst_free: 1, goods_value: gv, pass_through: 1 }] : [];

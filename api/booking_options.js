@@ -172,13 +172,18 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
     const raw = Math.max(kg * perKg, units * perUnit);
     const service = r0(Math.min(Math.max(raw, Number(rule.service_min_usd) || 0), Number(rule.service_cap_usd) > 0 ? Number(rule.service_cap_usd) : Infinity));
     const d2d = r0(cost * (1 + markup / 100));
-    const price = d2d + service;
+    // the two Australian import fees, at the client's card rate, passed through at cost (0 on the card = not quoted)
+    const feeOf = (code) => { try { const r = db.prepare('SELECT rate FROM client_rate WHERE client_id = ? AND service_code = ?').get(b.client_id, code); return r && Number(r.rate) > 0 ? r0(Number(r.rate)) : 0; } catch (_) { return 0; } };
+    const fees = [['quarantine_processing', 'Quarantine processing', feeOf('quarantine_processing')], ['declaration_processing', 'Declaration processing', feeOf('declaration_processing')]].filter(f => f[2] > 0).map(([key, label, amount]) => ({ key, label, amount, note: 'paid on your behalf, at cost', pass_through: true }));
+    const feeTotal = fees.reduce((a, f) => a + f.amount, 0);
+    const price = d2d + service + feeTotal;
     const basisNote = kg * perKg >= units * perUnit ? `${kg.toLocaleString()} ${m0 === 'Air' ? 'chargeable kg' : 'kg'} × ${perKg}` : `${units.toLocaleString()} units × ${perUnit}`;
     const lines = [
       { key: 'door_to_door', label: 'Door to door, all inclusive', amount: d2d, note: `pickup, export clearance, ${m0 === 'Air' ? 'airline' : 'carrier'} at published rate, import clearance, delivery` },
       { key: 'service', label: 'VelOzity service charge', amount: service, note: `${basisNote}${raw < (Number(rule.service_min_usd) || 0) ? ' (floor)' : ''}${Number(rule.service_cap_usd) > 0 && raw > Number(rule.service_cap_usd) ? ' (cap)' : ''}` },
+      ...fees,
     ];
-    const m = price > 0 ? Math.round((price - cost) / price * 1000) / 10 : 0;
+    const m = price > 0 ? Math.round((price - cost - feeTotal) / price * 1000) / 10 : 0;   // the fees are at cost: no margin in them
     return { price, lines, margin_pct: m };
   }
   function price(client, b, body, who) {
@@ -194,7 +199,7 @@ module.exports = function ({ db, log, getAnthropic, RULE, now, id, num, str, J, 
         // the override: both lines typed by VelOzity with a reason (a revision, a match, a concession) — the computed figures stay in the note so the change is readable later
         const ov = x.override && typeof x.override === 'object' ? x.override : null;
         if (ov) { const d = num(ov.door_to_door), sv = num(ov.service); if (d == null || d < 0 || sv == null || sv < 0) { errs.push(`${o.label}: the override needs a door-to-door amount and a service charge`); continue; } if (!str(ov.reason)) { errs.push(`${o.label}: an override needs a reason`); continue; }
-          const cost = L.reduce((a, l) => a + (Number(l.amount) || 0), 0); amt = r0(d) + r0(sv); lines = [{ ...R.lines[0], amount: r0(d), note: (R.lines[0].note || '') + (r0(d) !== R.lines[0].amount ? ` · set to ${r0(d)} (computed ${R.lines[0].amount})` : '') }, { ...R.lines[1], amount: r0(sv), note: (R.lines[1].note || '') + (r0(sv) !== R.lines[1].amount ? ` · set to ${r0(sv)} (computed ${R.lines[1].amount})` : '') }]; m = amt > 0 ? Math.round((amt - cost) / amt * 1000) / 10 : 0; o._override_reason = str(ov.reason).slice(0, 300); }
+          const cost = L.reduce((a, l) => a + (Number(l.amount) || 0), 0); const feeL = R.lines.slice(2); amt = r0(d) + r0(sv) + feeL.reduce((a, l) => a + (Number(l.amount) || 0), 0); lines = [{ ...R.lines[0], amount: r0(d), note: (R.lines[0].note || '') + (r0(d) !== R.lines[0].amount ? ` · set to ${r0(d)} (computed ${R.lines[0].amount})` : '') }, { ...R.lines[1], amount: r0(sv), note: (R.lines[1].note || '') + (r0(sv) !== R.lines[1].amount ? ` · set to ${r0(sv)} (computed ${R.lines[1].amount})` : '') }, ...feeL]; m = amt > 0 ? Math.round((amt - cost - feeL.reduce((a, l) => a + (Number(l.amount) || 0), 0)) / amt * 1000) / 10 : 0; o._override_reason = str(ov.reason).slice(0, 300); }
         else { amt = R.price; lines = R.lines; m = R.margin_pct; } }
       else { m = num(x.margin_pct) != null ? num(x.margin_pct) : (o.margin_pct != null ? o.margin_pct : dflt); if (o.cost_amount == null) { errs.push(`${o.label}: no cost to price from`); continue; } const L = o.cost_legs_list.length ? o.cost_legs_list : [{ key: 'carriage', amount: o.cost_amount }]; const bl = basisFromLegs(b.mode, L, m, fee); amt = bl.price; lines = bl.lines; }
       const hold = x.hold != null ? (x.hold ? 1 : 0) : (o.hold ? 1 : 0);
