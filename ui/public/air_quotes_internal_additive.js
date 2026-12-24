@@ -268,6 +268,7 @@
 
   // Registered with the menu's owner: VelOzity only, and only once the internal endpoint has answered
   // (_on) — an authorisation failure switches it off rather than removing it.
+  window._aqi = Object.assign(window._aqi || {}, { open: (tab) => open(tab) });
   function injectNav() { if (window.pinpointNav) window.pinpointNav.register({ id: 'nav-aqi', label: 'Quote Review', href: '#air-quote-review', internalOnly: true, when: () => _on, onClick: () => open() }); }
 
   function paintNav() {
