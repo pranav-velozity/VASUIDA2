@@ -961,7 +961,67 @@ function renderInvoiceEditor(inv){
   const mainL=lines.filter(l=>!l.gst_free&&!l.is_misc);
   const custL=lines.filter(l=>l.gst_free&&!l.is_misc);
   const miscL=lines.filter(l=>l.is_misc);
-  const isMisc=type==='MISC';
+  const isMisc=type==='MISC';const isD2D=type==='D2D';
+  if(isD2D){
+    // door to door: VelOzity's lines, then what was paid on the client's behalf at cost (pass_through); each line can be moved
+    const svc=lines.filter(l=>!l.pass_through&&!l.is_misc),pt=lines.filter(l=>l.pass_through&&!l.is_misc);
+    window._finCurrentLines=[...svc,...pt].map(l=>({...l}));
+    const who=(_finState.clientName||window.pinpointClient||'the client');
+    const row=(l,idx)=>`<tr><td style="padding:4px 6px;"><input class="fin-input" style="font-size:11px;" data-field="desc" data-idx="${idx}" value="${esc(l.description)}" oninput="window._finLCh(${idx})"/></td><td style="padding:4px 6px;"><input class="fin-input" style="width:65px;text-align:right;" data-field="rate" data-idx="${idx}" value="${l.rate||0}" oninput="window._finLCh(${idx})"/></td><td style="padding:4px 6px;"><input class="fin-input" style="width:55px;text-align:right;" data-field="qty" data-idx="${idx}" value="${l.quantity||0}" oninput="window._finLCh(${idx})"/></td><td style="text-align:right;padding:6px 8px;"><span id="flt-${idx}" style="font-size:11px;font-weight:600;">${fmtUSD(l.total)}</span></td><td style="padding:4px 6px;white-space:nowrap;font-size:10px;color:${MID};"><label title="GST-free"><input type="checkbox" ${l.gst_free?'checked':''} onchange="window._finLFlag(${idx},'gst_free',this.checked)"> GST-free</label> <button title="${l.pass_through?'Move to VelOzity services':'Move to paid on behalf'}" onclick="window._finLFlag(${idx},'pass_through',${l.pass_through?'false':'true'})" style="background:none;border:.5px solid rgba(0,0,0,.12);border-radius:6px;padding:2px 6px;cursor:pointer;font-size:10px;">${l.pass_through?'↑':'↓'}</button> <button title="Remove" onclick="window._finLDel(${idx})" style="background:none;border:none;color:${LIGHT};cursor:pointer;">✕</button></td></tr>`;
+    const band=(t)=>`<tr><td colspan="5" style="font-size:9px;color:${LIGHT};text-transform:uppercase;padding:5px 8px;background:${BG};border-top:0.5px solid rgba(0,0,0,0.05);">${t}</td></tr>`;
+    const sub=Math.round(window._finCurrentLines.filter(l=>!l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0)*100)/100,cus=window._finCurrentLines.filter(l=>l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0),gst=Math.round(sub*0.1*100)/100;
+    const svcT=svc.reduce((s,l)=>s+(parseFloat(l.total)||0),0),ptT=pt.reduce((s,l)=>s+(parseFloat(l.total)||0),0);
+    openPanel(`
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
+      <div><div style="font-size:15px;font-weight:700;color:${DARK};">${typeIcon(type)} Door-to-door invoice</div><div style="font-size:11px;color:${LIGHT};">${esc(inv.ref_number||'')}${inv.booking_id?' · booking':''}</div></div>
+      <button onclick="window._finClosePanel()" style="width:28px;height:28px;border-radius:8px;border:none;background:${BG};color:${MID};font-size:14px;cursor:pointer;">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr auto;gap:10px;margin-bottom:14px;">
+      <div><span class="fin-label">Reference</span><input id="fin-inv-ref" class="fin-input" style="font-weight:600;" value="${esc(inv.ref_number||'')}"/></div>
+      <div><span class="fin-label">Status</span><select id="fin-inv-status" class="fin-input" style="width:110px;">${['draft','sent','paid','overdue'].map(s=>`<option value="${s}" ${s===inv.status?'selected':''}>${s[0].toUpperCase()+s.slice(1)}</option>`).join('')}</select></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
+      <div><span class="fin-label">Invoice Date</span><input id="fin-inv-date" type="date" class="fin-input" value="${safeDate(inv.invoice_date)||isoToday()}"/></div>
+      <div><span class="fin-label">Due Date</span><input id="fin-inv-due" type="date" class="fin-input" value="${safeDate(inv.due_date)||addDays(isoToday(),7)}"/></div>
+    </div>
+    <span class="fin-label">Line Items</span>
+    <div style="border:0.5px solid rgba(0,0,0,0.08);border-radius:10px;overflow:hidden;margin-bottom:8px;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead style="background:${BG};"><tr style="font-size:9px;font-weight:600;color:${LIGHT};text-transform:uppercase;"><th>Description</th><th>Rate</th><th>Qty</th><th style="text-align:right">Total</th><th></th></tr></thead>
+        <tbody>
+          ${band('VelOzity services')}${svc.map((l,i)=>row(l,i)).join('')}
+          <tr><td colspan="5" style="padding:4px 8px;"><button class="fin-btn fin-btn-ghost" style="font-size:10.5px;padding:3px 9px;" onclick="window._finAddLineD2D(false)">+ service line</button></td></tr>
+          ${band('Paid on behalf of '+esc(who)+' · at cost')}${pt.map((l,i)=>row(l,svc.length+i)).join('')}
+          <tr><td colspan="5" style="padding:4px 8px;"><button class="fin-btn fin-btn-ghost" style="font-size:10.5px;padding:3px 9px;" onclick="window._finAddLineD2D(true)">+ paid on behalf (GST, customs, fees)</button></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div style="font-size:10.5px;color:${LIGHT};margin-bottom:12px;">↓ / ↑ moves a line between the two groups. GST-free: no GST added on that line (pass-through lines usually are).</div>
+    <div style="background:${BG};border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:4px;"><span>VelOzity services</span><span>${fmtUSD(svcT)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:8px;"><span>Paid on behalf of ${esc(who)}</span><span>${fmtUSD(ptT)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:4px;"><span>Subtotal (taxable)</span><span id="ft-sub">${fmtUSD(sub)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:4px;"><span>GST (10%)</span><span id="ft-gst">${fmtUSD(gst)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:8px;"><span>GST-free</span><span id="ft-cus">${fmtUSD(cus)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;color:${DARK};border-top:0.5px solid rgba(0,0,0,0.08);padding-top:8px;"><span>Total Payable</span><span id="ft-tot">${fmtUSD(Math.round((sub+gst+cus)*100)/100)}</span></div>
+    </div>
+    <span class="fin-label">Notes</span>
+    <textarea id="fin-inv-notes" class="fin-input" rows="2" style="resize:vertical;margin-bottom:16px;">${esc(inv.notes||'')}</textarea>
+    <div style="display:flex;gap:8px;">
+      <button class="fin-btn fin-btn-primary" style="flex:1;" onclick="window._finSaveInv('${inv.id}','D2D','${safeDate(inv.week_start)}')">Save Changes</button>
+      ${inv.status==='draft'?`<button class="fin-btn" style="background:${BRAND};color:#fff;border:0;" onclick="window._finSendInvoice('${inv.id}','${esc(inv.ref_number||'')}','draft')">Send to client</button>`:''}
+      <button class="fin-btn fin-btn-ghost" onclick="window._finDownloadPDF('${inv.id}','${esc(inv.ref_number||'')}')">⬇ PDF</button>
+      <button class="fin-btn fin-btn-ghost" onclick="window._finClosePanel()">Cancel</button>
+    </div>
+    <div style="margin-top:12px;text-align:center;"><button onclick="window._finDelInv('${inv.id}')" style="background:none;border:none;color:${LIGHT};font-size:11px;cursor:pointer;">Delete invoice</button></div>`);
+    const rerender=()=>{const L=window._finCurrentLines;renderInvoiceEditor({...inv,lines:L});};
+    window._finLCh=function(idx){const L=window._finCurrentLines;const g=(f)=>document.querySelector(`[data-idx="${idx}"][data-field="${f}"]`);if(g('desc'))L[idx].description=g('desc').value;const rate=parseFloat(g('rate')?.value||0),qty=parseFloat(g('qty')?.value||0);L[idx].rate=rate;L[idx].quantity=qty;L[idx].total=Math.round(rate*qty*100)/100;const t=el('flt-'+idx);if(t)t.textContent=fmtUSD(L[idx].total);
+      const sub=Math.round(L.filter(l=>!l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0)*100)/100,cus=L.filter(l=>l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0),gst=Math.round(sub*0.1*100)/100;if(el('ft-sub'))el('ft-sub').textContent=fmtUSD(sub);if(el('ft-gst'))el('ft-gst').textContent=fmtUSD(gst);if(el('ft-cus'))el('ft-cus').textContent=fmtUSD(cus);if(el('ft-tot'))el('ft-tot').textContent=fmtUSD(Math.round((sub+gst+cus)*100)/100);};
+    window._finLFlag=function(idx,k,v){const L=window._finCurrentLines;L[idx][k]=v?1:0;if(k==='pass_through'&&v)L[idx].gst_free=1;rerender();};
+    window._finLDel=function(idx){window._finCurrentLines.splice(idx,1);rerender();};
+    window._finAddLineD2D=function(pt){window._finCurrentLines.push({description:'',unit_label:pt?'disbursement':'shipment',rate:0,quantity:1,total:0,gst_free:pt?1:0,is_misc:0,pass_through:pt?1:0});rerender();};
+    return;
+  }
   if(isMisc){
     // MISC: free-typed lines are the main lines; one optional GST-free (customs) line; no "Miscellaneous" sub-section
     while(mainL.length<4)mainL.push({description:'',unit_label:'',rate:0,quantity:0,total:0,gst_free:0,is_misc:0});
@@ -1066,6 +1126,12 @@ function renderInvoiceEditor(inv){
 window._finSaveInv=async function(id,type,weekStart){
   const L=window._finCurrentLines||[],ws=safeDate(weekStart)||_finState.week;
   let mL=L.filter(l=>!l.gst_free&&!l.is_misc),cL=L.filter(l=>l.gst_free&&!l.is_misc);const xL=L.filter(l=>l.is_misc&&l.description);
+  if(type==='D2D'){ // keep the editor's order and the pass-through flag; drop empty lines
+    const keep=L.filter(l=>(l.description||'').trim()||parseFloat(l.total)||0);const customs=keep.filter(l=>l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0);
+    const payload={invoice_date:el('fin-inv-date')?.value||isoToday(),due_date:el('fin-inv-due')?.value||'',status:el('fin-inv-status')?.value||'draft',notes:el('fin-inv-notes')?.value||'',customs,misc_total:0,ref_override:el('fin-inv-ref')?.value?.trim()||'',lines:keep.map(l=>({description:l.description,unit_label:l.unit_label||'',rate:parseFloat(l.rate)||0,quantity:parseFloat(l.quantity)||0,total:parseFloat(l.total)||0,gst_free:l.gst_free?1:0,is_misc:0,pass_through:l.pass_through?1:0}))};
+    try{await api(`/finance/invoices/${id}`,{method:'PATCH',body:JSON.stringify(payload)});_finState.invoices=await api('/finance/invoices');window._finClosePanel();renderInvoiceGrid();renderInvoiceTable();renderKPIs();}catch(e){alert('Save failed: '+e.message);}
+    return;
+  }
   if(type==='MISC'){ // drop untouched padding rows; keep the customs line only when it carries an amount
     mL=mL.filter(l=>(l.description||'').trim()||parseFloat(l.total)||0);
     cL=cL.filter(l=>parseFloat(l.total)||0);

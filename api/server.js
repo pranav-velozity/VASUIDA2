@@ -7591,8 +7591,8 @@ app.patch('/finance/invoices/:id', authenticateRequest, requireRole(['admin']), 
     if (lines) {
       db.prepare('DELETE FROM fin_invoice_lines WHERE invoice_id = ?').run(inv.id);
       lines.forEach((l, i) => {
-        db.prepare(`INSERT INTO fin_invoice_lines (id,invoice_id,sort_order,description,unit_label,rate,quantity,total,gst_free,is_misc)
-          VALUES (?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), inv.id, i, l.description||'', l.unit_label||'', parseFloat(l.rate)||0, parseFloat(l.quantity)||0, parseFloat(l.total)||0, l.gst_free?1:0, l.is_misc?1:0);
+        db.prepare(`INSERT INTO fin_invoice_lines (id,invoice_id,sort_order,description,unit_label,rate,quantity,total,gst_free,is_misc,pass_through)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), inv.id, i, l.description||'', l.unit_label||'', parseFloat(l.rate)||0, parseFloat(l.quantity)||0, parseFloat(l.total)||0, l.gst_free?1:0, l.is_misc?1:0, l.pass_through?1:0);
       });
       const subtotal = lines.filter(l=>!l.gst_free).reduce((s, l) => s + (parseFloat(l.total)||0), 0);
       const gst = Math.round(subtotal * 0.10 * 100) / 100;
@@ -20945,9 +20945,13 @@ app.get('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['admi
 function d2dInvoiceLines(b, rule) {
   const opt = (b.options || []).find(o => o.accepted) || (b.options || []).find(o => o.recommended) || (b.options || [])[0];
   const lines = (opt && opt.price_lines_list) || (b.price_lines_list && b.price_lines_list.lines) || [];
-  let d2d = lines.find(l => l.key === 'door_to_door'); const svc = lines.find(l => l.key === 'service');
-  // A booking priced on the per-leg basis has no door-to-door line: the released price is the one line.
-  if (!d2d) { const amt = Number((opt && opt.price_amount) != null ? opt.price_amount : b.price_amount); if (!(amt > 0)) return null; d2d = { amount: amt }; }
+  let d2d = lines.find(l => l.key === 'door_to_door'); let svc = lines.find(l => l.key === 'service');
+  // A booking priced on the per-leg basis has no door-to-door line: the released price is the one line, and the
+  // VelOzity service charge comes from the client's rules (per kg or per unit, whichever is higher, floor and cap).
+  if (!d2d) { const amt = Number((opt && opt.price_amount) != null ? opt.price_amount : b.price_amount); if (!(amt > 0)) return null; d2d = { amount: amt };
+    if (!svc) { const kg0 = Number(b.weight_kg) || 0; const kg = b.mode === 'Air' ? Math.max(kg0, Math.round((Number(b.cbm) || 0) * 167)) : kg0; const units = Number(b.units) || 0; const perKg = Number(rule.service_per_kg) || 0, perUnit = Number(rule.service_per_unit) || 0;
+      const raw = Math.max(kg * perKg, units * perUnit); const cap = Number(rule.service_cap_usd) > 0 ? Number(rule.service_cap_usd) : Infinity; const amtS = Math.round(Math.min(Math.max(raw, Number(rule.service_min_usd) || 0), cap));
+      if (raw > 0 && amtS > 0) svc = { amount: amtS, note: kg * perKg >= units * perUnit ? `${kg} ${b.mode === 'Air' ? 'chargeable kg' : 'kg'} × ${perKg}` : `${units} units × ${perUnit}` }; } }
   const gstFree = Number(rule.invoice_gst_free) !== 0;
   const charges = (() => { try { return bookingRoutes._internals.CHARGES.invoiceLines(b.client_id, b.id, gstFree); } catch (_) { return []; } })();
   // The two Australian import fees, per shipment, at the client's rate (0 on the card = not billed).
@@ -20984,8 +20988,10 @@ function draftD2DInvoice(client, bookingId, why) {
 function makeBookingInvoice(client, b, rule, type, lines, meta, notes, verb) {
   const BI = bookingRoutes._internals; const today = new Date().toISOString().slice(0, 10); const terms = Number(rule.payment_terms_days) || 0;
   const due = new Date(Date.now() + terms * 86400000).toISOString().slice(0, 10); const week = b.week_start || today;
-  const n = db.prepare('SELECT COUNT(*) n FROM fin_invoices WHERE type = ? AND week_start = ? AND client_id = ?').get(type, week, client).n;
-  const ref = genInvoiceRef(type, week, n); const id = uuidv4();
+  // Per-booking documents carry the booking's number: VOZ_SHB_D2D_2612-001 (a second issue adds -2); the GST advice VOZ_SHB_GSTADV_2612-001.
+  const nb = db.prepare('SELECT COUNT(*) n FROM fin_invoices WHERE type = ? AND booking_id = ? AND client_id = ?').get(type, b.id, client).n;
+  const code = clientInvoiceCode(client); const bref = String(b.ref || b.id).toUpperCase().replace(new RegExp('^' + code + '-'), '');
+  const ref = `VOZ_${code}_${type === 'GST' ? 'GSTADV' : type}_${bref}${nb ? '-' + (nb + 1) : ''}`; const id = uuidv4();
   const taxable = lines.filter(l => !l.gst_free).reduce((a, l) => a + (Number(l.total) || 0), 0); const subtotal = Math.round(lines.reduce((a, l) => a + (Number(l.total) || 0), 0) * 100) / 100;
   const gst = Math.round(taxable * 0.10 * 100) / 100; const total = Math.round((subtotal + gst) * 100) / 100;
   db.prepare(`INSERT INTO fin_invoices (id, client_id, type, week_start, ref_number, status, invoice_date, due_date, subtotal, gst, customs, misc_total, total, notes, booking_id, booking_ref, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
