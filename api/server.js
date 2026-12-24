@@ -20945,8 +20945,9 @@ app.get('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['admi
 function d2dInvoiceLines(b, rule) {
   const opt = (b.options || []).find(o => o.accepted) || (b.options || []).find(o => o.recommended) || (b.options || [])[0];
   const lines = (opt && opt.price_lines_list) || (b.price_lines_list && b.price_lines_list.lines) || [];
-  const d2d = lines.find(l => l.key === 'door_to_door'), svc = lines.find(l => l.key === 'service');
-  if (!d2d) return null;   // not a door-to-door priced booking
+  let d2d = lines.find(l => l.key === 'door_to_door'); const svc = lines.find(l => l.key === 'service');
+  // A booking priced on the per-leg basis has no door-to-door line: the released price is the one line.
+  if (!d2d) { const amt = Number((opt && opt.price_amount) != null ? opt.price_amount : b.price_amount); if (!(amt > 0)) return null; d2d = { amount: amt }; }
   const gstFree = Number(rule.invoice_gst_free) !== 0;
   const charges = (() => { try { return bookingRoutes._internals.CHARGES.invoiceLines(b.client_id, b.id, gstFree); } catch (_) { return []; } })();
   // The two Australian import fees, per shipment, at the client's rate (0 on the card = not billed).
