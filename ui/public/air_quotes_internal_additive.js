@@ -939,7 +939,7 @@
           <div class="aqi-tabs">
             <button data-qtab="bookings">Bookings</button>
             <button data-qtab="air">Air quotes</button>
-            <button data-qtab="sea">Sea quotes</button>
+            <button data-qtab="sea">Sea</button>
             <button data-qtab="requests">Requests</button>
           </div>
           <button class="aqi-x" id="aqi-close">&times;</button>
@@ -985,6 +985,7 @@
 
   function paintSea() {
     const body = el('aqi-body'); if (!body || !_sea) return;
+    if (window._seaQuotes && window._seaQuotes.reviewBlock) { setTimeout(() => { if (_qtab !== 'sea') return; const b = el('aqi-body'); if (!b || el('sea-review-block')) return; const h = document.createElement('div'); h.id = 'sea-review-block'; b.insertAdjacentElement('afterbegin', h); window._seaQuotes.reviewBlock(h); }, 0); }
     const s = _sea.summary || {}, rows = _sea.quotes || [];
     const wk = (ws) => { // ISO week, so a row ties to the week everyone quotes
       const d = new Date(ws + 'T00:00:00Z'); const day = (d.getUTCDay() + 6) % 7;

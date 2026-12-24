@@ -145,6 +145,7 @@
              -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);}
       /* Wide enough for the quote table without horizontal scroll; the form stays
          comfortable inside it. */
+      .aq-modal.aq-wide{width:min(1480px,100%)}
       .aq-modal{background:#fff;border-radius:16px;width:min(1200px,100%);padding:24px 28px 28px;
                 box-shadow:0 18px 60px rgba(0,0,0,.22);}
       .aq-x{background:none;border:0;font-size:22px;line-height:1;color:${LIGHT};cursor:pointer;padding:0 2px;}
@@ -446,9 +447,12 @@
       <div id="aq-mmsg"></div>`;
   }
 
+  const seaOn = () => !!(window._seaQuotes && window._seaQuotes.shown());
   function paintModal() {
     const b = el('aq-body'); if (!b) return;
     const awaiting = (_data && _data.awaiting_approval) || 0;
+    const modal = document.querySelector('.aq-modal'); if (modal) modal.classList.toggle('aq-wide', _view === 'sea');
+    if (_view === 'sea') { b.innerHTML = ''; document.querySelectorAll('[data-tab]').forEach(t => { const on = t.getAttribute('data-tab') === 'sea'; t.style.color = on ? '#fff' : MID; t.style.background = on ? DARK : '#fff'; }); if (window._seaQuotes) window._seaQuotes.mountInto(b, { force: true }); return; }
     b.innerHTML = _view === 'form' ? formHtml() : quotesHtml();
 
     document.querySelectorAll('[data-tab]').forEach(t => {
@@ -541,13 +545,14 @@
     o.addEventListener('click', e => { if (e.target === o) closeModal(); });
     o.innerHTML = `<div class="aq-modal">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;">
-        <div><div style="font-size:15px;font-weight:700;color:${DARK};">Air freight quotes</div>
-          <div class="aq-s">Request, track and approve &mdash; all weeks</div></div>
+        <div><div style="font-size:15px;font-weight:700;color:${DARK};">Freight quotes</div>
+          <div class="aq-s">Air: request, track and approve &mdash; all weeks. Sea: choose the week's sailing.</div></div>
         <button class="aq-x" id="aq-close">&times;</button>
       </div>
       <div class="aq-tabs">
         <button class="aq-tab" data-tab="form">New request</button>
         <button class="aq-tab" data-tab="quotes">Quotes<span id="aq-tabbadge"></span></button>
+        ${seaOn() ? `<button class="aq-tab" data-tab="sea">Sea</button>` : ''}
       </div>
       <div id="aq-body"></div>
     </div>`;
@@ -565,6 +570,7 @@
     paintModal();
     load().then(() => { if (document.querySelector('.aq-ov')) paintModal(); });
   }
+  window._aq = Object.assign(window._aq || {}, { open: (tab) => { if (!document.querySelector('.aq-ov')) openModal(); if (tab) { _view = tab; paintModal(); } }, close: () => closeModal() });
 
   // ── load / gate ──
   async function load() {
