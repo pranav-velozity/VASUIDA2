@@ -7627,6 +7627,8 @@ app.delete('/finance/invoices/:id', authenticateRequest, requireRole(['admin']),
     const own = db.prepare('SELECT id FROM fin_invoices WHERE id = ? AND client_id = ?')
                   .get(req.params.id, curClient());
     if (!own) return res.status(404).json({ error: 'Not found' });
+    // a booking charge tied to this invoice comes free again, so the next draft picks it up
+    try { db.prepare('UPDATE booking_charge SET invoice_id = NULL WHERE invoice_id = ?').run(own.id); } catch (_) {}
     db.prepare('DELETE FROM fin_invoice_lines WHERE invoice_id = ?').run(req.params.id);
     db.prepare('DELETE FROM fin_invoices WHERE id = ?').run(req.params.id);
     res.json({ ok: true });
