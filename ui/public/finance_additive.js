@@ -922,6 +922,23 @@ function renderInvoiceTable(){
 window._finCreateInvoice=async function(type,weekStart){
   const ws=safeDate(weekStart)||_finState.week;
   openPanel(`<div style="padding:20px;color:${LIGHT};font-size:12px;">Loading ${type} data…</div>`);
+  // Door to door is invoiced per booking, not per week: list the bookings, draft from each
+  if(type==='D2D'){
+    try{
+      const bs=await api('/bookings?limit=60'); const list=(Array.isArray(bs)?bs:(bs.bookings||[])).filter(b=>['released','delivered','closed','completed'].includes(String(b.status||''))||b.delivered_at||(b.actual&&b.actual.delivered));
+      const invs=_finState.invoices.filter(i=>i.type==='D2D'); const byB=Object.fromEntries(invs.map(i=>[i.booking_id,i]));
+      openPanel(`<div style="padding:18px 20px;">
+        <div style="font-size:13px;font-weight:600;color:${DARK};">Door-to-door invoices</div>
+        <div style="font-size:10.5px;color:${LIGHT};margin:3px 0 12px;">One per booking. A draft is made when the booking is delivered; open the booking to set the goods value (Import GST), check the charges and send it.</div>
+        ${list.length?list.map(b=>{const i=byB[b.id];const del=(b.actual&&b.actual.delivered)||b.delivered_at||'';return`<div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-top:.5px solid rgba(0,0,0,.06);font-size:12px;">
+          <div style="flex:1;"><b>${esc(b.ref)}</b> <span style="color:${MID};">· ${esc(b.status||'')}${del?' · delivered '+fmtDate(String(del).slice(0,10)):''}</span></div>
+          <div style="color:${MID};font-size:11px;">${i?statusBadge(i.status)+' '+fmtUSD(i.total):'no invoice'}</div>
+          ${i?`<button class="fin-btn fin-btn-ghost" style="font-size:10.5px;padding:4px 10px;" onclick="window._finEditInvoice('${i.id}')">Edit lines</button>`:''}
+          <button class="fin-btn" style="font-size:10.5px;padding:4px 10px;background:${BRAND};color:#fff;border:0;" onclick="location.hash='#bookings/${b.id}'">${i?'Open booking':'Draft from booking'}</button></div>`;}).join(''):`<div style="font-size:11px;color:${LIGHT};">No released or delivered bookings.</div>`}
+      </div>`);
+    }catch(e){openPanel(`<div style="padding:20px;color:${BRAND};">Error: ${esc(e.message)}</div>`);}
+    return;
+  }
   try{
     const pf=await api(`/finance/prefill/${type}/${ws}`);
     renderInvoiceEditor({id:null,type,week_start:ws,invoice_date:isoToday(),due_date:addDays(isoToday(),type==='VAS'?30:7),status:'draft',notes:pf.notes||'',subtotal:pf.subtotal||0,gst:pf.gst||0,customs:pf.customs||0,misc_total:0,total:pf.total||0,lines:pf.lines||[]});
