@@ -925,16 +925,19 @@ window._finCreateInvoice=async function(type,weekStart){
   // Door to door is invoiced per booking, not per week: list the bookings, draft from each
   if(type==='D2D'){
     try{
-      const bs=await api('/bookings?limit=60'); const list=(Array.isArray(bs)?bs:(bs.bookings||[])).filter(b=>!['draft','requested','quoted','cancelled','void'].includes(String(b.status||'')));
-      const invs=_finState.invoices.filter(i=>i.type==='D2D'); const byB=Object.fromEntries(invs.map(i=>[i.booking_id,i]));
+      const bs=await api('/bookings?limit=60'); const list=(Array.isArray(bs)?bs:(bs.bookings||[])).filter(b=>!['draft','requested','quoted','cancelled','void'].includes(String(b.status||''))).slice(0,20);
+      const info=await Promise.all(list.map(async b=>{try{return await api(`/finance/bookings/${b.id}/invoice`);}catch(e){return null;}}));
+      const openBooking=(id)=>{window._finClosePanel();if(typeof window.show==='function')window.show('#bookings/'+id);else location.hash='#bookings/'+id;};
+      window._finD2DOpen=openBooking;
+      window._finD2DDraft=async function(id){try{await api(`/finance/bookings/${id}/invoice`,{method:'POST',body:'{}'});_finState.invoices=await api('/finance/invoices');renderInvoiceGrid();renderInvoiceTable();window._finCreateInvoice('D2D',ws);}catch(e){alert('Could not draft: '+e.message);}};
       openPanel(`<div style="padding:18px 20px;">
         <div style="font-size:13px;font-weight:600;color:${DARK};">Door-to-door invoices</div>
         <div style="font-size:10.5px;color:${LIGHT};margin:3px 0 12px;">One per booking. A draft is made when the booking is delivered; open the booking to set the goods value (Import GST), check the charges and send it.</div>
-        ${list.length?list.map(b=>{const i=byB[b.id];const del=(b.actual&&b.actual.delivered)||b.delivered_at||'';return`<div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-top:.5px solid rgba(0,0,0,.06);font-size:12px;">
-          <div style="flex:1;"><b>${esc(b.ref)}</b> <span style="color:${MID};">· ${esc(b.status||'')}${del?' · delivered '+fmtDate(String(del).slice(0,10)):''}</span></div>
+        ${list.length?list.map((b,k)=>{const inf=info[k];const invs=(inf&&inf.invoices)||[];const i=invs[invs.length-1];const del=inf&&inf.booking&&inf.booking.delivered;return`<div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-top:.5px solid rgba(0,0,0,.06);font-size:12px;">
+          <div style="flex:1;"><b>${esc(b.ref)}</b> <span style="color:${MID};">· ${esc(b.status||'')}${del?' · delivered':''}</span></div>
           <div style="color:${MID};font-size:11px;">${i?statusBadge(i.status)+' '+fmtUSD(i.total):'no invoice'}</div>
-          ${i?`<button class="fin-btn fin-btn-ghost" style="font-size:10.5px;padding:4px 10px;" onclick="window._finEditInvoice('${i.id}')">Edit lines</button>`:''}
-          <button class="fin-btn" style="font-size:10.5px;padding:4px 10px;background:${BRAND};color:#fff;border:0;" onclick="location.hash='#bookings/${b.id}'">${i?'Open booking':'Draft from booking'}</button></div>`;}).join(''):`<div style="font-size:11px;color:${LIGHT};">No confirmed bookings yet.</div>`}
+          ${i?`<button class="fin-btn fin-btn-ghost" style="font-size:10.5px;padding:4px 10px;" onclick="window._finEditInvoice('${i.id}')">Edit lines</button>`:(del?`<button class="fin-btn fin-btn-ghost" style="font-size:10.5px;padding:4px 10px;" onclick="window._finD2DDraft('${b.id}')">Draft now</button>`:'')}
+          <button class="fin-btn" style="font-size:10.5px;padding:4px 10px;background:${BRAND};color:#fff;border:0;" onclick="window._finD2DOpen('${b.id}')">Open booking</button></div>`;}).join(''):`<div style="font-size:11px;color:${LIGHT};">No confirmed bookings yet.</div>`}
       </div>`);
     }catch(e){openPanel(`<div style="padding:20px;color:${BRAND};">Error: ${esc(e.message)}</div>`);}
     return;
