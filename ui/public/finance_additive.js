@@ -998,8 +998,8 @@ function renderInvoiceEditor(inv){
     </div>
     <div style="font-size:10.5px;color:${LIGHT};margin-bottom:12px;">↓ / ↑ moves a line between the two groups. GST-free: no GST added on that line (pass-through lines usually are).</div>
     <div style="background:${BG};border-radius:10px;padding:12px 14px;margin-bottom:14px;">
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:4px;"><span>VelOzity services</span><span>${fmtUSD(svcT)}</span></div>
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:8px;"><span>Paid on behalf of ${esc(who)}</span><span>${fmtUSD(ptT)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:4px;"><span>VelOzity services</span><span id="ft-svc">${fmtUSD(svcT)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:8px;"><span>Paid on behalf of ${esc(who)}</span><span id="ft-pt">${fmtUSD(ptT)}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:4px;"><span>Subtotal (taxable)</span><span id="ft-sub">${fmtUSD(sub)}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:4px;"><span>GST (10%)</span><span id="ft-gst">${fmtUSD(gst)}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:11px;color:${MID};margin-bottom:8px;"><span>GST-free</span><span id="ft-cus">${fmtUSD(cus)}</span></div>
@@ -1016,7 +1016,8 @@ function renderInvoiceEditor(inv){
     <div style="margin-top:12px;text-align:center;"><button onclick="window._finDelInv('${inv.id}')" style="background:none;border:none;color:${LIGHT};font-size:11px;cursor:pointer;">Delete invoice</button></div>`);
     const rerender=()=>{const L=window._finCurrentLines;renderInvoiceEditor({...inv,lines:L});};
     window._finLCh=function(idx){const L=window._finCurrentLines;const g=(f)=>document.querySelector(`[data-idx="${idx}"][data-field="${f}"]`);if(g('desc'))L[idx].description=g('desc').value;const rate=parseFloat(g('rate')?.value||0),qty=parseFloat(g('qty')?.value||0);L[idx].rate=rate;L[idx].quantity=qty;L[idx].total=Math.round(rate*qty*100)/100;const t=el('flt-'+idx);if(t)t.textContent=fmtUSD(L[idx].total);
-      const sub=Math.round(L.filter(l=>!l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0)*100)/100,cus=L.filter(l=>l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0),gst=Math.round(sub*0.1*100)/100;if(el('ft-sub'))el('ft-sub').textContent=fmtUSD(sub);if(el('ft-gst'))el('ft-gst').textContent=fmtUSD(gst);if(el('ft-cus'))el('ft-cus').textContent=fmtUSD(cus);if(el('ft-tot'))el('ft-tot').textContent=fmtUSD(Math.round((sub+gst+cus)*100)/100);};
+      const sub=Math.round(L.filter(l=>!l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0)*100)/100,cus=L.filter(l=>l.gst_free).reduce((s,l)=>s+(parseFloat(l.total)||0),0),gst=Math.round(sub*0.1*100)/100;if(el('ft-sub'))el('ft-sub').textContent=fmtUSD(sub);if(el('ft-gst'))el('ft-gst').textContent=fmtUSD(gst);if(el('ft-cus'))el('ft-cus').textContent=fmtUSD(cus);if(el('ft-tot'))el('ft-tot').textContent=fmtUSD(Math.round((sub+gst+cus)*100)/100);
+      const svcT=L.filter(l=>!l.pass_through).reduce((s,l)=>s+(parseFloat(l.total)||0),0),ptT=L.filter(l=>l.pass_through).reduce((s,l)=>s+(parseFloat(l.total)||0),0);if(el('ft-svc'))el('ft-svc').textContent=fmtUSD(svcT);if(el('ft-pt'))el('ft-pt').textContent=fmtUSD(ptT);};
     window._finLFlag=function(idx,k,v){const L=window._finCurrentLines;L[idx][k]=v?1:0;if(k==='pass_through'&&v)L[idx].gst_free=1;rerender();};
     window._finLDel=function(idx){window._finCurrentLines.splice(idx,1);rerender();};
     window._finAddLineD2D=function(pt){window._finCurrentLines.push({description:'',unit_label:pt?'disbursement':'shipment',rate:0,quantity:1,total:0,gst_free:pt?1:0,is_misc:0,pass_through:pt?1:0});rerender();};
