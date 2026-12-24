@@ -925,7 +925,7 @@ window._finCreateInvoice=async function(type,weekStart){
   // Door to door is invoiced per booking, not per week: list the bookings, draft from each
   if(type==='D2D'){
     try{
-      const bs=await api('/bookings?limit=60'); const list=(Array.isArray(bs)?bs:(bs.bookings||[])).filter(b=>['released','delivered','closed','completed'].includes(String(b.status||''))||b.delivered_at||(b.actual&&b.actual.delivered));
+      const bs=await api('/bookings?limit=60'); const list=(Array.isArray(bs)?bs:(bs.bookings||[])).filter(b=>!['draft','requested','quoted','cancelled','void'].includes(String(b.status||'')));
       const invs=_finState.invoices.filter(i=>i.type==='D2D'); const byB=Object.fromEntries(invs.map(i=>[i.booking_id,i]));
       openPanel(`<div style="padding:18px 20px;">
         <div style="font-size:13px;font-weight:600;color:${DARK};">Door-to-door invoices</div>
@@ -934,7 +934,7 @@ window._finCreateInvoice=async function(type,weekStart){
           <div style="flex:1;"><b>${esc(b.ref)}</b> <span style="color:${MID};">· ${esc(b.status||'')}${del?' · delivered '+fmtDate(String(del).slice(0,10)):''}</span></div>
           <div style="color:${MID};font-size:11px;">${i?statusBadge(i.status)+' '+fmtUSD(i.total):'no invoice'}</div>
           ${i?`<button class="fin-btn fin-btn-ghost" style="font-size:10.5px;padding:4px 10px;" onclick="window._finEditInvoice('${i.id}')">Edit lines</button>`:''}
-          <button class="fin-btn" style="font-size:10.5px;padding:4px 10px;background:${BRAND};color:#fff;border:0;" onclick="location.hash='#bookings/${b.id}'">${i?'Open booking':'Draft from booking'}</button></div>`;}).join(''):`<div style="font-size:11px;color:${LIGHT};">No released or delivered bookings.</div>`}
+          <button class="fin-btn" style="font-size:10.5px;padding:4px 10px;background:${BRAND};color:#fff;border:0;" onclick="location.hash='#bookings/${b.id}'">${i?'Open booking':'Draft from booking'}</button></div>`;}).join(''):`<div style="font-size:11px;color:${LIGHT};">No confirmed bookings yet.</div>`}
       </div>`);
     }catch(e){openPanel(`<div style="padding:20px;color:${BRAND};">Error: ${esc(e.message)}</div>`);}
     return;
