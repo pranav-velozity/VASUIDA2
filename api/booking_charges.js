@@ -121,7 +121,9 @@ module.exports = function ({ db, log, now, id, num, str, RULE, OPTS, event, mail
     event(client, b.id, { ...who, role: 'internal-price' }, b.status, b.status, `charge voided: ${c.label}${str(reason) ? ' — ' + str(reason) : ''}`); return { charge: get(client, cid) };
   }
   // invoice lines for the booking's live charges
-  function invoiceLines(client, bid, gstFree) { return list(client, bid).filter(c => visibleToClient(c) && !c.invoice_id).map(c => ({ description: `Additional charge — ${c.label}${c.description ? ' (' + c.description.slice(0, 80) + ')' : ''}`, unit_label: 'charge', rate: c.amount, quantity: 1, total: c.amount, gst_free: gstFree ? 1 : 0, charge_id: c.id })); }
+  // a charge is spoken for only while its invoice still exists (a deleted draft frees it)
+  const invoiceGone = (id) => { try { return !db.prepare('SELECT 1 FROM fin_invoices WHERE id = ?').get(id); } catch (_) { return false; } };
+  function invoiceLines(client, bid, gstFree) { return list(client, bid).filter(c => visibleToClient(c) && (!c.invoice_id || invoiceGone(c.invoice_id))).map(c => ({ description: `Additional charge — ${c.label}${c.description ? ' (' + c.description.slice(0, 80) + ')' : ''}`, unit_label: 'charge', rate: c.amount, quantity: 1, total: c.amount, gst_free: gstFree ? 1 : 0, charge_id: c.id })); }
 
   function markInvoiced(ids, invoiceId) { const u = db.prepare('UPDATE booking_charge SET invoice_id = ? WHERE id = ?'); for (const i of ids) u.run(invoiceId, i); }
   return { CATEGORIES, list, get, forClient, visibleToClient, add, review, acknowledge, resend, voidCharge, invoiceLines, markInvoiced, label };
