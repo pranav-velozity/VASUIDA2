@@ -21004,7 +21004,7 @@ app.post('/finance/bookings/:id/invoice', authenticateRequest, requireRole(['adm
     const due = new Date(Date.now() + terms * 86400000).toISOString().slice(0, 10);
     const week = b.week_start || today; const out = { invoice: null, gst_advice: null, sent: [] };
     const have = db.prepare("SELECT * FROM fin_invoices WHERE client_id = ? AND booking_id = ? AND type = 'D2D'").get(client, b.id);
-    const mk = (type, lines, meta, notes) => makeBookingInvoice(client, b, rule, type, lines, meta, notes, 'issued');
+    const mk = (type, lines, meta, notes) => makeBookingInvoice(client, b, rule, type, lines, meta, notes, x.as_draft ? 'draft' : 'issued');   // as_draft: keep it a draft to edit lines in Finance before sending
     // 1. the invoice (once per booking; "again" reissues only if the first is still a draft)
     if (!x.gst_only) {
       if (have && have.status !== 'draft') out.invoice = have;
