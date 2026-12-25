@@ -25,6 +25,7 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     client_id TEXT PRIMARY KEY, from_addr TEXT, internal_to TEXT, client_to TEXT, partner_to TEXT, partner_name TEXT,
     updated_by TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
+  for (const col of ['overages_to', 'overages_cc']) { try { db.exec(`ALTER TABLE client_mail ADD COLUMN ${col} TEXT`); } catch (_) {} }
   db.exec(`CREATE TABLE IF NOT EXISTS client_rule (client_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, updated_by TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (client_id, key))`);
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
   // Rules: key → [default, min, max, label, hint]. The margin floor keeps its environment fallback.
@@ -58,6 +59,8 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     delivery_change_fee_usd: [() => 0, 0, 5000, 'Delivery slot change fee', 'Charged to the client (USD, as shown to them) when they ask to move a booked delivery day or window; 0: no fee. Added as an additional charge the moment the change is asked for.', 'USD'],
     // ── Sea freight quotes: the client chooses the sailing (Freight quotes → Sea) ──
     sea_quotes:       [() => 0, 0, 2, 'Sea quotes', '0: off — nothing runs, nothing shows. 1: internal — the partner costs each week, VelOzity sees the page, the client sees nothing. 2: on — the client approves Plan A / B; the approved sailing feeds the plan and the SEA invoice.', '0 off · 1 internal · 2 on'],
+    // ── Overages: units above plan + tolerance, by PO × SKU — the client accepts or rejects (Operations → Overages) ──
+    overages:         [() => 0, 0, 2, 'Overages', '0: off — nothing runs, nothing shows. 1: internal — VelOzity sees the page and the Control Tower row, the client sees nothing, no mail. 2: on — the client decides on Pinpoint or Go, Accept / Reject mail at 06:00 Tue–Fri from Pulse when something new was reported, Friday 10:00 Sydney closes the week (undecided = accepted).', '0 off · 1 internal · 2 on'],
     sea_anchor:       [() => 0, 0, 1, 'Sea quotes anchor', '0: the goods-ready date on each booking. 1: the ex-factory week — every Monday the week “weeks ahead” out is opened and the partner asked to cost it (ICONIC).', '0 goods ready · 1 ex-factory week'],
     sea_lead_days:    [() => 2, 0, 15, 'Sea sailing lead', 'Working days from the anchor (handover Monday or goods ready) to the earliest usable cut-off; a sailing closing before that is shown but not bookable. ICONIC: 4 (Monday → Friday).', 'days'],
     sea_markup_pct:   [() => 12, 0, 100, 'Markup · sea quotes', 'On the carrier’s published container rate, ocean freight only; origin and destination charges stay on the rate card. Overridable per week on the VelOzity view.', '%'],
@@ -117,6 +120,8 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
       else { const e = envFirst(ENV[k]); out[k] = e.value; out.source[k] = e.key ? 'env:' + e.key : 'unset'; if (!e.value) out.missing.push(k); }
     }
     out.partner_name = str(r.partner_name) || null;
+    out.overages_to = str(r.overages_to) || ''; out.source.overages_to = out.overages_to ? 'client' : 'unset';
+    out.overages_cc = str(r.overages_cc) || ''; out.source.overages_cc = out.overages_cc ? 'client' : (out.internal_to ? 'internal' : 'unset');
     out.env_owner = ENV_OWNER();
     return out;
   }
@@ -130,7 +135,7 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
   router.put('/:client', authenticateRequest, requireInternalOrg, writeOpLimiter, auditLog('set_mail_settings'), (req, res) => {
     const client = str(req.params.client).toUpperCase(); if (!/^[A-Z0-9_-]{2,24}$/.test(client)) return res.status(400).json({ error: 'client' });
     const b = req.body || {}; const vals = {}; const errs = [];
-    for (const k of ['from_addr', 'internal_to', 'client_to', 'partner_to']) {
+    for (const k of ['from_addr', 'internal_to', 'client_to', 'partner_to', 'overages_to', 'overages_cc']) {
       if (!(k in b)) continue; const v = str(b[k]);
       if (v) { const addrs = k === 'from_addr' ? [v.replace(/^.*<([^>]+)>.*$/, '$1')] : list(v); const bad = addrs.filter(a => !okAddr(a)); if (bad.length) errs.push(`${k}: ${bad.join(', ')} is not an address`); if (k !== 'from_addr' && addrs.length > 10) errs.push(`${k}: at most 10 addresses`); }
       vals[k] = v || null;
@@ -139,9 +144,9 @@ module.exports = function ({ express, db, authenticateRequest, requireInternalOr
     if (errs.length) return res.status(400).json({ error: 'invalid', message: errs.join('; ') });
     if (!Object.keys(vals).length) return res.status(400).json({ error: 'nothing to set' });
     const ex = row(client) || {}; const merged = { ...ex, ...vals };
-    db.prepare(`INSERT INTO client_mail (client_id, from_addr, internal_to, client_to, partner_to, partner_name, updated_by, updated_at) VALUES (@client_id,@from_addr,@internal_to,@client_to,@partner_to,@partner_name,@updated_by,@updated_at)
-      ON CONFLICT(client_id) DO UPDATE SET from_addr=excluded.from_addr, internal_to=excluded.internal_to, client_to=excluded.client_to, partner_to=excluded.partner_to, partner_name=excluded.partner_name, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
-      .run({ client_id: client, from_addr: merged.from_addr || null, internal_to: merged.internal_to || null, client_to: merged.client_to || null, partner_to: merged.partner_to || null, partner_name: merged.partner_name || null, updated_by: (req.auth && req.auth.userId) || null, updated_at: new Date().toISOString() });
+    db.prepare(`INSERT INTO client_mail (client_id, from_addr, internal_to, client_to, partner_to, partner_name, overages_to, overages_cc, updated_by, updated_at) VALUES (@client_id,@from_addr,@internal_to,@client_to,@partner_to,@partner_name,@overages_to,@overages_cc,@updated_by,@updated_at)
+      ON CONFLICT(client_id) DO UPDATE SET from_addr=excluded.from_addr, internal_to=excluded.internal_to, client_to=excluded.client_to, partner_to=excluded.partner_to, partner_name=excluded.partner_name, overages_to=excluded.overages_to, overages_cc=excluded.overages_cc, updated_by=excluded.updated_by, updated_at=excluded.updated_at`)
+      .run({ client_id: client, from_addr: merged.from_addr || null, internal_to: merged.internal_to || null, client_to: merged.client_to || null, partner_to: merged.partner_to || null, partner_name: merged.partner_name || null, overages_to: merged.overages_to || null, overages_cc: merged.overages_cc || null, updated_by: (req.auth && req.auth.userId) || null, updated_at: new Date().toISOString() });
     res.json({ ok: true, ...resolve(client), set: row(client) });
   });
 
