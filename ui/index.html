@@ -481,6 +481,7 @@ window.__clerkOnLoad = function() {
   .pn-nav-item{font-size:12px;font-weight:500;color:#6E6E73;padding:6px 14px;border-radius:7px;text-decoration:none;transition:background .15s,color .15s;white-space:nowrap;cursor:pointer;}
   .pn-nav-item.active{background:#990033;color:#fff;box-shadow:0 2px 8px rgba(153,0,51,0.25);}
   .pn-nav-dd{position:relative;display:inline-block;}
+  #pn-nav-items.pn-settling{visibility:hidden;}   /* painted once the groups are arranged (nav_groups_additive), not before */
   .pn-nav-menu{display:none;position:absolute;top:calc(100% + 6px);left:0;min-width:230px;background:#fff;border:0.5px solid rgba(0,0,0,0.12);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,0.14);padding:5px;z-index:9600;}
   .pn-nav-dd.open .pn-nav-menu{display:block;}
   .pn-nav-sub{display:block;padding:8px 11px;border-radius:7px;font-size:12px;font-weight:500;color:#1C1C1E;text-decoration:none;cursor:pointer;white-space:nowrap;}
@@ -607,7 +608,7 @@ window.__clerkOnLoad = function() {
         <span style="font-size:10px;font-weight:500;color:#6E6E73;letter-spacing:0.01em;white-space:nowrap;">Powered by Anthropic Claude</span>
       </span>
     </a>
-    <nav class="pn-nav-items" id="pn-nav-items">
+    <nav class="pn-nav-items pn-settling" id="pn-nav-items">
       <a class="pn-nav-item active" href="#week-hub" id="nav-weekhub" onclick="event.preventDefault();window.show('#week-hub')">Week Hub</a>
       <a class="pn-nav-item" href="#receiving" id="nav-receiving" onclick="event.preventDefault();window.show('#receiving')">Receiving Ops</a>
       <span class="pn-nav-dd" id="nav-vas-dd">
@@ -6571,7 +6572,7 @@ window.__openPrebookModal = function(){
 <!-- Transit Movements replaced the Live Map (map_live_additive.js is kept in the repo for rollback, not loaded). -->
 <script src="/public/transit_movements_additive.js?v=27" defer></script>
 <script src="/public/elevate_additive.js?v=7" defer></script>
-<script src="/public/uid_labels_additive.js?v=11" defer></script>
+<script src="/public/uid_labels_additive.js?v=12" defer></script>
   <script src="/public/finance_additive.js?v=43" defer></script>
   <script src="/public/finance_clients_additive.js?v=9" defer></script>
   <script src="/public/collaboration_additive.js?v=2" defer></script>
@@ -6596,7 +6597,7 @@ window.__openPrebookModal = function(){
   };
   </script>
   <script src="/public/nav_owner_additive.js?v=3" defer></script>
-  <script src="/public/nav_groups_additive.js?v=1" defer></script>
+  <script src="/public/nav_groups_additive.js?v=2" defer></script>
   <script src="/public/tenancy_additive.js?v=26" defer></script>
   <script src="/public/reports_caps_additive.js?v=1" defer></script>
   <script src="/public/reports_bookings_additive.js?v=4" defer></script>

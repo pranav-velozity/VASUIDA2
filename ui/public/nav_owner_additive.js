@@ -47,7 +47,7 @@
   //   pinpointNav.set(id, patch) change a registered spec (e.g. off: true after an auth failure)
   //   pinpointNav.settle()       run the pass now
   const PARTNER_OPS_NAV = ['nav-home', 'nav-ops', 'nav-products', 'nav-insights'];   // a partner working a client's Operations
-  const NAV = { specs: new Map(), hooks: [], timer: null, busy: false, sig: '' };
+  const NAV = { specs: new Map(), hooks: [], post: [], timer: null, busy: false, sig: '' };
   function navIdentity() {
     return { internal: window.pinpointIsInternal === true, partner: !!window.pinpointIsPartner, partnerOps: !!window.pinpointPartnerOps,
              caps: Array.isArray(window.pinpointCaps) ? window.pinpointCaps : null, role: window._pnRoleKey || document.body.getAttribute('data-pn-role') || '',
@@ -84,6 +84,7 @@
       // nobody registered (legacy static ones), which would otherwise paint for them.
       if (I.partnerOps) for (const n of bar.querySelectorAll('.pn-nav-item, [id^="nav-"]')) { if (!PARTNER_OPS_NAV.includes(n.id) && !(NAV.specs.get(n.id) || {}).partnerOpsOk && n.style.display !== 'none') n.style.display = 'none'; }
       for (const fn of NAV.hooks) { try { fn(I); } catch (e) {} }
+      for (const fn of NAV.post) { try { fn(I); } catch (e) {} }
       orderNav();
       NAV.sig = navSig(bar, I);
     } finally { NAV.busy = false; }
@@ -95,6 +96,7 @@
     register(spec) { if (!spec || !spec.id) return; NAV.specs.set(spec.id, Object.assign(NAV.specs.get(spec.id) || {}, spec)); navSchedule(); },
     set(id, patch) { const cur = NAV.specs.get(id); if (cur) { Object.assign(cur, patch || {}); navSchedule(); } },
     onSettle(fn) { if (typeof fn === 'function' && !NAV.hooks.includes(fn)) NAV.hooks.push(fn); navSchedule(); },
+    onArranged(fn) { if (typeof fn === 'function' && !NAV.post.includes(fn)) NAV.post.push(fn); navSchedule(); },   // after every hook, before ordering
     settle: navSettle, schedule: navSchedule, identity: navIdentity, visible: (id) => { const s = NAV.specs.get(id); return !!s && navVisible(s, navIdentity()); },
   };
   // The static items in index.html: registered from what already gates them, adopted as they are.
@@ -108,7 +110,7 @@
   window.pinpointNav.onSettle((I) => {
     const lab = document.getElementById('nav-vas-labelling'), ful = document.getElementById('nav-vas-fulfilment'), uid = document.getElementById('nav-vas-uidlabels'), dd = document.getElementById('nav-vas-dd');
     if (uid && I.caps && !I.caps.includes('vas_labelling') && !I.caps.includes('vas_ops') && uid.style.display !== 'none') uid.style.display = 'none';
-    if (dd && I.caps) { const on = [lab, ful, uid].some(n => n && n.style.display !== 'none'); const want = on ? '' : 'none'; if (dd.style.display !== want) dd.style.display = want; }
+    if (dd && I.caps) { const on = [lab, ful, uid].some(n => n && n.style.display !== 'none' && dd.contains(n)); const want = on ? '' : 'none'; if (dd.style.display !== want) dd.style.display = want; }
   });
   window.addEventListener('hashchange', navSchedule);
   window.addEventListener('tenancy:ready', navSchedule);
