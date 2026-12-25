@@ -12,7 +12,7 @@
   if (window.__navGroupsLoaded) return; window.__navGroupsLoaded = true;
   const el = (id) => document.getElementById(id);
   const GROUPS = [
-    { id: 'nav-ops-dd', label: 'Operations', members: ['nav-ops', 'nav-receiving', 'nav-map', 'nav-d2d', 'nav-vas-labelling', 'nav-vas-fulfilment', 'nav-vas-uidlabels'] },
+    { id: 'nav-ops-dd', label: 'Operations', members: ['nav-ops', 'nav-receiving', 'nav-map', 'nav-d2d', 'nav-overages', 'nav-vas-labelling', 'nav-vas-fulfilment', 'nav-vas-uidlabels'] },
     { id: 'nav-perf-dd', label: 'Performance', members: ['nav-exec', 'nav-reports', 'nav-performance', 'nav-insights', 'nav-supplier-perf'] },
     { id: 'nav-intel-dd', label: 'Intelligence', members: ['nav-whatif', 'nav-pulse'] },
   ];

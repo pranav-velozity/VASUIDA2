@@ -1,0 +1,266 @@
+/* ── VelOzity Pinpoint — Overages v1 (drop 1) ──
+   Operations ▾ → Overages: units a supplier delivered above plan + tolerance, by PO × SKU, from the
+   UID upload. The client accepts them into the week or rejects them for return; VelOzity sees the
+   same page plus the mail status. Cards by supplier / brand / department, a list for "highest
+   first"; tick lines or whole cards, Accept / Reject one, selected, or all of a card; Pulse's verdict
+   on every line and one tap to apply them all; Email sends what is on screen from Pulse's mailbox.
+   After Friday 10:00 Sydney the buttons go and the page is information only.
+   Also: the Control Tower row while anything is open, and the Insights → Overages tab.
+   Behind the client rule `overages` (0 off · 1 internal · 2 on): the nav item shows only when
+   /overages/status says so. Additive: nothing here touches cost, margin or the RTV invoice. */
+(function () {
+  if (window.__ovgLoaded) return; window.__ovgLoaded = true;
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const nf = n => n == null ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  const usd = n => n == null ? '—' : 'USD ' + nf(n);
+  const apiBase = () => (document.querySelector('meta[name="api-base"]')?.content || window.apiBase || '').replace(/\/+$/, '');
+  async function tok() { if (window.Clerk?.session) { try { return await window.Clerk.session.getToken(); } catch (e) {} } return null; }
+  async function req(path, opts) {
+    const t = await tok(), o = opts || {}; const headers = { 'Content-Type': 'application/json', ...(o.headers || {}) };
+    if (t) headers.Authorization = 'Bearer ' + t; if (window.pinpointClient) headers['x-pinpoint-client'] = window.pinpointClient;
+    const r = await fetch(apiBase() + path, { ...o, headers }); const txt = await r.text(); let d = null; try { d = txt ? JSON.parse(txt) : null; } catch (e) { d = txt; }
+    if (!r.ok) { const e = new Error((d && (d.message || d.error)) || ('HTTP ' + r.status)); e.status = r.status; e.body = d; throw e; } return d;
+  }
+  const C = { ink: '#1C1C1E', mute: '#6E6E73', faint: '#AEAEB2', line: 'rgba(0,0,0,.08)', rose: '#990033', amber: '#F5BD25', ground: '#F5F5F7', mint: '#E8F2CF', sand: '#FBEBC2', blush: '#F3D9E0' };
+  const fmtD = (s) => { const d = new Date(String(s || '').slice(0, 10) + 'T00:00:00Z'); return isNaN(d) ? '—' : d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(',', ''); };
+  const fmtDT = (s) => fmtD(s) + (s && s.length > 11 ? ' ' + s.slice(11, 16) : '');
+  const isAdmin = () => /admin/.test(String(window._pnRoleKey || document.body.getAttribute('data-pn-role') || ''));
+  const pill = (n) => `<span class="ovg-pill" style="background:${n === 0 ? C.mint : n >= 20 ? C.blush : C.sand};color:${n >= 20 ? C.rose : C.ink}">${nf(n)}</span>`;
+
+  let _status = null, _data = null, _week = null; const S = { view: 'sup', filter: 'open', sel: new Set(), busy: false, byPulse: false };
+  const INT = () => !!(_data && _data.mail);
+
+  function styles() {
+    if (el('ovg-css')) return; const s = document.createElement('style'); s.id = 'ovg-css'; s.textContent = `
+      .ovg-root{padding:20px 28px 40px;color:${C.ink};font-family:inherit;display:flex;flex-direction:column;gap:16px;max-width:1480px;margin:0 auto}
+      .ovg-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
+      .ovg-crumb{font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:${C.mute}}
+      .ovg-h1{margin:2px 0;font-size:24px;font-weight:700;letter-spacing:-.02em}.ovg-sub{font-size:12.5px;color:${C.mute}}
+      .ovg-chip{display:inline-block;background:${C.amber};font-size:11.5px;font-weight:700;padding:5px 12px;border-radius:999px;white-space:nowrap}.ovg-chip.closed{background:${C.ink};color:#fff}
+      .ovg-tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+      .ovg-tile{background:#fff;border:.5px solid ${C.line};border-radius:12px;padding:9px 14px}
+      .ovg-tile .k{font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:${C.mute}}.ovg-tile .v{font-size:16px;font-weight:700;margin-top:2px}.ovg-tile .n{font-size:11px;color:${C.mute}}
+      .ovg-card{background:#fff;border:1.5px solid ${C.ink};border-radius:16px;padding:18px 20px;display:flex;flex-direction:column;gap:14px}.ovg-card.soft{border:.5px solid ${C.line}}
+      .ovg-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+      .ovg-tabs{display:flex;gap:3px;background:${C.ground};border-radius:10px;padding:3px}
+      .ovg-tab{padding:7px 13px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer;border:none;background:transparent;color:${C.ink};font-family:inherit;white-space:nowrap}.ovg-tab.on{background:${C.rose};color:#fff}
+      .ovg-filters{display:flex;gap:4px;font-size:12px;color:${C.mute};align-items:center}.ovg-filters span{padding:5px 11px;border-radius:999px;cursor:pointer}.ovg-filters span.on{background:${C.ink};color:#fff;font-weight:600}
+      .ovg-ghost{white-space:nowrap;background:#fff;color:${C.ink};border:.5px solid #d6d2c4;border-radius:8px;padding:6px 11px;font-size:12px;font-weight:600;font-family:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px}.ovg-ghost:hover{background:${C.ground}}.ovg-ghost.sm{padding:4px 8px;font-size:11px}.ovg-ghost:disabled{opacity:.45;cursor:default}
+      .ovg-rose{background:${C.rose};color:#fff;border:none;border-radius:10px;padding:10px 18px;font-size:13px;font-weight:700;font-family:inherit;cursor:pointer}.ovg-rose:disabled{opacity:.45;cursor:default}
+      .ovg-chk{width:16px;height:16px;accent-color:${C.rose};margin:0;flex:none}
+      .ovg-grid{display:grid;grid-template-columns:1fr 290px;gap:18px;align-items:stretch}.ovg-root.narrow .ovg-grid{grid-template-columns:1fr}
+      .ovg-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.ovg-root.narrow .ovg-cards{grid-template-columns:1fr}
+      .ovg-g{border:.5px solid ${C.line};border-radius:14px;padding:14px 14px 8px;display:flex;flex-direction:column;gap:9px;background:#fff}.ovg-g.done{background:${C.ground}}.ovg-g.sel{box-shadow:inset 0 0 0 1.5px ${C.rose}}
+      .ovg-g .top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.ovg-g .nm{font-size:14px;font-weight:700}.ovg-g .sb{font-size:11px;color:${C.mute}}
+      .ovg-g .val{font-size:19px;font-weight:700;color:${C.rose};letter-spacing:-.01em;text-align:right}.ovg-g .un{font-size:11px;color:${C.mute};text-align:right}
+      .ovg-pill{display:inline-block;font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px;margin-right:3px}
+      .ovg-verdict{display:flex;gap:7px;align-items:flex-start;font-size:12px;line-height:1.4;padding:7px 9px;background:${C.ground};border-radius:9px}.ovg-g.done .ovg-verdict{background:#fff}
+      .ovg-line{display:grid;grid-template-columns:16px 1fr auto;gap:9px;align-items:center;padding:7px 8px;border-radius:9px}.ovg-line.sel{background:#FBF5F7}
+      .ovg-line .p{font-size:12px;font-weight:600}.ovg-line .p span{font-weight:400;color:${C.mute}}.ovg-line .m{font-size:11px;color:${C.mute};margin-top:1px}
+      .ovg-line .acts{display:flex;gap:4px;align-items:center}
+      .ovg-state{font-size:10.5px;font-weight:700;padding:4px 9px;border-radius:999px;white-space:nowrap}.ovg-state.acc{background:${C.mint}}.ovg-state.rej{background:${C.rose};color:#fff}.ovg-state.def{background:${C.ground};border:.5px solid ${C.line}}
+      .ovg-foot{display:flex;gap:5px;justify-content:flex-end;border-top:.5px solid #F0F0F2;padding-top:7px}
+      .ovg-list{display:flex;flex-direction:column;gap:3px}.ovg-row{display:grid;grid-template-columns:24px 1fr 100px 56px 70px 84px 160px;gap:12px;align-items:center;padding:9px 10px;border-radius:10px}.ovg-row.h{font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:${C.mute};padding:0 10px}.ovg-row.sel{background:#FBF5F7}
+      .ovg-row .r{text-align:right;font-size:12.5px}
+      .ovg-rail{background:${C.ground};border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:11px;min-height:380px}.ovg-root.narrow .ovg-rail{min-height:0}
+      .ovg-rail .ph{display:flex;align-items:center;gap:8px;font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+      .ovg-rail .pk{font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:${C.mute}}.ovg-rail .pt{font-size:12.5px;line-height:1.5}
+      .ovg-bottom{display:flex;justify-content:space-between;align-items:center;border-top:.5px solid ${C.line};padding-top:14px;gap:14px;flex-wrap:wrap;font-size:13px}
+      .ovg-note{font-size:11px;color:${C.mute}}
+      .ovg-modal{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;padding:40px 16px;overflow:auto}
+      .ovg-mbox{background:#fff;border-radius:16px;width:100%;max-width:640px;padding:22px 24px;display:flex;flex-direction:column;gap:10px;border:1.5px solid ${C.ink}}
+      .ovg-f{display:flex;gap:12px;align-items:flex-start;padding:8px 0;border-bottom:.5px solid #F0F0F2;font-size:13px}.ovg-f .k{width:70px;color:${C.mute};font-size:12px;padding-top:7px;flex:none}.ovg-f input,.ovg-f textarea{flex:1;border:.5px solid ${C.line};border-radius:8px;padding:7px 10px;font-size:13px;font-family:inherit}
+      .ovg-ins{display:flex;flex-direction:column;gap:10px}.ovg-ins table{width:100%;border-collapse:collapse;font-size:12.5px}.ovg-ins th{font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:${C.mute};text-align:left;padding:6px 4px}.ovg-ins td{padding:7px 4px;border-top:.5px solid #F0F0F2}.ovg-ins td.r,.ovg-ins th.r{text-align:right}
+      .ovg-empty{padding:36px;text-align:center;color:${C.mute};font-size:13px;background:#fff;border:.5px solid ${C.line};border-radius:14px}
+      .pn-ct-ovg{display:flex;align-items:center;gap:10px;padding:9px 12px;background:#FBF5F7;border:.5px solid rgba(0,0,0,.06);border-left:3px solid ${C.rose};border-radius:0 8px 8px 0;cursor:pointer;margin-bottom:6px}
+      .pn-ct-ovg .t{font-size:12px;font-weight:500;color:${C.ink}}.pn-ct-ovg .s{font-size:10px;color:${C.faint};margin-top:1px}.pn-ct-ovg .go{margin-left:auto;font-size:11px;font-weight:600;color:${C.rose};white-space:nowrap}`;
+    document.head.appendChild(s);
+  }
+  const orb = () => `<svg viewBox="0 0 28 28" width="18" height="18" overflow="visible" aria-hidden="true"><circle class="pulse-ring pulse-ring-1" cx="14" cy="14" r="4"/><circle class="pulse-ring pulse-ring-2" cx="14" cy="14" r="4"/><circle class="pulse-ring pulse-ring-3" cx="14" cy="14" r="4"/><circle class="pulse-orb" cx="14" cy="14" r="3"/></svg>`;
+
+  // ── status: the nav item and the Control Tower row ──
+  async function status() {
+    try { _status = await req('/overages/status'); } catch (e) { _status = null; }
+    const n = el('nav-overages'); if (n) n.style.display = _status && _status.shown ? '' : 'none';
+    ctRow();
+  }
+  function ctRow() {
+    const host = el('flow-actions'); if (!host) return; const old = host.querySelector('.pn-ct-ovg'); if (old) old.remove();
+    if (!_status || !_status.shown || !_status.open) return;
+    const box = host.querySelector(':scope > div') || host; const d = document.createElement('div'); d.className = 'pn-ct-ovg';
+    d.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="${C.rose}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M12 11v10M3 7l9 4 9-4"/></svg><div><div class="t">${_status.open} overage${_status.open === 1 ? '' : 's'} to decide · ${usd(_status.open_value)} over plan</div><div class="s">${nf(_status.open_units)} units · ${_status.closed ? 'closed ' : 'by '}${esc(fmtDT(_status.decide_by))}${_status.closed ? '' : ' Sydney'}</div></div><span class="go">Open →</span>`;
+    d.onclick = () => window.show('#overages'); box.insertBefore(d, box.firstChild);
+  }
+
+  // ── data ──
+  async function load(force) {
+    if (_data && !force) return _data;
+    _data = await req('/overages' + (_week ? '?week=' + _week : '')); _week = _data.week_start; return _data;
+  }
+  const lines = () => (_data && _data.lines) || [];
+  const open = () => lines().filter(l => l.state === 'open' && !l.closed);
+  const deptLabel = (code) => { const d = _data && _data.departments && _data.departments[code]; return d && d.name ? `${code} · ${d.name}` : code || '—'; };
+  const keyOf = () => S.view === 'brand' ? (l => l.brand || '(no brand)') : S.view === 'dept' ? (l => l.dept_code) : (l => l.supplier);
+  const histOf = (name) => { const H = _data.history.by; return S.view === 'brand' ? H.brand[name] : S.view === 'dept' ? H.dept[name] : H.supplier[name]; };
+  function visible() { const L = lines(); return S.filter === 'open' ? L.filter(l => l.state === 'open') : S.filter === 'decided' ? L.filter(l => l.state !== 'open') : L; }
+  function groups() { const k = keyOf(); const o = new Map(); for (const l of visible()) { const n = k(l); if (!o.has(n)) o.set(n, []); o.get(n).push(l); } return [...o.entries()].map(([name, rows]) => ({ name, rows })).sort((a, b) => b.rows.reduce((x, r) => x + (r.value || 0), 0) - a.rows.reduce((x, r) => x + (r.value || 0), 0)); }
+  const sum = (xs, k) => xs.reduce((a, x) => a + (Number(x[k]) || 0), 0);
+  function verdictOf(rows) { const o = rows.filter(r => r.state === 'open'); const src = o.length ? o : rows; const rej = src.filter(r => r.pulse.decision === 'reject'), acc = src.filter(r => r.pulse.decision === 'accept');
+    const head = !rej.length ? 'Accept' : !acc.length ? 'Reject' : `Reject ${rej.length}, accept ${acc.length}`; return { head, why: (rej[0] || acc[0]).pulse.why }; }
+
+  // ── paint ──
+  function paint() {
+    const root = el('ovg-root'); if (!root || !_data) return; const d = _data; const closed = d.closed; const O = open(); const st = d.stats;
+    const toggles = [['sup', 'By supplier'], ['brand', 'By brand'], ['dept', 'By department'], ['top', 'Highest first']].map(([v, l]) => `<button type="button" class="ovg-tab ${S.view === v ? 'on' : ''}" data-view="${v}">${l}</button>`).join('');
+    const filters = [['open', 'Open', st.open], ['decided', 'Decided', st.lines - st.open], ['all', 'All', st.lines]].map(([v, l, n]) => `<span class="${S.filter === v ? 'on' : ''}" data-filter="${v}">${l} ${n}</span>`).join('');
+    const weeks = (d.weeks || []).map(w => `<option value="${w.week_start}" ${w.week_start === d.week_start ? 'selected' : ''}>${w.label} · ${fmtD(w.week_start)}${w.open ? ' · ' + w.open + ' open' : ''}</option>`).join('');
+    const selRows = lines().filter(l => S.sel.has(l.id)); const selOpen = selRows.filter(l => l.state === 'open' && !l.closed);
+    const top5 = Object.entries(d.history.by.supplier).sort((a, b) => sum(b[1].value.map(v => ({ v })), 'v') - sum(a[1].value.map(v => ({ v })), 'v'))[0];
+    const hv = d.history.totals.value; const topShare = top5 && hv ? Math.round(top5[1].value.reduce((a, v) => a + v, 0) / hv * 100) : null;
+    root.innerHTML = `
+      <div class="ovg-head"><div><div class="ovg-crumb">Pinpoint · ${esc(d.client)} · Operations</div><h1 class="ovg-h1">Overages</h1><div class="ovg-sub">Units received above plan this week, by PO and SKU. Accept them into the week or reject them for return to the supplier.</div></div>
+        <div style="text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:6px"><select id="ovg-week" class="ovg-ghost" style="padding:5px 9px">${weeks || `<option>${esc(d.label)}</option>`}</select><span class="ovg-chip ${closed ? 'closed' : ''}">${closed ? 'Closed ' + esc(fmtDT(d.decide_by)) : 'Decide by ' + esc(fmtDT(d.decide_by)) + ' Sydney'}</span><div class="ovg-note">${closed ? `${st.accepted} accepted · ${st.rejected} rejected · ${nf(st.rejected_units)} units going back` : 'undecided ships as accepted at the deadline'}</div></div></div>
+      <div class="ovg-tiles">
+        <div class="ovg-tile"><div class="k">${closed ? 'Decided' : 'To decide'}</div><div class="v">${closed ? st.lines : st.open} <span style="font-weight:400;color:${C.mute}">· ${nf(closed ? st.units : st.open_units)} units</span></div><div class="n">${st.suppliers} supplier${st.suppliers === 1 ? '' : 's'} · ${st.brands} brand${st.brands === 1 ? '' : 's'} · ${st.depts} department${st.depts === 1 ? '' : 's'} · ${esc(d.label)}</div></div>
+        <div class="ovg-tile"><div class="k">Over plan this week</div><div class="v" style="color:${C.rose}">${usd(st.value)}</div><div class="n">units over × unit cost from your plan</div></div>
+        <div class="ovg-tile"><div class="k">Last 5 weeks</div><div class="v">${usd(hv)}</div><div class="n">${nf(d.history.totals.units)} units over plan${top5 && topShare != null ? ' · ' + topShare + '% from ' + esc(top5[0]) : ''}</div></div>
+        <div class="ovg-tile"><div class="k">Returned to suppliers</div><div class="v">${nf(d.history.totals.rejected_units)} units</div><div class="n">last 5 weeks · ${d.history.totals.rejected} of ${d.history.totals.lines} line${d.history.totals.lines === 1 ? '' : 's'} rejected</div></div></div>
+      <div class="ovg-card ${closed ? 'soft' : ''}">
+        <div class="ovg-bar"><div class="ovg-tabs">${toggles}</div><div class="ovg-filters">${filters}</div>
+          <div style="display:flex;gap:8px;align-items:center;margin-left:auto"><label style="display:flex;align-items:center;gap:7px;font-size:12px;color:${C.mute};cursor:pointer"><input type="checkbox" class="ovg-chk" id="ovg-all" ${visible().length && visible().every(l => S.sel.has(l.id)) ? 'checked' : ''}>Select all</label><button type="button" class="ovg-ghost" id="ovg-email"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>Email</button></div></div>
+        ${lines().length ? `<div class="ovg-grid"><div>${S.view === 'top' ? list(closed) : cards(closed)}<div class="ovg-note" style="margin-top:10px">Tolerance ${d.tolerance} units per PO × SKU: a line shows once received is more than planned + ${d.tolerance}; "over" counts the units beyond that. Value = over × unit cost from the plan upload; brand and department come from the same upload (department by the PO's first four characters). Rejected units go back to the supplier; return charges follow on a separate RTV invoice.</div></div>${rail(closed)}</div>` : `<div class="ovg-empty">Nothing above plan + ${d.tolerance} in ${esc(d.label)}.</div>`}
+        ${!closed && lines().length ? `<div class="ovg-bottom"><div><b>${selRows.length}</b> selected · <b>${nf(sum(selRows, 'over'))}</b> units · <b>${usd(sum(selRows, 'value'))}</b></div>
+          <div style="display:flex;gap:10px;align-items:center"><span class="ovg-note">${st.open === st.lines ? 'nothing decided yet' : (st.lines - st.open) + ' of ' + st.lines + ' decided' + (S.byPulse ? " · Pulse's recommendation" : '') + ' · the rest ship as accepted ' + esc(fmtDT(d.decide_by))}</span><button type="button" class="ovg-ghost" id="ovg-acc-sel" ${selOpen.length ? '' : 'disabled'} style="padding:9px 16px;font-size:13px">Accept selected</button><button type="button" class="ovg-rose" id="ovg-rej-sel" ${selOpen.length ? '' : 'disabled'}>Reject selected</button></div></div>` : ''}
+      </div>${INT() ? mailStrip() : ''}`;
+    wire();
+  }
+  function lineHtml(l, closed, tag) {
+    const sel = S.sel.has(l.id); const acts = l.state === 'open' && !closed && !l.closed ? `<button type="button" class="ovg-ghost sm" data-act="accept" data-id="${l.id}">Accept</button><button type="button" class="ovg-ghost sm" data-act="reject" data-id="${l.id}">Reject</button>` : stateChip(l, closed);
+    return `<div class="ovg-line ${sel ? 'sel' : ''}"><input type="checkbox" class="ovg-chk" data-sel="${l.id}" ${sel ? 'checked' : ''}><div style="min-width:0"><div class="p">${esc(l.product)} <span>· PO ${esc(l.po)} · ${esc(l.sku)}</span></div><div class="m">${esc(tag)} · ${nf(l.planned)} → <b style="color:${C.ink}">${nf(l.applied)}</b> · <b style="color:${C.rose}">+${nf(l.over)}</b> · <b style="color:${C.ink}">${usd(l.value)}</b>${l.unit_cost == null ? ' · no unit cost on the plan' : ''}</div></div><div class="acts">${acts}</div></div>`;
+  }
+  function stateChip(l, closed) {
+    const undo = !closed && !l.closed ? `<button type="button" class="ovg-ghost sm" data-act="undo" data-id="${l.id}" aria-label="Undo" title="Undo">↺</button>` : '';
+    if (l.state === 'accepted') return `<span class="ovg-state ${l.decided_how === 'default' ? 'def' : 'acc'}" title="${esc(l.decided_by || '')} · ${esc(l.decided_how || '')}">Accepted${l.decided_how === 'default' ? ' · no decision by 10:00' : l.decided_how === 'pulse' ? ' · Pulse' : ''}</span>${undo}`;
+    if (l.state === 'rejected') return `<span class="ovg-state rej" title="${esc(l.decided_by || '')} · ${esc(l.decided_how || '')}">Rejected · to return</span>${undo}`;
+    return `<span class="ovg-state def">Open</span>`;
+  }
+  function cards(closed) {
+    const G = groups(); if (!G.length) return `<div class="ovg-empty">Nothing ${S.filter === 'open' ? 'open' : 'decided'} in ${esc(_data.label)}.</div>`;
+    return `<div class="ovg-cards">${G.map(g => { const rows = g.rows; const h = histOf(g.name); const v = verdictOf(rows); const allSel = rows.every(r => S.sel.has(r.id)); const done = rows.every(r => r.state !== 'open');
+      const sups = [...new Set(rows.map(r => r.supplier))], brands = [...new Set(rows.map(r => r.brand || 'no brand'))], depts = [...new Set(rows.map(r => deptLabel(r.dept_code)))];
+      const title = S.view === 'dept' ? deptLabel(g.name) : g.name; const owner = S.view === 'dept' && _data.departments[g.name] && _data.departments[g.name].admin ? ' · ' + _data.departments[g.name].admin : '';
+      const sub = S.view === 'sup' ? `${rows.length} line${rows.length === 1 ? '' : 's'} · ${brands.join(', ')} · ${depts.join(', ')}` : `${rows.length} line${rows.length === 1 ? '' : 's'} · ${sups.join(', ')}${owner}`;
+      const tag = (l) => S.view === 'sup' ? `${l.brand || 'no brand'} · ${deptLabel(l.dept_code)}` : S.view === 'brand' ? `${l.supplier} · ${deptLabel(l.dept_code)}` : `${l.supplier} · ${l.brand || 'no brand'}`;
+      const openRows = rows.filter(r => r.state === 'open' && !r.closed);
+      return `<div class="ovg-g ${done ? 'done' : ''} ${allSel ? 'sel' : ''}" data-group="${esc(g.name)}"><div class="top"><div style="display:flex;gap:9px;align-items:flex-start"><input type="checkbox" class="ovg-chk" style="margin-top:3px" data-gsel="${esc(g.name)}" ${allSel ? 'checked' : ''}><div><div class="nm">${esc(title)}</div><div class="sb">${esc(sub)}</div></div></div><div><div class="val">${usd(sum(rows, 'value'))}</div><div class="un">${nf(sum(rows, 'over'))} units over</div></div></div>
+        ${h ? `<div>${h.units.map(pill).join('')}<span style="font-size:10px;color:${C.mute}">units over · last 5 wks${h.rejected ? ' · ' + h.rejected + ' rejected' : ''}</span></div>` : `<div><span style="font-size:10px;color:${C.mute}">no overage in the last 5 weeks</span></div>`}
+        <div class="ovg-verdict"><svg viewBox="0 0 28 28" width="11" height="11" style="flex:none;margin-top:3px" aria-hidden="true"><circle cx="14" cy="14" r="5" fill="${C.rose}"/></svg><span><b>${closed ? 'Pulse said ' + v.head.toLowerCase() : v.head}</b> · ${esc(v.why)}</span></div>
+        <div style="display:flex;flex-direction:column;gap:2px">${rows.map(l => lineHtml(l, closed, tag(l))).join('')}</div>
+        ${openRows.length && !closed ? `<div class="ovg-foot"><button type="button" class="ovg-ghost sm" data-gact="accept" data-group="${esc(g.name)}">Accept all</button><button type="button" class="ovg-ghost sm" data-gact="reject" data-group="${esc(g.name)}">Reject all</button><button type="button" class="ovg-ghost sm" data-gmail="${esc(g.name)}" title="Email this card">✉</button></div>` : `<div class="ovg-foot"><button type="button" class="ovg-ghost sm" data-gmail="${esc(g.name)}" title="Email this card">✉ Email</button></div>`}</div>`; }).join('')}</div>`;
+  }
+  function list(closed) {
+    const rows = visible().slice().sort((a, b) => (b.value || 0) - (a.value || 0) || b.over - a.over); if (!rows.length) return `<div class="ovg-empty">Nothing ${S.filter === 'open' ? 'open' : 'decided'} in ${esc(_data.label)}.</div>`;
+    return `<div class="ovg-list"><div class="ovg-row h"><div></div><div>Product · PO · SKU · supplier · brand · department</div><div class="r">Plan → received</div><div class="r">Over</div><div class="r">Unit USD</div><div class="r">Value</div><div class="r">Decision</div></div>
+      ${rows.map(l => { const sel = S.sel.has(l.id); const acts = l.state === 'open' && !closed && !l.closed ? `<button type="button" class="ovg-ghost sm" data-act="accept" data-id="${l.id}">Accept</button><button type="button" class="ovg-ghost sm" data-act="reject" data-id="${l.id}">Reject</button>` : stateChip(l, closed);
+        return `<div class="ovg-row ${sel ? 'sel' : ''}"><input type="checkbox" class="ovg-chk" data-sel="${l.id}" ${sel ? 'checked' : ''}><div><div style="font-size:12.5px;font-weight:600">${esc(l.product)}</div><div style="font-size:11px;color:${C.mute}">PO ${esc(l.po)} · ${esc(l.sku)} · ${esc(l.supplier)} · ${esc(l.brand || 'no brand')} · ${esc(deptLabel(l.dept_code))}</div></div><div class="r">${nf(l.planned)} → <b>${nf(l.applied)}</b></div><div class="r" style="font-weight:700;color:${C.rose}">+${nf(l.over)}</div><div class="r" style="color:${C.mute}">${l.unit_cost == null ? '—' : Number(l.unit_cost).toFixed(2)}</div><div class="r" style="font-weight:600">${usd(l.value)}</div><div class="acts" style="justify-content:flex-end">${acts}</div></div>`; }).join('')}</div>`;
+  }
+  function rail(closed) {
+    const d = _data; const O = open(); const L = lines();
+    let body = '';
+    if (!closed && O.length) {
+      const by = new Map(); for (const l of O) { const k = l.pulse.decision + '|' + l.supplier; if (!by.has(k)) by.set(k, []); by.get(k).push(l); }
+      const items = [...by.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 5).map(([k, ls]) => { const [dec, sup] = k.split('|'); const pos = [...new Set(ls.map(l => l.po))];
+        return `<div><div class="pk">${dec === 'reject' ? 'Reject' : 'Accept'} · ${esc(sup)}${pos.length === 1 ? ', PO ' + esc(pos[0]) : ''}</div><div class="pt">${nf(sum(ls, 'over'))} units, ${usd(sum(ls, 'value'))}. ${esc(ls[0].pulse.why)}</div></div>`; }).join('');
+      const nr = O.filter(l => l.pulse.decision === 'reject').length, na = O.length - nr;
+      body = items + `<div style="border-top:.5px solid ${C.line};padding-top:11px;display:flex;flex-direction:column;gap:7px"><button type="button" class="ovg-rose" id="ovg-pulse" style="width:100%">Accept Pulse's recommendation</button><div class="ovg-note">${S.byPulse ? `Applied · undo any line` : `Sets every open line as above: ${nr} rejected, ${na} accepted. You can undo any line until ${esc(fmtDT(d.decide_by))}.`}</div></div>`;
+    } else {
+      const kept = L.filter(l => l.state === 'accepted'), back = L.filter(l => l.state === 'rejected'); const dflt = kept.filter(l => l.decided_how === 'default');
+      const H = d.history; const top = Object.entries(H.by.supplier).sort((a, b) => b[1].value.reduce((x, y) => x + y, 0) - a[1].value.reduce((x, y) => x + y, 0))[0];
+      body = `<div><div class="pk">What ${esc(d.label)} cost</div><div class="pt">${usd(d.stats.value)} of stock above plan. ${kept.length ? 'You kept ' + usd(sum(kept, 'value')) + ' of it' : 'Nothing kept yet'}${back.length ? '; ' + usd(sum(back, 'value')) + ' goes back to ' + [...new Set(back.map(l => l.supplier))].join(', ') : ''}.</div></div>
+        ${top && H.totals.value ? `<div><div class="pk">Pattern</div><div class="pt">${esc(top[0])} is ${Math.round(top[1].value.reduce((x, y) => x + y, 0) / H.totals.value * 100)}% of your overage value in five weeks${top[1].rejected ? ' and the supplier you have rejected most' : ''}. Over ${top[1].weeks_over} of 5 weeks.</div></div>` : `<div><div class="pk">Pattern</div><div class="pt">No overages in the five weeks before this one.</div></div>`}
+        ${dflt.length ? `<div><div class="pk">Missed</div><div class="pt">${dflt.length} line${dflt.length === 1 ? '' : 's'} accepted by default at ${esc(fmtDT(d.decide_by))} — ${[...new Set(dflt.map(l => l.supplier))].join(', ')}.</div></div>` : ''}
+        ${back.length ? `<div style="border-top:.5px solid ${C.line};padding-top:11px"><div class="pk">Return</div><div class="pt">${nf(sum(back, 'over'))} units to pick and pack for ${[...new Set(back.map(l => l.supplier))].join(', ')}. Hold cards and the pick list follow on Go.</div></div>` : ''}`;
+    }
+    return `<div class="ovg-rail"><div class="ph">${orb()}Pulse</div>${body}<div style="margin-top:auto;background:#fff;border:.5px solid ${C.line};border-radius:10px;padding:9px 11px;font-size:12.5px;color:${C.mute};cursor:pointer" id="ovg-ask">Ask Pulse about this week…</div></div>`;
+  }
+  function mailStrip() {
+    const m = _data.mail; const lm = _data.last_mail;
+    return `<div class="ovg-card soft" style="padding:12px 18px;flex-direction:row;align-items:center;gap:22px;flex-wrap:wrap;font-size:12px;color:${C.mute}"><span style="font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase">VelOzity only</span>
+      <span><b style="color:${C.ink}">To</b> ${m.to.length ? esc(m.to.join(', ')) : `<span style="color:${C.rose};font-weight:600">not set — Finance → Clients → Mail → Overages · decide</span>`}</span><span><b style="color:${C.ink}">Cc</b> ${esc(m.cc.join(', ') || '—')}</span><span><b style="color:${C.ink}">From</b> ${esc(m.from || '—')}</span>
+      <span><b style="color:${C.ink}">Last mail</b> ${lm ? esc(fmtDT(lm.sent_at.slice(0, 16).replace('T', 'T'))) + ' · ' + esc(lm.kind) : 'none yet'}</span>${_data.level < 2 ? `<span style="color:${C.rose};font-weight:600">internal (rule = 1): the client sees nothing, no mail goes</span>` : ''}${isAdmin() && _data.level >= 2 && open().length ? `<button type="button" class="ovg-ghost sm" id="ovg-remind" style="margin-left:auto">Send reminder</button>` : ''}</div>`;
+  }
+
+  // ── actions ──
+  async function act(fn) { if (S.busy) return; S.busy = true; try { await fn(); await load(true); } catch (e) { alert(e.message || 'failed'); } finally { S.busy = false; paint(); status(); } }
+  const decide = (ids, decision) => act(async () => { if (!ids.length) return; await req('/overages/decide', { method: 'POST', body: JSON.stringify({ ids, decision }) }); if (decision !== 'undo') ids.forEach(i => S.sel.delete(i)); S.byPulse = false; });
+  function wire() {
+    const root = el('ovg-root'); if (!root) return;
+    root.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { S.view = b.dataset.view; paint(); });
+    root.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => { S.filter = b.dataset.filter; paint(); });
+    root.querySelectorAll('[data-sel]').forEach(c => c.onchange = () => { c.checked ? S.sel.add(c.dataset.sel) : S.sel.delete(c.dataset.sel); paint(); });
+    root.querySelectorAll('[data-gsel]').forEach(c => c.onchange = () => { const rows = groups().find(g => g.name === c.dataset.gsel); if (!rows) return; rows.rows.forEach(r => c.checked ? S.sel.add(r.id) : S.sel.delete(r.id)); paint(); });
+    const all = el('ovg-all'); if (all) all.onchange = () => { visible().forEach(l => all.checked ? S.sel.add(l.id) : S.sel.delete(l.id)); paint(); };
+    root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => decide([b.dataset.id], b.dataset.act));
+    root.querySelectorAll('[data-gact]').forEach(b => b.onclick = () => { const g = groups().find(x => x.name === b.dataset.group); if (g) decide(g.rows.filter(r => r.state === 'open').map(r => r.id), b.dataset.gact); });
+    root.querySelectorAll('[data-gmail]').forEach(b => b.onclick = () => emailModal({ name: b.dataset.gmail }));
+    const as = el('ovg-acc-sel'), rs = el('ovg-rej-sel'); if (as) as.onclick = () => decide(lines().filter(l => S.sel.has(l.id) && l.state === 'open').map(l => l.id), 'accept'); if (rs) rs.onclick = () => decide(lines().filter(l => S.sel.has(l.id) && l.state === 'open').map(l => l.id), 'reject');
+    const pb = el('ovg-pulse'); if (pb) pb.onclick = () => { if (!confirm("Apply Pulse's recommendation to every open line? You can undo any line afterwards.")) return; act(async () => { await req('/overages/pulse/apply', { method: 'POST', body: JSON.stringify({ week_start: _data.week_start }) }); S.sel.clear(); S.byPulse = true; }); };
+    const em = el('ovg-email'); if (em) em.onclick = () => emailModal({});
+    const rm = el('ovg-remind'); if (rm) rm.onclick = () => act(async () => { const r = await req('/overages/remind', { method: 'POST', body: '{}' }); if (r && r.skipped) alert('Not sent: ' + (r.message || r.reason || r.skipped)); });
+    const wk = el('ovg-week'); if (wk) wk.onchange = () => { _week = wk.value; S.sel.clear(); act(async () => {}); };
+    const ask = el('ovg-ask'); if (ask) ask.onclick = () => { try { if (window._pulseRail && window._pulseRail.enable) { window._pulseRail.enable(); } const i = document.querySelector('.pulse-input-wrap'); if (i) { i.value = `What should I do with this week's overages?`; i.focus(); } } catch (_) {} };
+    try { root.classList.toggle('narrow', root.getBoundingClientRect().width < 1120); } catch (_) {}
+  }
+  function emailModal(opts) {
+    const d = _data; const selIds = lines().filter(l => S.sel.has(l.id)).map(l => l.id); const name = opts.name || null; const g = S.view === 'top' ? 'supplier' : S.view;
+    const what = name ? (g === 'dept' ? deptLabel(name) : name) : selIds.length ? `${selIds.length} selected line${selIds.length === 1 ? '' : 's'}` : `everything ${S.filter === 'open' ? 'open' : 'shown'} · by ${g === 'sup' ? 'supplier' : g === 'dept' ? 'department' : 'brand'}`;
+    const m = d.mail || { to: [], cc: [] };
+    const box = document.createElement('div'); box.className = 'ovg-modal'; box.innerHTML = `<div class="ovg-mbox"><div style="font-size:16px;font-weight:700">Email · ${esc(what)}</div>
+      <div class="ovg-f"><span class="k">From</span><span style="padding-top:7px">Pulse · ${esc((d.mail && d.mail.from) || 'pulseAI@velozity.au')}</span></div>
+      <div class="ovg-f"><span class="k">To</span><div style="flex:1"><div style="font-size:12px;color:${C.mute};padding:4px 0 6px">${d.mail ? (m.to.length ? esc(m.to.join(', ')) : `<span style="color:${C.rose}">no "Overages · decide" recipients set</span>`) : 'your overage recipients'}</div><input id="ovg-m-to" placeholder="add addresses, comma separated"></div></div>
+      <div class="ovg-f"><span class="k">Cc</span><div style="flex:1"><div style="font-size:12px;color:${C.mute};padding:4px 0 6px">${d.mail ? esc(m.cc.join(', ') || 'VelOzity') : 'VelOzity'}</div><input id="ovg-m-cc" placeholder="add addresses"></div></div>
+      <div class="ovg-f"><span class="k">Includes</span><div style="flex:1;font-size:12.5px;padding-top:7px">The card${name ? '' : 's'} as shown — pills, lines with brand and department, totals, Pulse's verdict — and one Accept / Reject button that opens this page.</div></div>
+      <div class="ovg-f" style="border-bottom:none"><span class="k">Note</span><textarea id="ovg-m-note" rows="3" placeholder="optional line from you, above the card"></textarea></div>
+      <div style="display:flex;justify-content:flex-end;gap:10px"><button type="button" class="ovg-ghost" id="ovg-m-x">Cancel</button><button type="button" class="ovg-rose" id="ovg-m-send">Send</button></div><div class="ovg-note" id="ovg-m-msg"></div></div>`;
+    document.body.appendChild(box); const close = () => box.remove(); box.onclick = (e) => { if (e.target === box) close(); }; el('ovg-m-x').onclick = close;
+    el('ovg-m-send').onclick = async () => { const b = el('ovg-m-send'); b.disabled = true; try { const r = await req('/overages/email', { method: 'POST', body: JSON.stringify({ week_start: d.week_start, ids: name ? [] : selIds, group: g === 'sup' ? 'supplier' : g, name, to: el('ovg-m-to').value, cc: el('ovg-m-cc').value, note: el('ovg-m-note').value }) }); el('ovg-m-msg').textContent = 'Sent to ' + r.to.join(', ') + (r.cc.length ? ' · cc ' + r.cc.join(', ') : ''); setTimeout(close, 1400); await load(true); paint(); } catch (e) { el('ovg-m-msg').textContent = e.message; b.disabled = false; } };
+  }
+
+  // ── the page ──
+  function page() {
+    let sec = el('page-overages'); if (!sec) { sec = document.createElement('section'); sec.id = 'page-overages'; sec.className = 'hidden'; document.body.appendChild(sec); }
+    if (!el('ovg-root')) { const r = document.createElement('div'); r.id = 'ovg-root'; r.className = 'ovg-root'; sec.appendChild(r); }
+    return sec;
+  }
+  async function show() {
+    styles(); const sec = page(); sec.classList.remove('hidden'); sec.style.display = 'block'; const root = el('ovg-root');
+    if (!_data) root.innerHTML = `<div class="ovg-empty">Loading overages…</div>`;
+    try { await load(true); paint(); } catch (e) { root.innerHTML = `<div class="ovg-empty">${esc(e.status === 404 ? 'Overages are not on for ' + (window.pinpointClient || 'this client') + '.' : e.message)}</div>`; }
+  }
+  window.showOveragesPage = show;
+
+  // ── Insights → Overages: the pattern, no buttons ──
+  async function insights(root) {
+    styles(); root.innerHTML = `<div class="ovg-empty">Loading…</div>`; let d; try { d = await req('/overages?sync=0'); } catch (e) { root.innerHTML = `<div class="ovg-empty">${esc(e.status === 404 ? 'Overages are not on for this client.' : e.message)}</div>`; return; }
+    const by = { supplier: 'Supplier', brand: 'Brand', dept: 'Department' }; let view = 'supplier';
+    const paintIns = () => { const H = d.history; const rowsObj = H.by[view]; const names = Object.keys(rowsObj).sort((a, b) => rowsObj[b].value.reduce((x, y) => x + y, 0) - rowsObj[a].value.reduce((x, y) => x + y, 0));
+      root.innerHTML = `<div class="ovg-ins"><div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><div style="font-size:14px;font-weight:700">Over plan · last 5 weeks before ${esc(d.label)}</div><div class="ovg-note">units above tolerance, value at the plan's unit cost · ${H.weeks.map(w => w.label).join(' · ')}</div></div><div style="font-size:16px;font-weight:700">${usd(H.totals.value)} <span class="ovg-note">· ${nf(H.totals.units)} units · ${nf(H.totals.rejected_units)} returned</span></div></div>
+        <div class="ovg-tabs" style="align-self:flex-start">${Object.entries(by).map(([k, l]) => `<button type="button" class="ovg-tab ${view === k ? 'on' : ''}" data-ins="${k}">By ${l.toLowerCase()}</button>`).join('')}</div>
+        ${names.length ? `<table><thead><tr><th>${by[view]}</th><th>${H.weeks.map(w => w.label).join(' · ')}</th><th class="r">Units</th><th class="r">USD</th><th class="r">Rejected</th></tr></thead><tbody>${names.map(n => { const h = rowsObj[n]; const dd = view === 'dept' && d.departments[n]; return `<tr><td><b>${esc(view === 'dept' && dd && dd.name ? n + ' · ' + dd.name : n)}</b>${dd && dd.admin ? `<div class="ovg-note">${esc(dd.admin)}</div>` : ''}</td><td>${h.units.map(pill).join('')}</td><td class="r">${nf(h.units.reduce((a, b) => a + b, 0))}</td><td class="r"><b>${nf(h.value.reduce((a, b) => a + b, 0))}</b></td><td class="r" style="color:${h.rejected_units ? C.rose : C.mute}">${nf(h.rejected_units)}</td></tr>`; }).join('')}</tbody></table>` : `<div class="ovg-empty">No overages in the five weeks before ${esc(d.label)}.</div>`}
+        <div class="ovg-note">Pills: ${pill(0)} none · ${pill(5)} 1–19 · ${pill(20)} 20+ units over. This week (${esc(d.label)}): ${d.stats.lines} line${d.stats.lines === 1 ? '' : 's'} · ${nf(d.stats.units)} units · ${usd(d.stats.value)}${d.stats.open ? ' · ' + d.stats.open + ' to decide' : ''} — <a href="#overages" onclick="event.preventDefault();window.show('#overages')" style="color:${C.rose};font-weight:600">open Overages</a></div></div>`;
+      root.querySelectorAll('[data-ins]').forEach(b => b.onclick = () => { view = b.dataset.ins; paintIns(); }); };
+    paintIns();
+  }
+  window._overages = { show, insights, status: () => _status, refresh: () => load(true).then(paint) };
+
+  function boot() {
+    styles(); let last = null;
+    setInterval(() => { const k = (window.pinpointClient || '') + '|' + (window.Clerk?.session ? 1 : 0); if (k !== last) { last = k; _data = null; _week = null; S.sel.clear(); status(); const sec = el('page-overages'); if (sec && sec.style.display === 'block') show(); } }, 1500);
+    setInterval(status, 5 * 60 * 1000);
+    // the Control Tower repaints its rows; put ours back each time
+    const fa = () => { const h = el('flow-actions'); if (h && !h.__ovgObs) { h.__ovgObs = true; new MutationObserver(() => { if (!h.querySelector('.pn-ct-ovg')) ctRow(); }).observe(h, { childList: true }); ctRow(); } };
+    fa(); new MutationObserver(fa).observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();

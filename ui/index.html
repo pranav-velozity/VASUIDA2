@@ -622,6 +622,7 @@ window.__clerkOnLoad = function() {
       <a class="pn-nav-item" href="#exec" id="nav-exec" onclick="event.preventDefault();window.show('#exec')">Executive</a>
       <a class="pn-nav-item" href="#map" id="nav-map" onclick="event.preventDefault();window.show('#map')">Transit Movements</a>
       <a class="pn-nav-item" href="#d2d" id="nav-d2d" style="display:none;" onclick="event.preventDefault();window.show('#d2d')">Shipments</a>
+      <a class="pn-nav-item" href="#overages" id="nav-overages" style="display:none;" onclick="event.preventDefault();window.show('#overages')">Overages</a>
       <a class="pn-nav-item" href="#reports" id="nav-reports" onclick="event.preventDefault();window.show('#reports')">Reports &amp; Downloads</a>
       <a class="pn-nav-item" href="#finance" id="nav-finance" onclick="event.preventDefault();window.show('#finance')" style="display:none;">Finance</a>
     </nav>
@@ -888,6 +889,7 @@ window.__clerkOnLoad = function() {
 <!-- Door-to-door freight. Rendered by d2d_hub_additive.js; shown only for clients with the
      freight_d2d capability, exactly like every other capability-gated page. -->
 <section id="page-d2d" class="hidden"></section>
+<section id="page-overages" class="hidden"></section>
 
 <section id="page-intake" class="hidden">
   <div class="flex items-center justify-between">
@@ -4248,6 +4250,7 @@ async function renderOpsInsights(view){
   root.innerHTML = '';
   // Track the current view for later mirroring
   window._lastOpsView = view;
+  if(view==='overages'){ if(sub) sub.textContent='Units above plan — last five weeks, by supplier, brand or department'; if(window._overages&&window._overages.insights) window._overages.insights(root); else root.innerHTML='<div style="padding:24px;color:#6E6E73;font-size:13px">Overages are loading…</div>'; return; }
 
   const plan = Array.isArray(state.plan) ? state.plan : [];
   const recs = Array.isArray(state.records) ? state.records : []; // /records/summary (applied units etc)
@@ -6302,7 +6305,8 @@ window.__openPrebookModal = function(){
             {v:'zendesk',  l:'Zendesk'},
             {v:'freight',  l:'Freight'},
             {v:'carton',   l:'Carton'},
-            {v:'transit',  l:'Transit'}
+            {v:'transit',  l:'Transit'},
+            {v:'overages', l:'Overages'}
           ].map(function(p){
             var cur = window._lastOpsView || 'overview';
             var active = (p.v === cur) ? ' ops-pill--active' : '';
@@ -6353,7 +6357,7 @@ window.__openPrebookModal = function(){
       card.style.cssText = 'background:#fff;border-radius:14px;width:100%;max-width:1400px;padding:28px 32px;position:relative;min-height:600px;';
       // Pills row
       var pillsHTML = '<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:16px;" id="wh-modal-pills">'
-        + [{v:'overview',l:'Overview'},{v:'supplier',l:'Supplier'},{v:'facility',l:'Facility'},{v:'zendesk',l:'Zendesk'},{v:'freight',l:'Freight'},{v:'carton',l:'Carton'},{v:'transit',l:'Transit'}].map(function(p){
+        + [{v:'overview',l:'Overview'},{v:'supplier',l:'Supplier'},{v:'facility',l:'Facility'},{v:'zendesk',l:'Zendesk'},{v:'freight',l:'Freight'},{v:'carton',l:'Carton'},{v:'transit',l:'Transit'},{v:'overages',l:'Overages'}].map(function(p){
             var cur = window._lastOpsView||'overview';
             var active = (p.v===cur) ? ' ops-pill--active' : '';
             return '<button class="ops-pill wh-modal-pill' + active + '" data-opsview="' + p.v + '" style="height:28px;font-size:11px;">' + p.l + '</button>';
@@ -6574,7 +6578,7 @@ window.__openPrebookModal = function(){
 <script src="/public/elevate_additive.js?v=7" defer></script>
 <script src="/public/uid_labels_additive.js?v=12" defer></script>
   <script src="/public/finance_additive.js?v=43" defer></script>
-  <script src="/public/finance_clients_additive.js?v=9" defer></script>
+  <script src="/public/finance_clients_additive.js?v=10" defer></script>
   <script src="/public/collaboration_additive.js?v=2" defer></script>
   <script src="/public/exec_pdf_additive.js?v=3" defer></script>
   <script src="/public/noncompliance_additive.js?v=4" defer></script>
@@ -6597,7 +6601,7 @@ window.__openPrebookModal = function(){
   };
   </script>
   <script src="/public/nav_owner_additive.js?v=3" defer></script>
-  <script src="/public/nav_groups_additive.js?v=2" defer></script>
+  <script src="/public/nav_groups_additive.js?v=3" defer></script>
   <script src="/public/tenancy_additive.js?v=26" defer></script>
   <script src="/public/reports_caps_additive.js?v=1" defer></script>
   <script src="/public/reports_bookings_additive.js?v=4" defer></script>
@@ -6625,6 +6629,7 @@ window.__openPrebookModal = function(){
   <script src="/public/d2d_hub_additive.js?v=63" defer></script>
   <script src="/public/performance_additive.js?v=9" defer></script>
   <script src="/public/sea_quotes_additive.js?v=3" defer></script>
+  <script src="/public/overages_additive.js?v=1" defer></script>
   <script src="/public/d2d_request_additive.js?v=9" defer></script>
   <script src="/public/simulator_additive.js?v=5" defer></script>
   <script src="/public/products_additive.js?v=11" defer></script>
@@ -7230,7 +7235,7 @@ document.addEventListener('DOMContentLoaded', function(){
   // Helper: hide all pages
   function _pnHideAll(){
     // page-flow lives inside page-dashboard — hiding page-dashboard hides page-flow too
-    ['page-dashboard','page-intake','page-exec','page-receiving','page-reports','page-map','page-finance','page-d2d','page-elevate','page-uid-labels'].forEach(id=>{
+    ['page-dashboard','page-intake','page-exec','page-receiving','page-reports','page-map','page-finance','page-d2d','page-elevate','page-uid-labels','page-overages'].forEach(id=>{
       const el=document.getElementById(id);
       if(el){el.classList.add('hidden');el.style.display='none';}
     });
@@ -7341,6 +7346,16 @@ document.addEventListener('DOMContentLoaded', function(){
       return;
     }
 
+    // ── Overages (route #overages, page-overages) — Operations ▾ → Overages ──
+    if(h==='#overages'){
+      _pnHideAll();
+      if(typeof window.hideMapPage==='function') window.hideMapPage();
+      _pnSetHash('#overages');
+      if(typeof window.showOveragesPage==='function') window.showOveragesPage();
+      else { var _ovI=setInterval(function(){ if(typeof window.showOveragesPage==='function'){ clearInterval(_ovI); window.showOveragesPage(); } },50); setTimeout(function(){ clearInterval(_ovI); },3000); }
+      syncPinpointNav('#overages');
+      return;
+    }
     // ── UID labels print queue (route #uid-labels, page-uid-labels) — VAS Ops ▾ → UID labels ──
     if(h==='#uid-labels'){
       _pnHideAll();
@@ -7465,6 +7480,7 @@ function syncPinpointNav(hash){
   if(hash==='#finance'){ const e=document.getElementById('nav-finance'); if(e) e.classList.add('active'); }
   else if(hash==='#map'){ const m=document.getElementById('nav-map'); if(m) m.classList.add('active'); }
   else if(hash==='#d2d'){ const m=document.getElementById('nav-d2d'); if(m) m.classList.add('active'); }
+  else if(hash==='#overages'){ const m=document.getElementById('nav-overages'); if(m) m.classList.add('active'); }
   else if(hash==='#reports'){ const r=document.getElementById('nav-reports'); if(r) r.classList.add('active'); }
   else if(hash==='#receiving'){ const rec=document.getElementById('nav-receiving'); if(rec) rec.classList.add('active'); }
   else if(hash==='#intake'){ const vas=document.getElementById('nav-intake-pn'); if(vas) vas.classList.add('active'); }
