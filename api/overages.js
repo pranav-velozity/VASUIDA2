@@ -7,8 +7,8 @@
      · detection runs after every UID import, when the page is opened, and hourly — nothing is typed
      · one row per client × week × PO × SKU; state open | accepted | rejected; who, when, how
        (user | pulse | default | go)
-     · decide by Friday 10:00 Sydney of the week; a line that first appears after that goes to the
-       next Friday. At the deadline every open line is accepted by default and the buttons close.
+     · decide by Friday 10:00 Sydney of the week, whenever the line was reported. At the deadline every
+       open line is accepted by default and the buttons close; a line reported later closes at once.
      · mail at 06:00 Sydney Tue–Fri from Pulse's mailbox, only when something new was reported
        since the last mail; grouped by supplier with brand and department; one button → #overages.
        Recipients: Mail → "Overages · decide" (to) and "Overages · copy" (cc, VelOzity's inbox by default).
@@ -67,12 +67,11 @@ module.exports = function overages(deps) {
   const CLOSE_DOW = 5, CLOSE_HOUR = 10;   // Friday 10:00 Sydney
   let RTV = null; const setReturns = (m) => { RTV = m; };   // drop 2: the rejects' return batches
 
-  // The Friday 10:00 that closes a line first seen at Sydney time t, for week ws: that week's
-  // Friday if it has not passed, else the next Friday.
-  function decideByFor(ws, t) {
-    const fri = addDays(ws, 4) + 'T10:00';
-    return (sydNowStr(t) < fri) ? fri : addDays(ws, 11) + 'T10:00';
-  }
+  // The week's Friday 10:00 Sydney closes every line of that week — however late it was reported.
+  // A line first seen after that is accepted by default at once and shown for information.
+  function decideByFor(ws) { return addDays(ws, 4) + 'T10:00'; }
+  // Dec 2026: earlier builds rolled late lines to the next Friday; re-stamp them once.
+  try { for (const r of db.prepare(`SELECT id, week_start, decide_by FROM overage`).all()) { const want = decideByFor(r.week_start); if (r.decide_by !== want) db.prepare('UPDATE overage SET decide_by = ? WHERE id = ?').run(want, r.id); } } catch (_) {}
   const isClosed = (row) => sydNowStr() >= row.decide_by;
 
   // ── the week's plan lines against applied units: the discrepancy report's rule, with the
@@ -111,7 +110,7 @@ module.exports = function overages(deps) {
       ON CONFLICT(client_id, week_start, po, sku) DO UPDATE SET supplier=excluded.supplier, brand=excluded.brand, dept_code=excluded.dept_code, product=excluded.product, supplier_email=excluded.supplier_email,
         planned=excluded.planned, applied=excluded.applied, tolerance=excluded.tolerance, over=excluded.over, unit_cost=excluded.unit_cost, value=excluded.value, updated_at=excluded.updated_at`);
     const tx = db.transaction(() => {
-      for (const l of lines) { keep.add(l.po + '|||' + l.sku); ins.run({ id: id('ov'), client_id: client, week_start: ws, ...l, decide_by: decideByFor(ws, null), detected_at: t, updated_at: t }); }
+      for (const l of lines) { keep.add(l.po + '|||' + l.sku); ins.run({ id: id('ov'), client_id: client, week_start: ws, ...l, decide_by: decideByFor(ws), detected_at: t, updated_at: t }); }
       for (const r of db.prepare(`SELECT id, po, sku FROM overage WHERE client_id = ? AND week_start = ? AND state = 'open'`).all(client, ws)) if (!keep.has(r.po + '|||' + r.sku)) db.prepare('DELETE FROM overage WHERE id = ?').run(r.id);
     });
     tx();
