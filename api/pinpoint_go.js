@@ -102,6 +102,7 @@ module.exports = function makeGo(deps) {
     // Sea quotes: a costed week awaiting the client — ✓ sends the reminder
     try { if (deps.sea) out.push(...deps.sea.cards(client, 'admin')); } catch (e) { console.warn('[go] sea', e.message); }
     try { if (deps.overages) out.push(...deps.overages.cards(client, 'admin')); } catch (e) { console.warn('[go] overages', e.message); }
+    try { if (deps.rtv) out.push(...deps.rtv.cards(client, 'admin')); } catch (e) { console.warn('[go] rtv', e.message); }
     // Drop A: what the partner wrote to Pulse's mailbox, read into items — approve here, the desk's routes run
     let props = []; try { props = db.prepare(`SELECT * FROM pulse_mail_proposal WHERE client_id = ? AND status = 'pending' ORDER BY created_at DESC`).all(client); } catch (_) {}
     for (const p of props) {
@@ -243,7 +244,7 @@ module.exports = function makeGo(deps) {
         const want = str(req.query.client).toUpperCase(); const clients = me.clients.map(c => c.id).filter(c => !want || c === want);
         let cards = []; let motion;
         if (me.role === 'admin') for (const c of clients) cards.push(...adminCards(c));
-        else if (me.role === 'ops') cards = [];   // VelOzity staff without the admin role: Pulse answers, the desk decides
+        else if (me.role === 'ops') { cards = []; for (const c of clients) { try { if (deps.rtv) cards.push(...deps.rtv.cards(c, 'ops')); } catch (e) { console.warn('[go] rtv', e.message); } } }   // VelOzity staff without the admin role: the warehouse's return batches; Pulse answers the rest, the desk decides
         else if (me.role === 'client') { for (const c of clients) cards.push(...clientCards(c)); motion = []; for (const c of clients) motion.push(...await clientMotion(c)); }
         else if (me.role === 'partner') for (const c of clients) cards.push(...partnerCards(c));
         cards.sort((a, b) => (a.age_min == null ? 1e9 : a.age_min) - (b.age_min == null ? 1e9 : b.age_min));
