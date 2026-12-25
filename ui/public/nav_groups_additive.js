@@ -57,7 +57,6 @@
     if (busy) return; busy = true;
     try {
       styles(); extras(); const bar = el('pn-nav-items'); if (!bar) return;
-      const vas = el('nav-vas-dd'); if (vas) vas.style.display = 'none';   // its children now live under Operations
       for (const g of GROUPS) {
         const dd = ensureGroup(g); const menu = el(g.id + '-menu');
         const nodes = g.members.map(el).filter(Boolean);
@@ -67,6 +66,7 @@
         dd.style.display = ''; nodes.forEach(n => { if (n.parentNode !== menu) menu.appendChild(n); });
         const top = el(g.id + '-top'); if (top) top.classList.toggle('on-child', nodes.some(n => n.classList.contains('active')));
       }
+      if (bar.classList.contains('pn-settling')) bar.classList.remove('pn-settling');   // first arrangement done: paint the bar
     } catch (e) { console.warn('[nav-groups]', e.message); throw e; } finally { busy = false; }
   }
   function wrapRouter() { /* nothing routed here: Pulse is the rail's full layout, What if is #simulator */ }
@@ -74,8 +74,8 @@
   function boot() {
     styles(); wrapRouter();
     // after the whole settle (other hooks fold singles away, then ordering), so the counts are final
-    const hook = () => { if (window.pinpointNav) { window.pinpointNav.onSettle(() => setTimeout(arrange, 0)); arrange(); } else setTimeout(hook, 200); }; hook();
-    setInterval(arrange, 1500);
+    const hook = () => { if (window.pinpointNav && window.pinpointNav.onArranged) { window.pinpointNav.onArranged(() => arrange()); } else setTimeout(hook, 200); }; hook();
+    setTimeout(() => { const b = el('pn-nav-items'); if (b && b.classList.contains('pn-settling')) b.classList.remove('pn-settling'); }, 3000);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

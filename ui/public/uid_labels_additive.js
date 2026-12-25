@@ -600,7 +600,7 @@
   };
   // The nav entry follows the page: VelOzity staff and partner warehouses (Kerry); never a client login.
   // staff and partner warehouses, and only while the active client has VAS (UID labels are an ICONIC warehouse tool)
-  function gateNav() { const a = document.getElementById('nav-vas-uidlabels'); if (!a) return; const caps = window.pinpointCaps; const vas = !Array.isArray(caps) || caps.includes('vas_labelling') || caps.includes('vas_ops'); const on = (window.pinpointIsInternal === true || window.pinpointIsPartner === true) && vas; a.style.display = on ? '' : 'none'; if (on) { const dd = document.getElementById('nav-vas-dd'); if (dd && dd.style.display === 'none') dd.style.display = ''; } }
+  function gateNav() { const a = document.getElementById('nav-vas-uidlabels'); if (!a) return; const caps = window.pinpointCaps; const vas = !Array.isArray(caps) || caps.includes('vas_labelling') || caps.includes('vas_ops'); const on = (window.pinpointIsInternal === true || window.pinpointIsPartner === true) && vas; a.style.display = on ? '' : 'none'; if (on) { const dd = document.getElementById('nav-vas-dd'); if (dd && dd.contains(a) && dd.style.display === 'none') dd.style.display = ''; } }   // only while the item still lives under VAS Ops (the grouped header moves it under Operations)
   // Re-checked on a slow tick as well as the event: identity and capabilities arrive asynchronously
   // and a missed event left the warehouse (a partner login) without its most important page.
   gateNav(); window.addEventListener('tenancy:ready', gateNav); setInterval(gateNav, 1500);
