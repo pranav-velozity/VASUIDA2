@@ -1171,6 +1171,7 @@ function validInvoiceTypes(clientId) {
     const extra = [];
     if (codes.includes('INBOUND_PALLET')) extra.push('INBOUND');
     if (codes.includes('ENVELOPE_DISPATCHED')) extra.push('FULFILMENT');
+    if (codes.includes('RTV_HANDLING_UNIT')) extra.push('RTV');
     return [...base, ...extra];
   } catch (e) { return base; }
 }
@@ -7494,6 +7495,7 @@ function genInvoiceRef(type, weekStart, existingCount) {
                : type === 'MISC' ? `VOZ_${code}_MISC`
                : type === 'D2D' ? `VOZ_${code}_D2D`        // door-to-door, per booking
                : type === 'GST' ? `VOZ_${code}_GSTADV`     // import GST disbursement advice, per booking
+               : type === 'RTV' ? `VOZ_${code}_RTV`        // return to supplier, per week
                                 : `VOZ_${code}_INAD2D`;
   const pattern = `${prefix}_${weekCode}-%`;
   const existing = db.prepare(
@@ -7559,7 +7561,8 @@ app.post('/finance/invoices', authenticateRequest, requireRole(['admin']), requi
     const taxableLines = lines.filter(l => !l.gst_free);
     const subtotal = taxableLines.reduce((s, l) => s + (parseFloat(l.total)||0), 0);
     const gst = Math.round(subtotal * 0.10 * 100) / 100;
-    const customsAmt = parseFloat(customs) || 0;
+    // customs = the GST-free amount; when the caller does not say, it is the GST-free lines themselves (pass-through at cost)
+    const customsAmt = (customs === undefined || customs === null) ? lines.filter(l => l.gst_free).reduce((a, l) => a + (parseFloat(l.total) || 0), 0) : (parseFloat(customs) || 0);
     const miscAmt = parseFloat(misc_total) || 0;
     // misc lines are already included in subtotal (taxableLines includes is_misc lines)
     // so total = subtotal + gst + customs only — miscAmt is stored for reference but not added again
@@ -7569,8 +7572,8 @@ app.post('/finance/invoices', authenticateRequest, requireRole(['admin']), requi
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, curClient(), type, week_start, ref, invStatus, invoice_date||null, due_date||null, subtotal, gst, customsAmt, miscAmt, total, notes||null);
     // Insert lines
     lines.forEach((l, i) => {
-      db.prepare(`INSERT INTO fin_invoice_lines (id,invoice_id,sort_order,description,unit_label,rate,quantity,total,gst_free,is_misc)
-        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), id, i, l.description||'', l.unit_label||'', parseFloat(l.rate)||0, parseFloat(l.quantity)||0, parseFloat(l.total)||0, l.gst_free?1:0, l.is_misc?1:0);
+      db.prepare(`INSERT INTO fin_invoice_lines (id,invoice_id,sort_order,description,unit_label,rate,quantity,total,gst_free,is_misc,pass_through)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(uuidv4(), id, i, l.description||'', l.unit_label||'', parseFloat(l.rate)||0, parseFloat(l.quantity)||0, parseFloat(l.total)||0, l.gst_free?1:0, l.is_misc?1:0, l.pass_through?1:0);
     });
     const inv = db.prepare('SELECT * FROM fin_invoices WHERE id = ? AND client_id = ?').get(id, curClient());
     inv.lines = db.prepare('SELECT * FROM fin_invoice_lines WHERE invoice_id = ? ORDER BY sort_order').all(id);
@@ -7898,6 +7901,16 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
         return res.json({ type:'AIR', week_start, lanes: airLanes, lines, customs, notes,
           air_units: airUnits, subtotal:_labelTotal, gst:0, total:customs + _labelTotal });
       }
+    }
+    if (type === 'RTV') {
+      // Return to supplier (overages drop 3): the week's collected return batches, each as a block —
+      // handling per rejected unit with the per-supplier minimum, storage per carton per day from the
+      // Saturday of the handover week to collection, carton labels, courier at cost (paid on behalf).
+      if (!_rtv) return res.status(400).json({ error: 'Unknown type' });
+      const _cr = curClient(); const r = _rtv.invoiceLines(_cr, week_start, (code) => rateFor(_cr, code, 0));
+      const subtotal = r.lines.filter(l => !l.gst_free).reduce((a, l) => a + l.total, 0); const pt = r.lines.filter(l => l.gst_free).reduce((a, l) => a + l.total, 0);
+      const gst = Math.round(subtotal * 0.10 * 100) / 100;
+      return res.json({ type: 'RTV', client_id: _cr, week_start, lines: r.lines, batches: r.batches, pending: r.pending, rates: r.rates, customs: 0, notes: r.notes, subtotal: Math.round(subtotal * 100) / 100, gst, total: Math.round((subtotal + gst + pt) * 100) / 100 });
     }
     if (type === 'MISC') {
       // Over-and-above charges have no source in Pinpoint: the invoice starts empty and the
@@ -8788,6 +8801,8 @@ function renderInvoicePdfBuffer(inv) {
       ? `Door-to-door freight services provided to ${_party} by VelOzity for booking ${inv.booking_ref || ''}: pickup, export clearance, international carriage, import clearance and delivery${_to}. ${(inv.lines || []).some(l => l.pass_through) ? `Government and statutory charges paid on behalf of ${_party} are shown as their own group, at cost.` : 'Import GST and duty are not part of this invoice; they are paid at clearance and advised separately at cost.'}`
       : type === 'GST'
       ? `Import GST${_meta.duty_aud > 0 ? ' and duty' : ''} paid to the Australian Border Force on behalf of ${_party} for booking ${inv.booking_ref || ''}${_meta.entry_number ? ` (entry ${_meta.entry_number})` : ''}, recharged at cost: AUD ${Number(_meta.aud_paid || 0).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at ${Number(_meta.fx_rate || 0)} AUD per USD. No GST applies to this recharge. The finalised import declaration and the Border Force receipt are attached.`
+      : type === 'RTV'
+      ? `Return-to-supplier handling for units delivered above plan and rejected by ${_party} in the week of ${inv.week_start || ''}: pick and segregation, packing, the supplier notice and hold storage until collection. ${(inv.lines || []).some(l => l.pass_through) ? 'Freight paid to third parties for the return is recharged at cost. ' : ''}Recoverable from the supplier under ${_party}'s purchase terms.`
       : type === 'MISC'
       ? `Services provided to ${_party} by VelOzity as detailed below.`
       : type === 'VAS'
@@ -8843,8 +8858,8 @@ function renderInvoicePdfBuffer(inv) {
 
     // Door to door (Dec 2026): two groups — VelOzity's services, then what was paid on the client's behalf at cost —
     // each with its own subtotal, so the client sees which part is VelOzity's.
-    const ptLines = type === 'D2D' ? lines.filter(l => l.pass_through) : [];
-    if (type === 'D2D' && ptLines.length) {
+    const ptLines = (type === 'D2D' || type === 'RTV') ? lines.filter(l => l.pass_through) : [];
+    if ((type === 'D2D' || type === 'RTV') && ptLines.length) {
       const svcLines = lines.filter(l => !l.pass_through);
       doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill();
       doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text('VELOZITY SERVICES', 56, y + 4);
@@ -8857,7 +8872,7 @@ function renderInvoicePdfBuffer(inv) {
       y += 14; ptLines.forEach((l, i) => drawLine({ ...l, description: (l.description || '') + '   · at cost' }, svcLines.length + i));
       const ptTotal = ptLines.reduce((a, l) => a + (parseFloat(l.total) || 0), 0);
       doc.fontSize(8).font('Helvetica-Bold').fillColor(MID).text(`Paid on behalf of ${who}`, 200, y + 5, { width: 225, align: 'right' }).text(fmtUSD(ptTotal), 430, y + 5, { width: 109, align: 'right' }); y += 18;
-      doc.fontSize(7).font('Helvetica').fillColor(MID).text('Government and statutory charges paid to the Australian Border Force and the Department of Agriculture for this shipment, recharged at cost. Receipts available on request.', 56, y, { width: W - 12 }); y += 22;
+      doc.fontSize(7).font('Helvetica').fillColor(MID).text(type === 'RTV' ? 'Freight paid to third parties for the return, recharged at cost. Receipts available on request.' : 'Government and statutory charges paid to the Australian Border Force and the Department of Agriculture for this shipment, recharged at cost. Receipts available on request.', 56, y, { width: W - 12 }); y += 22;
     } else if (type === 'SEA' && mainLines.some(l => /^In-land, clearance/i.test(String(l.description || '')))) {
       // Sea (Dec 2026): ocean freight per container, then the fixed landside line per container, each under its own band
       const ocean = mainLines.filter(l => !/^In-land, clearance/i.test(String(l.description || ''))), land = mainLines.filter(l => /^In-land, clearance/i.test(String(l.description || '')));
@@ -8874,7 +8889,7 @@ function renderInvoicePdfBuffer(inv) {
       y += 14;
       miscLines.forEach((l, i) => drawLine(l, mainLines.length + i));
     }
-    if (customsLines.length && !(type === 'D2D' && ptLines.length)) {
+    if (customsLines.length && !((type === 'D2D' || type === 'RTV') && ptLines.length)) {
       doc.rect(50, y, W, 14).fillColor('#F5F5F7').fill();
       doc.fontSize(7).font('Helvetica-Bold').fillColor(LIGHT).text('CUSTOMS / GST-FREE', 56, y + 4);
       y += 14;
@@ -8899,7 +8914,7 @@ function renderInvoicePdfBuffer(inv) {
     }
     if (subtotal) totRow('Subtotal (excl. GST)', fmtUSD(subtotal));
     if (gst)      totRow('GST at 10%', fmtUSD(gst));
-    if (customs)  totRow('Customs Clearance (GST-free)', fmtUSD(customs));
+    if (customs)  totRow((type === 'D2D' || type === 'RTV') && ptLines.length ? 'Paid on behalf (GST-free)' : 'Customs Clearance (GST-free)', fmtUSD(customs));
 
     // Total payable highlighted box
     y += 2;
@@ -20378,6 +20393,20 @@ const QTY_SOURCES = ['applied_units', 'carton_delta', 'cartons_replaced', 'palle
   } catch (e) { console.error('[rates:carton-basis]', e.message); }
 })();
 
+// Dec 2026, overages drop 3: the four return-to-supplier lines on every VAS client's card, at 0 (no line until set).
+// RTV handling per rejected unit with a per-supplier minimum, hold storage per carton per day from the Saturday
+// of the handover week to collection, the carton labels printed at pack. Courier goes on the invoice at cost.
+(function rateRtvV1(){
+  try {
+    if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='rates_rtv_v1'`).get()) return;
+    const ins = db.prepare(`INSERT OR IGNORE INTO client_rate (client_id, service_code, label, unit, rate, currency, invoice_type, qty_source, qty_multiplier, sort_order, gst_free) VALUES (?,?,?,?,?,?,'RTV','manual',1,?,0)`);
+    const RTV_DEFAULTS = [['rtv_handling_unit', 'RTV handling \u2014 pick, pack, report', 'rejected unit', 1], ['rtv_min_supplier', 'RTV handling \u2014 minimum per supplier return', 'return', 2], ['rtv_storage_carton_day', 'Hold storage', 'carton per day', 3], ['rtv_carton_label', 'Return carton label', 'label', 4]];
+    for (const c of db.prepare(`SELECT client_id FROM client_capability WHERE capability='vas_labelling' AND enabled=1 AND client_id <> '__meta'`).all()) for (const [code, label, unit, so] of RTV_DEFAULTS) ins.run(c.client_id, code, label, unit, 0, 'USD', so);
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta', 'rates_rtv_v1', 1)`).run();
+    console.log('[rates] RTV lines seeded at 0');
+  } catch (e) { console.error('[rates:rtv]', e.message); }
+})();
+
 // One-time metadata pass: gives the seeded rows their quantity behaviour and ordering,
 // and sets the invoice code used in reference numbers.
 // Dec 2026: the two week-invoice lines added after the templates step ran — give them their template once
@@ -20486,6 +20515,7 @@ function clientInvoiceTypes(clientId) {
   // 'CONFIG' is deliberately absent: those rows are settings, not something to invoice.
   if (has('freight_lanes') || has('transit_clearing')) { types.push('SEA', 'AIR'); }
   if (has('bookings')) types.push('D2D');        // door-to-door: per-booking invoice lines (import fees)
+  try { if (_ovg && _ovg.level(clientId) >= 1) types.push('RTV'); } catch (_) {}   // overages on: the return-to-supplier invoice by week
   types.push('MISC');                          // over-and-above charges, any client
   return types;
 }

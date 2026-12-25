@@ -165,6 +165,30 @@ module.exports = function rtv(deps) {
     return out;
   }
 
+  // ── drop 3: the week's invoice lines (Finance → Invoices → RTV), from the rate card ──
+  // One block per collected batch of the week: handling per rejected unit, the per-supplier minimum as a
+  // top-up line when it is more, hold storage per carton per day (Saturday of the handover week → collection),
+  // carton labels, and courier at cost as paid on behalf. A rate at 0 leaves its line off.
+  function invoiceLines(client, ws, rateOf) {
+    ws = mondayOf(ws); sync(client);
+    const R = { unit: Number(rateOf('rtv_handling_unit')) || 0, min: Number(rateOf('rtv_min_supplier')) || 0, storage: Number(rateOf('rtv_storage_carton_day')) || 0, label: Number(rateOf('rtv_carton_label')) || 0 };
+    const r2 = (v) => Math.round(Number(v || 0) * 100) / 100; const lines = []; const blocks = []; const pending = [];
+    for (const b of db.prepare(`SELECT * FROM rtv_batch WHERE client_id = ? AND week_start = ? ORDER BY seq`).all(client, ws)) {
+      const s = shape(b, true); if (b.state !== 'collected') { pending.push({ ref: s.ref, supplier: s.supplier, state: b.state, units: s.units, storage_days: s.storage.days }); continue; }
+      const tag = `${s.ref} · ${s.supplier}`; const skus = s.items.map(i => `${i.sku} ×${i.picked_units == null ? i.over : i.picked_units}`).join(', ');
+      const handling = r2(s.units * R.unit); const topUp = R.min > handling ? r2(R.min - handling) : 0; const cartons = b.cartons || 1; const days = s.storage.days;
+      if (R.unit > 0 || R.min > 0) lines.push({ description: `Return-to-supplier handling — pick, pack, supplier notice · ${tag} · ${skus}`, unit_label: 'rejected unit', rate: R.unit, quantity: s.units, total: handling, gst_free: 0, is_misc: 0, pass_through: 0, batch: s.ref });
+      if (topUp > 0) lines.push({ description: `Return-to-supplier handling — minimum per supplier return · ${tag}`, unit_label: 'return', rate: topUp, quantity: 1, total: topUp, gst_free: 0, is_misc: 0, pass_through: 0, batch: s.ref });
+      if (R.storage > 0 && days > 0) lines.push({ description: `Hold storage — ${cartons} carton${cartons === 1 ? '' : 's'} × ${days} day${days === 1 ? '' : 's'} · ${fmtD(b.storage_from)} to ${fmtD(b.collected_at)} · ${tag}`, unit_label: 'carton-day', rate: R.storage, quantity: cartons * days, total: r2(cartons * days * R.storage), gst_free: 0, is_misc: 0, pass_through: 0, batch: s.ref });
+      if (R.label > 0 && b.labels > 0) lines.push({ description: `Return carton labels · ${tag}`, unit_label: 'label', rate: R.label, quantity: b.labels, total: r2(b.labels * R.label), gst_free: 0, is_misc: 0, pass_through: 0, batch: s.ref });
+      if (b.collect_mode === 'courier' && Number(b.courier_cost) > 0) lines.push({ description: `Courier to supplier${b.courier_ref ? ' · ' + b.courier_ref : ''} · ${tag}`, unit_label: 'shipment', rate: r2(b.courier_cost), quantity: 1, total: r2(b.courier_cost), gst_free: 1, is_misc: 0, pass_through: 1, batch: s.ref });
+      blocks.push({ ref: s.ref, supplier: s.supplier, units: s.units, cartons, labels: b.labels || 0, storage_days: days, collected_at: b.collected_at, collect_mode: b.collect_mode, courier_cost: b.courier_cost, total: r2(lines.filter(l => l.batch === s.ref).reduce((a, l) => a + l.total, 0)) });
+    }
+    lines.forEach((l, i) => { l.sort_order = i; });
+    const notes = [blocks.length ? `${blocks.length} return${blocks.length === 1 ? '' : 's'} collected in ${isoWeek(ws)}: ${blocks.map(b => b.ref + ' (' + b.supplier + ', ' + b.units + ' units)').join('; ')}.` : `No return collected in ${isoWeek(ws)} yet.`, pending.length ? `Not yet collected, not on this invoice: ${pending.map(p => p.ref + ' (' + p.state + (p.storage_days ? ', storage day ' + p.storage_days : '') + ')').join('; ')}.` : '', Object.values(R).every(v => !v) ? 'All four RTV rates are 0 on the rate card — set them under Finance → Rates for the lines to appear.' : ''].filter(Boolean).join(' ');
+    return { lines, batches: blocks, pending, rates: R, notes };
+  }
+
   // ── auth + routes ──
   function who(req) {
     let t = null; try { t = tenancyResolve(req.auth && req.auth.orgId, req.auth && req.auth.orgRole); } catch (_) {}
@@ -186,5 +210,5 @@ module.exports = function rtv(deps) {
       try { const buf = await pdf(kind, b); res.setHeader('content-type', 'application/pdf'); res.setHeader('content-disposition', `inline; filename="${b.ref}_${kind === 'hold' ? 'hold_cards' : kind === 'pick' ? 'pick_list' : 'return_note'}.pdf"`); res.end(buf); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
   }
 
-  return { mount, sync, list, stateByLine, lineLocked, cards, shape, batch, _internals: { stage, noteText, STAGES } };
+  return { mount, sync, list, stateByLine, lineLocked, cards, shape, batch, invoiceLines, _internals: { stage, noteText, STAGES } };
 };
