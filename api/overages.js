@@ -65,6 +65,7 @@ module.exports = function overages(deps) {
   const level = (client) => rule(client, 'overages', 0);
   const tolerance = (client) => { try { const t = toleranceFor(client); return Number.isFinite(Number(t)) ? Number(t) : 5; } catch (_) { return 5; } };
   const CLOSE_DOW = 5, CLOSE_HOUR = 10;   // Friday 10:00 Sydney
+  let RTV = null; const setReturns = (m) => { RTV = m; };   // drop 2: the rejects' return batches
 
   // The Friday 10:00 that closes a line first seen at Sydney time t, for week ws: that week's
   // Friday if it has not passed, else the next Friday.
@@ -165,8 +166,10 @@ module.exports = function overages(deps) {
   }
   function view(client, ws, internal) {
     ws = ws ? mondayOf(ws) : currentWeek(client); const H = history(client, ws);
+    try { if (RTV) RTV.sync(client); } catch (_) {}
     const rows = db.prepare(`SELECT * FROM overage WHERE client_id = ? AND week_start = ? ORDER BY supplier, po, sku`).all(client, ws);
-    const lines = rows.map(r => shape(r, H, internal)); const open = lines.filter(l => l.state === 'open');
+    const rs = RTV ? RTV.stateByLine(client, ws) : {};
+    const lines = rows.map(r => ({ ...shape(r, H, internal), ...(rs[r.id] ? { return_state: rs[r.id].state, return_ref: rs[r.id].ref, return_locked: rs[r.id].state !== 'rejected' } : {}) })); const open = lines.filter(l => l.state === 'open');
     const sum = (xs, k) => r2(xs.reduce((a, x) => a + (Number(x[k]) || 0), 0));
     const deadline = lines.length ? lines.map(l => l.decide_by).sort()[0] : addDays(ws, 4) + 'T10:00';
     const dm = deptMap(); const depts = {}; for (const l of lines) depts[l.dept_code] = dm[l.dept_code] ? { code: l.dept_code, name: dm[l.dept_code].name, segment: dm[l.dept_code].segment, admin: dm[l.dept_code].admin } : { code: l.dept_code, name: null, segment: null, admin: null };
@@ -184,15 +187,15 @@ module.exports = function overages(deps) {
   // ── deciding ──
   function decide(client, ids, decision, who, how, note) {
     const d = decision === 'reject' ? 'rejected' : decision === 'accept' ? 'accepted' : decision === 'undo' ? 'open' : null; if (!d) return { error: 'decision', message: 'accept, reject or undo' };
-    const t = now(); const done = [], closed = [], missing = [];
+    const t = now(); const done = [], closed = [], missing = [], locked = [];
     const tx = db.transaction(() => {
-      for (const oid of ids) { const r = row(oid); if (!r || r.client_id !== client) { missing.push(oid); continue; } if (isClosed(r)) { closed.push(oid); continue; }
+      for (const oid of ids) { const r = row(oid); if (!r || r.client_id !== client) { missing.push(oid); continue; } if (isClosed(r)) { closed.push(oid); continue; } if (r.state === 'rejected' && d !== 'rejected' && RTV && RTV.lineLocked(r)) { locked.push(oid); continue; }
         if (d === 'open') db.prepare(`UPDATE overage SET state = 'open', decided_by = NULL, decided_at = NULL, decided_how = NULL, decided_note = NULL, updated_at = ? WHERE id = ?`).run(t, oid);
         else db.prepare(`UPDATE overage SET state = ?, decided_by = ?, decided_at = ?, decided_how = ?, decided_note = ?, updated_at = ? WHERE id = ?`).run(d, who || null, t, how || 'user', str(note).slice(0, 300) || null, t, oid);
         done.push(oid); }
     });
-    tx();
-    return { ok: true, decided: done, closed, missing, state: d };
+    tx(); try { if (RTV) RTV.sync(client); } catch (e) { L.warn('[overages] rtv sync ' + e.message); }
+    return { ok: true, decided: done, closed, missing, locked, state: d };
   }
   // Pulse's verdicts applied to every open line of the week
   function applyPulse(client, ws, who) {
@@ -204,6 +207,7 @@ module.exports = function overages(deps) {
   function closeDue() {
     const t = now(); const due = db.prepare(`SELECT id, client_id FROM overage WHERE state = 'open' AND decide_by <= ?`).all(sydNowStr()); const by = {};
     for (const r of due) { db.prepare(`UPDATE overage SET state = 'accepted', decided_by = 'pinpoint', decided_at = ?, decided_how = 'default', decided_note = 'no decision by the deadline', updated_at = ? WHERE id = ?`).run(t, t, r.id); by[r.client_id] = (by[r.client_id] || 0) + 1; }
+    try { if (RTV) for (const c of Object.keys(by)) RTV.sync(c); } catch (e) { L.warn('[overages] rtv sync ' + e.message); }
     return by;
   }
 
@@ -343,6 +347,7 @@ module.exports = function overages(deps) {
       const b = req.body || {}; const ids = Array.isArray(b.ids) ? b.ids.map(String) : (b.id ? [String(b.id)] : []); if (!ids.length) return res.status(400).json({ error: 'ids' });
       const r = decide(w.client, ids, str(b.decision), signer(req), ['go', 'user'].includes(str(b.how)) ? str(b.how) : 'user', b.note); if (r.error) return res.status(400).json(r);
       if (!r.decided.length && r.closed.length) return res.status(409).json({ error: 'closed', message: 'Decisions closed Friday 10:00 Sydney — information only now', ...r });
+      if (!r.decided.length && r.locked.length) return res.status(409).json({ error: 'in_return', message: 'Already picked for return — the warehouse has it', ...r });
       res.json({ ...r, receipt: `${r.decided.length} line${r.decided.length === 1 ? '' : 's'} ${r.state === 'open' ? 'reopened' : r.state}${r.closed.length ? ' · ' + r.closed.length + ' already closed' : ''}` }); });
     app.post('/overages/pulse/apply', authenticateRequest, writeOpLimiter, (req, res) => { const w = gate(req, res); if (!w) return; if (w.internal && w.role !== 'admin') return res.status(403).json({ error: 'forbidden' }); const r = applyPulse(w.client, str(req.body && req.body.week_start) || null, signer(req)); res.json({ ...r, receipt: `Pulse's recommendation applied: ${r.rejected} rejected, ${r.accepted} accepted` }); });
     app.post('/overages/email', authenticateRequest, writeOpLimiter, async (req, res) => { const w = gate(req, res); if (!w) return; try { const r = await fromPage(w.client, req.body || {}, signer(req)); if (r.error) return res.status(r.error === 'nothing' ? 400 : 503).json(r); if (r.skipped) return res.status(409).json(r); res.json(r); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
@@ -351,5 +356,5 @@ module.exports = function overages(deps) {
     app.get('/overages/mails', authenticateRequest, requireInternalOrg, (req, res) => { const w = who(req); if (!w.client) return res.status(400).json({ error: 'client' }); res.json({ mails: db.prepare(`SELECT * FROM overage_mail WHERE client_id = ? ORDER BY sent_at DESC LIMIT 40`).all(w.client).map(m => ({ ...m, to: J(m.to_json, []), cc: J(m.cc_json, []), line_ids: J(m.line_ids, []) })) }); });
   }
 
-  return { mount, start, sync, afterImport, view, decide, applyPulse, closeDue, morning, cards, status, level, _internals: { linesFor, verdict, history, decideByFor, sydNowStr } };
+  return { mount, start, sync, afterImport, view, decide, applyPulse, closeDue, morning, cards, status, level, setReturns, _internals: { linesFor, verdict, history, decideByFor, sydNowStr } };
 };
