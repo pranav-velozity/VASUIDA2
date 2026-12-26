@@ -63,12 +63,19 @@ module.exports = function ({ db, rateFor, toleranceFor }) {
   function appliedFor(client, ws) {
     const recClient = hasCol('records', 'client_id');
     const m = new Map();
-    for (const r of db.prepare(`SELECT po_number, sku_code, COUNT(*) n FROM records WHERE ${recClient ? 'client_id = ? AND ' : ''}status = 'complete' AND date_local >= ? AND date_local <= ? GROUP BY po_number, sku_code`)
+    // applied = the client's stock plus what was pulled for return (records_applied): the supplier delivered it all
+    for (const r of db.prepare(`SELECT po_number, sku_code, COUNT(*) n FROM records_applied WHERE ${recClient ? 'client_id = ? AND ' : ''}status = 'complete' AND date_local >= ? AND date_local <= ? GROUP BY po_number, sku_code`)
       .all(...(recClient ? [client] : []), ws, addDays(ws, 6))) m.set(str(r.po_number).trim() + '|||' + str(r.sku_code).trim(), r.n);
     return m;
   }
+  // units pulled for return, by PO × SKU: on hold at VelOzity (not yet collected) and returned to the supplier
+  function rtvFor(client, ws) {
+    const m = new Map();
+    try { for (const r of db.prepare(`SELECT po_number, sku_code, SUM(CASE WHEN returned_at IS NULL THEN 1 ELSE 0 END) held, SUM(CASE WHEN returned_at IS NOT NULL THEN 1 ELSE 0 END) returned FROM records_rtv WHERE client_id = ? AND date_local >= ? AND date_local <= ? GROUP BY po_number, sku_code`).all(client, ws, addDays(ws, 6))) m.set(str(r.po_number).trim() + '|||' + str(r.sku_code).trim(), { held: r.held, returned: r.returned }); } catch (_) {}
+    return m;
+  }
   function linesFor(client, ws, tolerance) {
-    const plan = planFor(client, ws), applied = appliedFor(client, ws);
+    const plan = planFor(client, ws), applied = appliedFor(client, ws), rtv = rtvFor(client, ws);
     const seen = new Set(), lines = []; let units = { all: 0, sea: 0, air: 0 };
     for (const p of plan) {
       const po = str(p.po_number).trim(), sku = str(p.sku_code).trim(); if (!po || !sku) continue;
@@ -77,7 +84,8 @@ module.exports = function ({ db, rateFor, toleranceFor }) {
       units.all += app; units[mode] += app;
       const over = Math.max(0, app - planned - tolerance);
       const cost = (p.cost === null || p.cost === undefined || p.cost === '') ? null : (Number.isFinite(Number(p.cost)) ? Number(p.cost) : null);
-      if (over > 0) lines.push({ week_start: ws, supplier: str(p.supplier_name).trim() || '(not stated)', po, sku, mode, planned, applied: app, over, unit_cost: cost });
+      const rv = rtv.get(k) || { held: 0, returned: 0 };
+      if (over > 0) lines.push({ week_start: ws, supplier: str(p.supplier_name).trim() || '(not stated)', po, sku, mode, planned, applied: app, over, held: rv.held, returned: rv.returned, unit_cost: cost });
     }
     return { lines, units };
   }
@@ -180,13 +188,13 @@ module.exports = function ({ db, rateFor, toleranceFor }) {
     const s2 = wb.addWorksheet('Over-delivery lines');
     s2.columns = [
       { header: 'Week', key: 'wk', width: 12 }, { header: 'Supplier', key: 'sup', width: 34 }, { header: 'PO', key: 'po', width: 15 }, { header: 'SKU', key: 'sku', width: 18 }, { header: 'Freight', key: 'm', width: 9 },
-      { header: 'Planned', key: 'pl', width: 10 }, { header: 'Applied', key: 'ap', width: 10 }, { header: 'Over tolerance (units)', key: 'ov', width: 20 },
+      { header: 'Planned', key: 'pl', width: 10 }, { header: 'Applied', key: 'ap', width: 10 }, { header: 'Over tolerance (units)', key: 'ov', width: 20 }, { header: 'On hold for return', key: 'hd', width: 16 }, { header: 'Returned to supplier', key: 'rt', width: 18 },
       { header: 'Unit cost (USD)', key: 'uc', width: 15 }, { header: 'VAS / unit', key: 'vp', width: 11 }, { header: 'Freight / unit', key: 'fp', width: 13 }, { header: 'Customs / unit', key: 'cp', width: 14 }, { header: 'Duty / unit', key: 'dp', width: 11 }, { header: 'GST / unit', key: 'gp', width: 11 },
       { header: 'Goods value (USD)', key: 'g', width: 18 }, { header: 'VAS (USD)', key: 'v', width: 12 }, { header: 'Freight (USD)', key: 'f', width: 14 }, { header: 'Customs (USD)', key: 'c', width: 14 }, { header: 'Duty (USD)', key: 'd', width: 12 }, { header: 'GST (USD)', key: 'gs', width: 12 },
       { header: 'Total recoverable (USD)', key: 'r', width: 22 }, { header: 'Note', key: 'note', width: 44 }];
     s2.getRow(1).font = { bold: true }; s2.views = [{ state: 'frozen', ySplit: 1 }];
     const b = (v) => v == null ? '' : v;
-    for (const l of data.lines) s2.addRow({ wk: l.week_start, sup: l.supplier, po: l.po, sku: l.sku, m: l.mode.toUpperCase(), pl: l.planned, ap: l.applied, ov: l.over,
+    for (const l of data.lines) s2.addRow({ wk: l.week_start, sup: l.supplier, po: l.po, sku: l.sku, m: l.mode.toUpperCase(), pl: l.planned, ap: l.applied, ov: l.over, hd: l.held || 0, rt: l.returned || 0,
       uc: b(l.per.unit_cost), vp: b(l.per.vas), fp: b(l.per.freight), cp: b(l.per.customs), dp: b(l.per.duty), gp: b(l.per.gst),
       g: b(l.tot.unit_cost), v: b(l.tot.vas), f: b(l.tot.freight), c: b(l.tot.customs), d: b(l.tot.duty), gs: b(l.tot.gst), r: l.recoverable,
       note: [l.unpriced ? 'unpriced: no ' + l.unpriced.join(', ') : '', l.basis || ''].filter(Boolean).join(' · ') });
@@ -218,7 +226,7 @@ module.exports = function ({ db, rateFor, toleranceFor }) {
       : `<p class="empty">No PO × SKU line over the tolerance of ${data.tolerance} units — ${esc(data.period_label)}.</p>`;
     const detail = data.suppliers.map(g => `<div class="sup"><div class="sup-h">${esc(g.supplier)} <span class="sup-n">${g.totals.units_over.toLocaleString()} units over on ${g.totals.lines} line(s) · recoverable ${money(g.totals.recoverable)}</span></div>
       <table><thead><tr><th>Week</th><th>PO</th><th>SKU</th><th>Freight</th><th class="num">Planned</th><th class="num">Applied</th><th class="num">Over</th><th class="num">Unit cost</th><th class="num">Goods</th><th class="num">VAS</th><th class="num">Freight</th><th class="num">Customs</th><th class="num">Duty</th><th class="num">GST</th><th class="num">Recoverable</th></tr></thead><tbody>
-      ${g.lines.map(l => `<tr><td>${esc(l.week_start)}</td><td>${esc(l.po)}</td><td>${esc(l.sku)}</td><td>${l.mode.toUpperCase()}</td><td class="num">${l.planned.toLocaleString()}</td><td class="num">${l.applied.toLocaleString()}</td><td class="num"><b>${l.over.toLocaleString()}</b></td><td class="num">${m(l.per.unit_cost)}</td><td class="num">${m(l.tot.unit_cost)}</td><td class="num">${m(l.tot.vas)}</td><td class="num">${m(l.tot.freight)}</td><td class="num">${m(l.tot.customs)}</td><td class="num">${m(l.tot.duty)}</td><td class="num">${m(l.tot.gst)}</td><td class="num"><b>${money(l.recoverable)}</b>${l.unpriced ? ` <span class="rev" title="${esc('no ' + l.unpriced.join(', '))}">⚑</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`).join('');
+      ${g.lines.map(l => `<tr><td>${esc(l.week_start)}</td><td>${esc(l.po)}</td><td>${esc(l.sku)}</td><td>${l.mode.toUpperCase()}</td><td class="num">${l.planned.toLocaleString()}</td><td class="num">${l.applied.toLocaleString()}</td><td class="num"><b>${l.over.toLocaleString()}</b>${l.held ? `<div style="font-size:10px;color:#6E6E73;font-weight:400">on hold ${l.held.toLocaleString()}</div>` : ``}${l.returned ? `<div style="font-size:10px;color:#6E6E73;font-weight:400">returned ${l.returned.toLocaleString()}</div>` : ``}</td><td class="num">${m(l.per.unit_cost)}</td><td class="num">${m(l.tot.unit_cost)}</td><td class="num">${m(l.tot.vas)}</td><td class="num">${m(l.tot.freight)}</td><td class="num">${m(l.tot.customs)}</td><td class="num">${m(l.tot.duty)}</td><td class="num">${m(l.tot.gst)}</td><td class="num"><b>${money(l.recoverable)}</b>${l.unpriced ? ` <span class="rev" title="${esc('no ' + l.unpriced.join(', '))}">⚑</span>` : ''}</td></tr>`).join('')}</tbody></table></div>`).join('');
     const basis = `<div class="note">${basisRows(data).map(esc).join('<br>')}</div>`;
     // Per-supplier pieces for the report's By Supplier pages: a tile for the supplier's KPI strip and the lines table.
     const bySupplier = {};
@@ -226,7 +234,7 @@ module.exports = function ({ db, rateFor, toleranceFor }) {
       kpi: `<div class="kpi"><div class="kl">Over-delivery</div><div class="kv">${money(g.totals.recoverable)}</div><div class="ks">${g.totals.units_over.toLocaleString()} units over on ${g.totals.lines} line(s)${g.totals.unpriced ? ' · ' + g.totals.unpriced + ' partly unpriced' : ''}</div></div>`,
       table: `<div class="od-sub">Over-delivery above tolerance (${data.tolerance} units per PO × SKU) — ${esc(data.period_label)}</div>
       <table><thead><tr><th>Week</th><th>PO</th><th>SKU</th><th>Freight</th><th class="num">Planned</th><th class="num">Applied</th><th class="num">Over</th><th class="num">Unit cost</th><th class="num">Goods</th><th class="num">VAS</th><th class="num">Freight</th><th class="num">Customs</th><th class="num">Duty</th><th class="num">GST</th><th class="num">Recoverable</th></tr></thead><tbody>
-      ${g.lines.map(l => `<tr><td>${esc(l.week_start)}</td><td>${esc(l.po)}</td><td>${esc(l.sku)}</td><td>${l.mode.toUpperCase()}</td><td class="num">${l.planned.toLocaleString()}</td><td class="num">${l.applied.toLocaleString()}</td><td class="num"><b>${l.over.toLocaleString()}</b></td><td class="num">${m(l.per.unit_cost)}</td><td class="num">${m(l.tot.unit_cost)}</td><td class="num">${m(l.tot.vas)}</td><td class="num">${m(l.tot.freight)}</td><td class="num">${m(l.tot.customs)}</td><td class="num">${m(l.tot.duty)}</td><td class="num">${m(l.tot.gst)}</td><td class="num"><b>${money(l.recoverable)}</b>${l.unpriced ? ` <span class="rev" title="${esc('no ' + l.unpriced.join(', '))}">⚑</span>` : ''}</td></tr>`).join('')}</tbody>
+      ${g.lines.map(l => `<tr><td>${esc(l.week_start)}</td><td>${esc(l.po)}</td><td>${esc(l.sku)}</td><td>${l.mode.toUpperCase()}</td><td class="num">${l.planned.toLocaleString()}</td><td class="num">${l.applied.toLocaleString()}</td><td class="num"><b>${l.over.toLocaleString()}</b>${l.held ? `<div style="font-size:10px;color:#6E6E73;font-weight:400">on hold ${l.held.toLocaleString()}</div>` : ``}${l.returned ? `<div style="font-size:10px;color:#6E6E73;font-weight:400">returned ${l.returned.toLocaleString()}</div>` : ``}</td><td class="num">${m(l.per.unit_cost)}</td><td class="num">${m(l.tot.unit_cost)}</td><td class="num">${m(l.tot.vas)}</td><td class="num">${m(l.tot.freight)}</td><td class="num">${m(l.tot.customs)}</td><td class="num">${m(l.tot.duty)}</td><td class="num">${m(l.tot.gst)}</td><td class="num"><b>${money(l.recoverable)}</b>${l.unpriced ? ` <span class="rev" title="${esc('no ' + l.unpriced.join(', '))}">⚑</span>` : ''}</td></tr>`).join('')}</tbody>
       <tfoot><tr><td colspan="6"><b>Total</b></td><td class="num"><b>${g.totals.units_over.toLocaleString()}</b></td><td></td><td class="num"><b>${money(g.totals.unit_cost)}</b></td><td class="num"><b>${money(g.totals.vas)}</b></td><td class="num"><b>${money(g.totals.freight)}</b></td><td class="num"><b>${money(g.totals.customs)}</b></td><td class="num"><b>${money(g.totals.duty)}</b></td><td class="num"><b>${money(g.totals.gst)}</b></td><td class="num"><b>${money(g.totals.recoverable)}</b></td></tr></tfoot></table>` };
     const execTile = `<div class="kpi"><div class="kl">Over-delivery</div><div class="kv">${money(t.recoverable)}</div><div class="ks">${t.units_over.toLocaleString()} units over tolerance · ${t.lines} line(s) · ${data.suppliers.length} supplier(s)</div></div>`;
     const categoryRow = data.lines.length ? { label: 'Over-delivery above tolerance', grain: 'unit', count: t.lines, qty: t.units_over, cost: t.recoverable } : null;
