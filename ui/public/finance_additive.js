@@ -553,7 +553,9 @@ window._finTab=function(tab){
   if(tab==='invoices')renderInvoicesTab();
   if(tab==='pl')renderPLTab();
   if(tab==='expenses')renderExpensesTab();
-  if(tab==='rates')renderRatesTab();
+  if(tab==='rates'){ // Rates lives on the Clients page now: open it with the Rates tile expanded; the old tab stays reachable for the billing card
+    if(window._finClients&&window._finClients.open){ window._finTab('clients'); setTimeout(()=>window._finClients.open('rates'),900); return; }
+    renderRatesTab(); }
   if(tab==='quotes')renderQuotesTab();
   if(tab==='clients'){const h=el('fin-tab-clients');if(h&&window._finClients)window._finClients.render(h);}
   if(tab==='usage')renderUsageTab();
@@ -585,6 +587,7 @@ window._finSendInvoice = async function(id, ref, status){
   }catch(e){ alert('Could not send: '+(e.message||e)); }
 };
 
+window._finBillingCard=function(){ return renderBillingCard(); };
 async function renderBillingCard(){
   const host=el('fin-billing-host'); if(!host) return;
   let d;
@@ -629,7 +632,7 @@ async function renderBillingCard(){
     +'<div style="font-size:13px;font-weight:700;color:'+DARK+';">Client billing &amp; invoice recipients</div>'
     +'<div style="font-size:11px;color:'+LIGHT+';margin:2px 0 12px;">The legal name and ABN print on the invoice PDF. Recipients are used when an invoice is sent.</div>'
     +'<div id="fin-bill-msg"></div>'
-    +(d.clients||[]).map(card).join('')
+    +(d.clients||[]).filter(c=>!window._finBillingOnly||c.client_id===window._finBillingOnly).map(card).join('')
     +'</div>';
 
   host.querySelectorAll('[data-savebill]').forEach(function(btn){
