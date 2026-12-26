@@ -67,7 +67,7 @@ function statusBadge(status){
   const cfg={draft:{bg:'rgba(174,174,178,0.15)',color:MID,label:'Draft'},sent:{bg:'rgba(50,130,246,0.12)',color:BLUE,label:'Sent'},paid:{bg:'rgba(52,199,89,0.12)',color:GREEN,label:'Paid'},overdue:{bg:'rgba(153,0,51,0.12)',color:BRAND,label:'Overdue'}}[status]||{bg:BG,color:MID,label:status};
   return `<span style="display:inline-block;padding:2px 10px;border-radius:20px;font-size:10px;font-weight:600;background:${cfg.bg};color:${cfg.color};">${cfg.label}</span>`;
 }
-function typeIcon(t){return t==='VAS'?'⚙️':t==='SEA'?'🚢':t==='MISC'?'🧾':t==='RTV'?'↩️':'✈️';}
+function typeIcon(t){return t==='VAS'?'⚙️':t==='SEA'?'🚢':t==='MISC'?'🧾':t==='RTV'?'↩️':t==='D2D'?'🚚':'✈️';}
 function el(id){return document.getElementById(id);}
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 
@@ -858,7 +858,7 @@ async function renderInvoicesTab(){
       _finState.clientId=rc.client_id;
     }catch(e){ _finState.invTypes=['VAS','SEA','AIR']; }
     cont.innerHTML=`
-      <div id="fin-inv-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:28px;"></div>
+      <div id="fin-inv-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:24px;"></div>
       <div class="fin-card"><div class="fin-section-title">All Invoices</div><div id="fin-inv-table"></div></div>`;
     renderInvoiceGrid();renderInvoiceTable();
   }catch(e){cont.innerHTML=`<div style="color:${BRAND};padding:12px;">Error: ${esc(e.message)}</div>`;}
@@ -869,18 +869,18 @@ function renderInvoiceGrid(){
   const ws=_finState.week;
   const weekInvs=_finState.invoices.filter(i=>i.week_start===ws);
   const TYPES=_finState.invTypes||['VAS','SEA','AIR'];
-  cont.style.gridTemplateColumns='repeat('+Math.min(4,TYPES.length)+',1fr)';
+  cont.style.gridTemplateColumns='repeat(auto-fit,minmax(168px,1fr))';   // all types on one row where the width allows, else they wrap evenly
   cont.innerHTML=TYPES.map(type=>{
     const inv=weekInvs.find(i=>i.type===type);
     if(inv){
       return`<div class="fin-card" style="cursor:pointer;transition:box-shadow .15s;" onmouseenter="this.style.boxShadow='0 4px 24px rgba(0,0,0,0.1)'" onmouseleave="this.style.boxShadow='none'" onclick="window._finEditInvoice('${inv.id}')">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
           <div style="display:flex;align-items:center;gap:8px;">
-            <span style="font-size:20px;">${typeIcon(type)}</span>
+            <span style="font-size:17px;">${typeIcon(type)}</span>
             <div><div style="font-size:12px;font-weight:600;color:${DARK};">${type==='MISC'?'Miscellaneous':type}</div><div style="font-size:10px;color:${LIGHT};">${esc(inv.ref_number)}</div></div>
           </div>${statusBadge(inv.status)}
         </div>
-        <div style="font-size:24px;font-weight:700;color:${DARK};margin-bottom:6px;">${fmtUSD(inv.total)}</div>
+        <div style="font-size:19px;font-weight:700;color:${DARK};margin-bottom:6px;letter-spacing:-.01em;">${fmtUSD(inv.total)}</div>
         <div style="font-size:10px;color:${MID};margin-bottom:14px;">Due ${fmtDate(inv.due_date)}</div>
         <div style="display:flex;gap:6px;">
           <button class="fin-btn fin-btn-ghost" style="flex:1;font-size:11px;" onclick="event.stopPropagation();window._finEditInvoice('${inv.id}')">Edit</button>
@@ -893,11 +893,11 @@ function renderInvoiceGrid(){
       </div>`;
     }
     return`<div class="fin-card" style="cursor:pointer;border:1.5px dashed rgba(0,0,0,0.1);text-align:center;transition:all .15s;" onmouseenter="this.style.borderColor='${BRAND}'" onmouseleave="this.style.borderColor='rgba(0,0,0,0.1)'" onclick="window._finCreateInvoice('${type}','${ws}')">
-      <div style="padding:28px 0;">
-        <div style="font-size:28px;margin-bottom:8px;">${typeIcon(type)}</div>
-        <div style="font-size:12px;font-weight:600;color:${MID};margin-bottom:4px;">${type==='MISC'?'Miscellaneous':type==='RTV'?'Return to supplier':type} Invoice</div>
-        <div style="font-size:10px;color:${LIGHT};margin-bottom:12px;">${type==='MISC'?'Over-and-above charges · optional':type==='RTV'?'Collected returns of the week · from the RTV rates':'Not yet created'}</div>
-        <span style="background:${BRAND};color:#fff;border-radius:20px;padding:5px 16px;font-size:11px;font-weight:600;">+ Create</span>
+      <div style="padding:18px 0;">
+        <div style="font-size:22px;margin-bottom:6px;">${typeIcon(type)}</div>
+        <div style="font-size:12px;font-weight:600;color:${MID};margin-bottom:4px;">${type==='MISC'?'Misc':type==='RTV'?'RTV':type} Invoice</div>
+        <div style="font-size:10px;color:${LIGHT};margin-bottom:12px;">${type==='MISC'?'Over-and-above charges · optional':type==='RTV'?'Collected returns · RTV rates':'Not yet created'}</div>
+        <span style="background:${BRAND};color:#fff;border-radius:20px;padding:5px 14px;font-size:11px;font-weight:600;white-space:nowrap;display:inline-block;">+ Create</span>
       </div>
     </div>`;
   }).join('');
