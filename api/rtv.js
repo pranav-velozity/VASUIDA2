@@ -11,7 +11,7 @@
 'use strict';
 
 module.exports = function rtv(deps) {
-  const { db, OVG, BI, pulseFrom, recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log } = deps; const L = log || console;
+  const { db, OVG, BI, onStockChange, pulseFrom, recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log } = deps; const L = log || console;
   const crypto = require('crypto'); const PDFDocument = require('pdfkit'); const WD = require('./workdays');
   const str = (v) => String(v == null ? '' : v).trim(); const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -70,7 +70,7 @@ module.exports = function rtv(deps) {
       units, value: Math.round(value * 100) / 100, lines: lines.length, cartons: b.cartons, labels: b.labels,
       stages: { rejected: { at: b.rejected_at }, picked: { at: b.picked_at, by: b.picked_by }, packed: { at: b.packed_at, by: b.packed_by, cartons: b.cartons, labels: b.labels }, told: { at: b.told_at, to: b.told_to ? J(b.told_to, []) : [], by: b.told_by }, collected: { at: b.collected_at, by: b.collected_by, mode: b.collect_mode, courier_ref: b.courier_ref } },
       storage: { from: b.storage_from, days: b.state === 'collected' || sydDay() >= b.storage_from ? storageDays(b) : 0, running: b.state !== 'collected' && sydDay() >= b.storage_from }, note: b.note,
-      items: lines.map(l => ({ id: l.id, po: l.po, sku: l.sku, product: l.product, brand: l.brand, dept_code: l.dept_code, planned: l.planned, applied: l.applied, over: l.over, value: l.value, picked_units: l.picked_units })) };
+      items: lines.map(l => { const u = uidsOf(l.id); return { id: l.id, po: l.po, sku: l.sku, product: l.product, brand: l.brand, dept_code: l.dept_code, planned: l.planned, applied: l.applied, over: l.over, value: l.value, picked_units: l.picked_units, uids: u.map(x => x.uid), uids_held: u.filter(x => !x.returned_at).length, uids_returned: u.filter(x => x.returned_at).length, proposed: b.state === 'rejected' ? proposeUids(b.client_id, l).map(x => x.uid) : undefined }; }) };
     if (internal) { out.supplier_email = b.supplier_email; out.courier_cost = b.courier_cost; }
     return out;
   }
@@ -83,15 +83,58 @@ module.exports = function rtv(deps) {
   // for the client's line chips: batch state by line
   function stateByLine(client, ws) { const o = {}; for (const r of db.prepare(`SELECT o.id, b.state, b.ref FROM overage o JOIN rtv_batch b ON b.id = o.batch_id WHERE o.client_id = ? AND o.week_start = ?`).all(client, ws)) o[r.id] = { state: r.state, ref: r.ref }; return o; }
 
+  // ── the UIDs: proposed (the last N applied for the PO × SKU), confirmed at Picked, moved out of
+  //    records into records_rtv so every client count drops them; returned_at set at Collected ──
+  const uidsOf = (overageId) => db.prepare(`SELECT uid, held_at, returned_at FROM records_rtv WHERE overage_id = ? ORDER BY completed_at DESC, uid`).all(overageId);
+  function proposeUids(client, line) {
+    const n = line.picked_units == null ? line.over : line.picked_units; if (!(n > 0)) return [];
+    return db.prepare(`SELECT id, uid FROM records WHERE client_id = ? AND po_number = ? AND sku_code = ? AND status = 'complete' ORDER BY completed_at DESC, rowid DESC LIMIT ?`).all(client, line.po, line.sku, n);
+  }
+  // moves the confirmed UIDs of one line; refuses anything that is not that PO × SKU's applied stock
+  function holdUids(b, line, uids, who) {
+    const want = [...new Set((uids || []).map(u => str(u)).filter(Boolean))]; const n = line.picked_units == null ? line.over : line.picked_units;
+    if (want.length !== n) return { error: 'count', message: `${line.sku}: ${want.length} UID${want.length === 1 ? '' : 's'} given, ${n} picked` };
+    const rows = [], bad = [];
+    for (const u of want) { const r = db.prepare(`SELECT * FROM records WHERE client_id = ? AND po_number = ? AND sku_code = ? AND uid = ? AND status = 'complete'`).get(b.client_id, line.po, line.sku, u); if (r) rows.push(r); else bad.push(u); }
+    if (bad.length) return { error: 'uids', message: `${line.sku}: not in this PO × SKU's applied stock: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? ' +' + (bad.length - 5) : ''}`, bad };
+    const t = now(); const ins = db.prepare(`INSERT INTO records_rtv (id, date_local, mobile_bin, sscc_label, po_number, sku_code, uid, status, completed_at, sync_state, client_id, rtv_batch_id, overage_id, held_at, held_by) VALUES (@id,@date_local,@mobile_bin,@sscc_label,@po_number,@sku_code,@uid,@status,@completed_at,@sync_state,@client_id,@rtv_batch_id,@overage_id,@held_at,@held_by)`);
+    const del = db.prepare('DELETE FROM records WHERE id = ?');
+    for (const r of rows) { ins.run({ id: r.id, date_local: r.date_local, mobile_bin: r.mobile_bin, sscc_label: r.sscc_label, po_number: r.po_number, sku_code: r.sku_code, uid: r.uid, status: r.status, completed_at: r.completed_at, sync_state: r.sync_state, client_id: r.client_id, rtv_batch_id: b.id, overage_id: line.id, held_at: t, held_by: who || null }); del.run(r.id); }
+    return { ok: true, held: rows.length };
+  }
+  // back into stock — an admin's undo of a pick (wrong cartons, the client changed its mind before collection)
+  function releaseBatch(b, who) {
+    const rows = db.prepare('SELECT * FROM records_rtv WHERE rtv_batch_id = ?').all(b.id); const t = now();
+    const ins = db.prepare(`INSERT OR IGNORE INTO records (id, date_local, mobile_bin, sscc_label, po_number, sku_code, uid, status, completed_at, sync_state, client_id) VALUES (@id,@date_local,@mobile_bin,@sscc_label,@po_number,@sku_code,@uid,@status,@completed_at,@sync_state,@client_id)`);
+    const tx = db.transaction(() => { for (const r of rows) { ins.run(r); db.prepare('DELETE FROM records_rtv WHERE id = ?').run(r.id); }
+      db.prepare(`UPDATE rtv_batch SET state = 'rejected', picked_at = NULL, picked_by = NULL, packed_at = NULL, packed_by = NULL, cartons = NULL, labels = NULL, note = COALESCE(note || ' · ', '') || ?, updated_at = ? WHERE id = ?`).run(`released to stock by ${who || 'admin'} ${t.slice(0, 16)}`, t, b.id);
+      db.prepare('UPDATE overage SET picked_units = NULL WHERE batch_id = ?').run(b.id); });
+    tx(); try { if (onStockChange) onStockChange(); } catch (_) {} return { ok: true, released: rows.length };
+  }
+  // stock on hold at VelOzity as of a date: pulled on or before it, not collected by it
+  function holdStock(client, asOf) {
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(str(asOf)) ? str(asOf) : sydDay(); const cut = day + 'T23:59:59.999Z';
+    const rows = db.prepare(`SELECT r.rtv_batch_id, r.po_number, r.sku_code, COUNT(*) units, MIN(r.held_at) held_from FROM records_rtv r WHERE r.client_id = ? AND r.held_at <= ? AND (r.returned_at IS NULL OR r.returned_at > ?) GROUP BY r.rtv_batch_id, r.po_number, r.sku_code ORDER BY r.rtv_batch_id, r.po_number, r.sku_code`).all(client, cut, cut);
+    const out = []; const byB = {};
+    for (const r of rows) { const b = batch(r.rtv_batch_id); if (!b) continue; const o = byB[b.id] || (byB[b.id] = { ref: b.ref, supplier: b.supplier, week: isoWeek(b.week_start), week_start: b.week_start, cartons: b.cartons, state: b.state, storage_from: b.storage_from, units: 0, lines: [] }); o.units += r.units; o.lines.push({ po: r.po_number, sku: r.sku_code, units: r.units, held_from: r.held_from }); }
+    for (const o of Object.values(byB)) { out.push({ ...o, days_held: Math.max(0, dayDiff(o.storage_from, day)) }); }
+    return { client, as_of: day, units: out.reduce((a, o) => a + o.units, 0), batches: out };
+  }
+
   // ── stages ──
   function stage(b, body, who) {
     const t = now(); const s = str(body.stage); if (!STAGES.includes(s) || s === 'rejected') return { error: 'stage' };
     const want = STAGES.indexOf(s), have = STAGES.indexOf(b.state); if (want !== have + 1 && !(want <= have && body.redo)) return { error: 'order', message: `${b.ref} is ${b.state}; next is ${next(b.state)}` };
-    if (s === 'picked') { const picked = body.picked && typeof body.picked === 'object' ? body.picked : {}; const tx = db.transaction(() => { for (const l of linesOf(b.id)) { const n = num(picked[l.id]); db.prepare('UPDATE overage SET picked_units = ? WHERE id = ?').run(n == null ? l.over : Math.max(0, Math.min(l.over, Math.round(n))), l.id); } db.prepare(`UPDATE rtv_batch SET state = 'picked', picked_at = ?, picked_by = ?, updated_at = ? WHERE id = ?`).run(t, who, t, b.id); }); tx(); }
+    if (s === 'picked') { const picked = body.picked && typeof body.picked === 'object' ? body.picked : {}; const uids = body.uids && typeof body.uids === 'object' ? body.uids : {};
+      // the UIDs leave the client's stock here, and only here: what the warehouse confirms, else the last N applied
+      const plan = []; for (const l of linesOf(b.id)) { const n = num(picked[l.id]); const units = n == null ? l.over : Math.max(0, Math.min(l.over, Math.round(n))); const line = { ...l, picked_units: units }; const list = Array.isArray(uids[l.id]) ? uids[l.id] : proposeUids(b.client_id, line).map(x => x.uid); plan.push({ line, units, list }); }
+      let result = null; const tx = db.transaction(() => { for (const p of plan) { db.prepare('UPDATE overage SET picked_units = ? WHERE id = ?').run(p.units, p.line.id); if (p.units > 0) { const r = holdUids(b, p.line, p.list, who); if (r.error) throw Object.assign(new Error(r.message), { code: r.error, bad: r.bad }); } } db.prepare(`UPDATE rtv_batch SET state = 'picked', picked_at = ?, picked_by = ?, updated_at = ? WHERE id = ?`).run(t, who, t, b.id); });
+      try { tx(); } catch (e) { return { error: e.code || 'uids', message: e.message, bad: e.bad }; } try { if (onStockChange) onStockChange(); } catch (_) {} }
     else if (s === 'packed') { const c = Math.max(1, Math.round(num(body.cartons) || 1)); const lab = Math.max(0, Math.round(num(body.labels) == null ? c * 2 : num(body.labels))); db.prepare(`UPDATE rtv_batch SET state = 'packed', packed_at = ?, packed_by = ?, cartons = ?, labels = ?, note = COALESCE(?, note), updated_at = ? WHERE id = ?`).run(t, who, c, lab, str(body.note) || null, t, b.id); }
     else if (s === 'told') { db.prepare(`UPDATE rtv_batch SET state = 'told', told_at = ?, told_to = ?, told_by = ?, updated_at = ? WHERE id = ?`).run(t, JSON.stringify(parseEmailList(str(body.to))), who, t, b.id); }
     else if (s === 'collected') { const mode = str(body.mode) === 'courier' ? 'courier' : 'supplier'; const day = /^\d{4}-\d{2}-\d{2}$/.test(str(body.date)) ? str(body.date) : sydDay();
-      db.prepare(`UPDATE rtv_batch SET state = 'collected', collected_at = ?, collected_by = ?, collect_mode = ?, courier_ref = ?, courier_cost = ?, updated_at = ? WHERE id = ?`).run(day + 'T12:00:00.000Z', str(body.by) || who, mode, str(body.courier_ref) || null, num(body.courier_cost), t, b.id); }
+      db.prepare(`UPDATE rtv_batch SET state = 'collected', collected_at = ?, collected_by = ?, collect_mode = ?, courier_ref = ?, courier_cost = ?, updated_at = ? WHERE id = ?`).run(day + 'T12:00:00.000Z', str(body.by) || who, mode, str(body.courier_ref) || null, num(body.courier_cost), t, b.id);
+      db.prepare(`UPDATE records_rtv SET returned_at = ? WHERE rtv_batch_id = ? AND returned_at IS NULL`).run(day + 'T12:00:00.000Z', b.id); }
     if ('supplier_email' in body) db.prepare('UPDATE rtv_batch SET supplier_email = ? WHERE id = ?').run(str(body.supplier_email) || null, b.id);
     return { ok: true, batch: shape(batch(b.id), true) };
   }
@@ -204,11 +247,14 @@ module.exports = function rtv(deps) {
     const load = (req, res, w) => { const b = batch(req.params.id); if (!b || b.client_id !== w.client) { res.status(404).json({ error: 'not_found' }); return null; } return b; };
     app.get('/overages/returns', ...internal, (req, res) => { const w = get(req, res); if (!w) return; try { res.json(list(w.client, str(req.query.week) || null, true)); } catch (e) { L.error('[rtv] list', e); res.status(500).json({ error: String(e.message || e) }); } });
     app.get('/overages/returns/:id', ...internal, (req, res) => { const w = get(req, res); if (!w) return; const b = load(req, res, w); if (!b) return; res.json(shape(b, true)); });
-    app.post('/overages/returns/:id/stage', ...internal, writeOpLimiter, (req, res) => { const w = get(req, res); if (!w) return; const b = load(req, res, w); if (!b) return; const r = stage(b, req.body || {}, signer(req)); if (r.error) return res.status(r.error === 'order' ? 409 : 400).json(r); res.json({ ...r, receipt: `${b.ref} ${r.batch.state}` }); });
+    app.post('/overages/returns/:id/stage', ...internal, writeOpLimiter, (req, res) => { const w = get(req, res); if (!w) return; const b = load(req, res, w); if (!b) return; const r = stage(b, req.body || {}, signer(req)); if (r.error) return res.status(r.error === 'order' ? 409 : r.error === 'count' || r.error === 'uids' ? 422 : 400).json(r); res.json({ ...r, receipt: `${b.ref} ${r.batch.state}` }); });
     app.post('/overages/returns/:id/tell', ...internal, writeOpLimiter, async (req, res) => { const w = get(req, res); if (!w) return; const b = load(req, res, w); if (!b) return; try { const r = await tell(b, req.body || {}, signer(req)); if (r.error) return res.status(r.error === 'no_supplier_email' ? 400 : 503).json(r); res.json({ ...r, receipt: `${b.ref}: return note sent to ${r.to.join(', ')}` }); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
+    app.get('/overages/returns/:id/uids', ...internal, (req, res) => { const w = get(req, res); if (!w) return; const b = load(req, res, w); if (!b) return; res.json({ ref: b.ref, state: b.state, lines: linesOf(b.id).map(l => ({ id: l.id, po: l.po, sku: l.sku, product: l.product, units: l.picked_units == null ? l.over : l.picked_units, proposed: b.state === 'rejected' ? proposeUids(b.client_id, l).map(x => x.uid) : [], held: uidsOf(l.id) })) }); });
+    app.post('/overages/returns/:id/release', authenticateRequest, requireRole(['admin']), requireInternalOrg, writeOpLimiter, (req, res) => { const w = get(req, res); if (!w) return; const b = load(req, res, w); if (!b) return; if (b.state === 'collected') return res.status(409).json({ error: 'collected', message: `${b.ref} has been collected — nothing to release` }); if (b.state === 'rejected') return res.status(409).json({ error: 'not_picked', message: `${b.ref} has not been picked; its UIDs are still in stock` }); const r = releaseBatch(b, signer(req)); res.json({ ...r, receipt: `${b.ref}: ${r.released} UID${r.released === 1 ? '' : 's'} back in stock, batch back to rejected` }); });
+    app.get('/overages/hold-stock', ...internal, (req, res) => { const w = get(req, res); if (!w) return; res.json(holdStock(w.client, str(req.query.as_of))); });
     app.get('/overages/returns/:id/pdf/:kind', ...internal, async (req, res) => { const w = get(req, res); if (!w) return; const b = load(req, res, w); if (!b) return; const kind = ['hold', 'pick', 'note'].includes(req.params.kind) ? req.params.kind : 'pick';
       try { const buf = await pdf(kind, b); res.setHeader('content-type', 'application/pdf'); res.setHeader('content-disposition', `inline; filename="${b.ref}_${kind === 'hold' ? 'hold_cards' : kind === 'pick' ? 'pick_list' : 'return_note'}.pdf"`); res.end(buf); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
   }
 
-  return { mount, sync, list, stateByLine, lineLocked, cards, shape, batch, invoiceLines, _internals: { stage, noteText, STAGES } };
+  return { mount, sync, list, stateByLine, lineLocked, cards, shape, batch, invoiceLines, holdStock, _internals: { stage, noteText, STAGES } };
 };

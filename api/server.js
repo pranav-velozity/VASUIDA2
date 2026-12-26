@@ -405,6 +405,24 @@ CREATE INDEX IF NOT EXISTS idx_records_sku ON records(sku_code);
 CREATE INDEX IF NOT EXISTS idx_records_uid ON records(uid);
 -- uniq_po_sku_uid is replaced by uniq_client_po_sku_uid (see key migration below).
 
+-- Overages, UID drop (Dec 2026): a UID the warehouse has pulled for return to the supplier leaves records
+-- and lives here, so every client-facing count (summary, APO, cartons, exports, /v1) excludes it by
+-- construction. records_applied = records ∪ records_rtv is what "applied" means for the VAS invoice,
+-- the Week Hub's progress, overage detection and the supplier discrepancy report.
+CREATE TABLE IF NOT EXISTS records_rtv (
+  id TEXT PRIMARY KEY,
+  date_local TEXT, mobile_bin TEXT, sscc_label TEXT, po_number TEXT, sku_code TEXT, uid TEXT,
+  status TEXT, completed_at TEXT, sync_state TEXT, client_id TEXT,
+  rtv_batch_id TEXT, overage_id TEXT, held_at TEXT NOT NULL, held_by TEXT, returned_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_rtv_client_po_sku_uid ON records_rtv(client_id, po_number, sku_code, uid);
+CREATE INDEX IF NOT EXISTS idx_rtv_batch ON records_rtv(rtv_batch_id);
+CREATE INDEX IF NOT EXISTS idx_rtv_client_date ON records_rtv(client_id, date_local);
+CREATE VIEW IF NOT EXISTS records_applied AS
+  SELECT id, date_local, mobile_bin, sscc_label, po_number, sku_code, uid, status, completed_at, sync_state, client_id FROM records
+  UNION ALL
+  SELECT id, date_local, mobile_bin, sscc_label, po_number, sku_code, uid, status, completed_at, sync_state, client_id FROM records_rtv;
+
 CREATE TABLE IF NOT EXISTS plans (
   week_start TEXT PRIMARY KEY,
   data TEXT NOT NULL,
@@ -1346,6 +1364,9 @@ const deleteById = db.prepare('DELETE FROM records WHERE id = ?');
 const deleteBySkuUid = db.prepare('DELETE FROM records WHERE uid = ? AND sku_code = ?');
 const deleteByUid = db.prepare('DELETE FROM records WHERE uid = ?');
 
+// a UID already pulled for return to the supplier never comes back into stock through an import or a re-sync
+const rtvHeldStmt = db.prepare(`SELECT 1 x FROM records_rtv WHERE client_id = ? AND po_number = ? AND sku_code = ? AND uid = ?`);
+const isRtvHeld = (r) => { try { return !!rtvHeldStmt.get(r.client_id || null, r.po_number, r.sku_code, r.uid); } catch (_) { return false; } };
 const upsertByComposite = db.prepare(`
 INSERT INTO records (id, date_local, mobile_bin, sscc_label, po_number, sku_code, uid, status, completed_at, sync_state, client_id)
 VALUES (@id, @date_local, @mobile_bin, @sscc_label, @po_number, @sku_code, @uid, @status, @completed_at, @sync_state, @client_id)
@@ -1741,7 +1762,7 @@ function buildOpsContext(facility, weekStart) {
     const wsDate = new Date(weekStart+'T00:00:00Z');
     const weDate = new Date(wsDate); weDate.setUTCDate(weDate.getUTCDate()+6);
     const we = weDate.toISOString().slice(0,10);
-    const applied_units = db.prepare(`SELECT COUNT(*) as n FROM records WHERE date_local >= ? AND date_local <= ? AND status='complete'`).get(weekStart, we)?.n || 0;
+    const applied_units = db.prepare(`SELECT COUNT(*) as n FROM records_applied WHERE date_local >= ? AND date_local <= ? AND status='complete'`).get(weekStart, we)?.n || 0;
     const unique_bins   = db.prepare(`SELECT COUNT(DISTINCT mobile_bin) as n FROM records WHERE date_local >= ? AND date_local <= ? AND status='complete'`).get(weekStart, we)?.n || 0;
 
     // Receiving
@@ -4590,7 +4611,7 @@ function buildVasSummary(ws, planRows, summary) {
   if (poList.length) {
     const placeholders = poList.map(() => '?').join(',');
     const r = db.prepare(
-      `SELECT COUNT(*) as n FROM records WHERE status='complete' AND po_number IN (${placeholders})`
+      `SELECT COUNT(*) as n FROM records_applied WHERE status='complete' AND po_number IN (${placeholders})`
     ).get(...poList);
     appliedUnits = r?.n || 0;
   }
@@ -5728,6 +5749,7 @@ app.post('/records',
   }
 
   try {
+    if (isRtvHeld({ ...rec, client_id: curClient() })) return res.status(409).json({ error: 'held_for_return', message: 'This UID was pulled for return to the supplier; it cannot come back into stock through a sync' });
     upsertByComposite.run({ ...rec, client_id: curClient() });
     emitScan(new Date(rec.completed_at));
     const row = selectByComposite.get(rec.po_number, rec.sku_code, rec.uid);
@@ -5810,9 +5832,10 @@ app.post('/records/import',
       });
     }
 
+    let heldSkipped = 0;
     const trx = db.transaction(rows => {
       const _cid = curClient();
-      for (const r of rows) upsertByComposite.run({ ...r, client_id: _cid });
+      for (const r of rows) { if (isRtvHeld({ ...r, client_id: _cid })) { heldSkipped++; continue; } upsertByComposite.run({ ...r, client_id: _cid }); }
     });
     trx(payload);
 
@@ -5823,7 +5846,8 @@ app.post('/records/import',
 
     return res.json({
       ok:       true,
-      inserted: payload.length,
+      inserted: payload.length - heldSkipped,
+      held_for_return: heldSkipped,   // UIDs already pulled for return to the supplier: left where they are
       total:    arr.length,
       rejected: rejected.length,
       errors:   rejected
@@ -7650,9 +7674,10 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
       const _c = curClient();
 
       // ── Weekly quantities available to template lines, scoped to this client ──
-      const units = db.prepare(`SELECT COUNT(*) as n FROM records
+      // applied = in the client's stock + pulled for return: the labour happened on all of them (records_applied)
+      const units = db.prepare(`SELECT COUNT(*) as n FROM records_applied
         WHERE client_id=? AND date_local >= ? AND date_local <= ? AND status='complete'`).get(_c, week_start, we)?.n || 0;
-      const cartonsOut = db.prepare(`SELECT COUNT(DISTINCT NULLIF(TRIM(mobile_bin),'')) as n FROM records
+      const cartonsOut = db.prepare(`SELECT COUNT(DISTINCT NULLIF(TRIM(mobile_bin),'')) as n FROM records_applied
         WHERE client_id=? AND date_local >= ? AND date_local <= ? AND status='complete'`).get(_c, week_start, we)?.n || 0;
       const cartonsIn = db.prepare(`SELECT SUM(cartons_received) as total FROM receiving
         WHERE client_id=? AND week_start = ?`).get(_c, week_start)?.total || 0;
@@ -9857,7 +9882,7 @@ app.get('/report/cost-utilisation/data',
         if (!pos.length) continue;
         const placeholders = pos.map(() => '?').join(',');
         const count = db.prepare(`
-          SELECT COUNT(*) as n FROM records
+          SELECT COUNT(*) as n FROM records_applied
           WHERE status='complete' AND po_number IN (${placeholders})
         `).get(...pos);
         appliedUnits += count?.n || 0;
@@ -9939,7 +9964,7 @@ app.get('/report/cost-utilisation/data',
           if (!pos.length) continue;
           const placeholders = pos.map(() => '?').join(',');
           const count = db.prepare(`
-            SELECT COUNT(*) as n FROM records
+            SELECT COUNT(*) as n FROM records_applied
             WHERE status='complete'
               AND po_number IN (${placeholders})
           `).get(...pos);
@@ -20008,7 +20033,7 @@ app.get('/finance/explain-vas', authenticateRequest, requireRole(['admin']), req
     for (const ws of weekStarts) {
       const we = new Date(ws + 'T00:00:00Z'); we.setUTCDate(we.getUTCDate() + 6);
       const to = we.toISOString().slice(0, 10);
-      const n = db.prepare(`SELECT COUNT(*) n FROM records
+      const n = db.prepare(`SELECT COUNT(*) n FROM records_applied
         WHERE date_local BETWEEN ? AND ? AND status='complete'`).get(ws, to).n;
       appliedUnits += n;
       perWeek.push({ week_start: ws, units: n });
@@ -20954,7 +20979,7 @@ try {
 let _weekInvoices = null; try { _weekInvoices = require('./week_invoices')({ db, internal: internalAuth, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, log: console }); _weekInvoices.mount(app); _weekInvoices.start(); } catch (e) { console.error('[week invoices] mount', e.message); }
 let _sea = null; try { _sea = require('./sea_quotes')({ db, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, consignments: consignmentRoutes._internals || {}, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _sea.mount(app); _sea.start(); } catch (e) { console.error('[sea] mount', e.message); }
 let _ovg = null; try { _ovg = require('./overages')({ db, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, overDelivery, toleranceFor: overDeliveryToleranceFor, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _ovg.mount(app); _ovg.start(); } catch (e) { console.error('[overages] mount', e.message); }
-let _rtv = null; try { if (_ovg) { _rtv = require('./rtv')({ db, OVG: _ovg, BI: bookingRoutes._internals, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _rtv.mount(app); _ovg.setReturns(_rtv); } } catch (e) { console.error('[rtv] mount', e.message); }
+let _rtv = null; try { if (_ovg) { _rtv = require('./rtv')({ db, OVG: _ovg, BI: bookingRoutes._internals, onStockChange: () => { try { _summaryCache.clear(); } catch (_) {} }, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _rtv.mount(app); _ovg.setReturns(_rtv); } } catch (e) { console.error('[rtv] mount', e.message); }
 let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices, sea: _sea, overages: _ovg, rtv: _rtv }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
 let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }

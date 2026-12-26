@@ -83,7 +83,8 @@ module.exports = function overages(deps) {
   }
   function appliedFor(client, ws) {
     const recClient = hasCol('records', 'client_id'); const m = new Map();
-    for (const r of db.prepare(`SELECT po_number, sku_code, COUNT(*) n FROM records WHERE ${recClient ? 'client_id = ? AND ' : ''}status = 'complete' AND date_local >= ? AND date_local <= ? GROUP BY po_number, sku_code`).all(...(recClient ? [client] : []), ws, addDays(ws, 6)))
+    // applied = the client's stock plus what was pulled for return (records_applied), so a rejected line keeps its count once the UIDs are pulled
+    for (const r of db.prepare(`SELECT po_number, sku_code, COUNT(*) n FROM records_applied WHERE ${recClient ? 'client_id = ? AND ' : ''}status = 'complete' AND date_local >= ? AND date_local <= ? GROUP BY po_number, sku_code`).all(...(recClient ? [client] : []), ws, addDays(ws, 6)))
       m.set(str(r.po_number) + '|||' + str(r.sku_code), r.n);
     return m;
   }
