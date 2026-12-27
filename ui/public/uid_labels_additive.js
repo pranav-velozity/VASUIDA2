@@ -228,6 +228,7 @@
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <button class="ul-btn" data-act="setup">Setup <span style="color:${MUTED};font-weight:400">· codes &amp; samples</span>${newCodes ? ` <span class="ul-tag new xs">${newCodes} new</span>` : ''}</button>
         <button class="ul-btn p" data-act="reconcile" ${S.busy === 'reconcile' || !wk || !wk.has_plan ? 'disabled' : ''} title="Issue anything the ledger still lacks for this week's stored plan">${S.busy === 'reconcile' ? 'Checking…' : 'Check plan now'}</button>
+        ${(() => { const sh = S.data && S.data.spares_short; if (!sh || !sh.labels) return ''; return `<button class="ul-btn" data-act="spares" ${S.busy === 'spares' ? 'disabled' : ''} title="Lines issued before the spare rule, or under it: mint only what each PO / SKU lacks (${sh.per_key} each). Clicking again mints nothing.">${S.busy === 'spares' ? 'Minting…' : `Top up spares <span style="color:${MUTED};font-weight:400">· +${fmtNum(sh.labels)} for ${plural(sh.lines, 'line')}</span>`}</button>`; })()}
       </div></div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span style="font-size:12.5px;color:${MUTED};margin-right:4px">Week</span>${chips}
@@ -488,6 +489,12 @@
       case 'reconcile': {
         S.busy = 'reconcile'; render();
         try { const r = await req('POST', `/uid-labels/reconcile/${S.week}`); toast(r.labels ? `Issued ${plural(r.labels, 'label')} — run #${r.run_id}` : (r.moved && r.moved.length ? `${plural(r.moved.length, 'PO line')} moved in — nothing printed` : 'Nothing to issue — the ledger matches the plan')); if (r.run_id) S.tab = r.run_id; }
+        catch (e) { toast(e.message || String(e)); }
+        S.busy = null; await loadWeeks().catch(() => {}); loadWeek(true); break;
+      }
+      case 'spares': {
+        S.busy = 'spares'; render();
+        try { const r = await req('POST', `/uid-labels/spares/${S.week}`); toast(r.labels ? `Minted ${plural(r.labels, 'spare')} for ${plural(r.lines, 'line')} — run #${r.run_id}` : r.reason === 'rule_off' ? 'Spare labels are off for this client' : 'Every line already has its spares'); }
         catch (e) { toast(e.message || String(e)); }
         S.busy = null; await loadWeeks().catch(() => {}); loadWeek(true); break;
       }

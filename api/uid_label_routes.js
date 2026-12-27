@@ -416,6 +416,46 @@ module.exports = function mountUidLabels(deps) {
     return runId;
   }
 
+  // ── Spares top-up: bring every planned line that already has plan labels up to the rule's count ──
+  // For lines first issued before the rule went on (or when the rule was raised). Counts spares already
+  // minted for the PO / SKU in ANY week, so a moved PO never gets a second set; mints only the difference,
+  // so a second click creates nothing. One 'spare' run, same PDFs, zip and email as the upload's spares.
+  function spareShortfall(client, ws) {
+    const perKey = spareCount(client); const out = { per_key: perKey, lines: [], labels: 0 };
+    if (!perKey) return out;
+    const plan = planRowsFor(ws, client) || []; const seen = new Map();
+    for (const r of plan) { const po = str(r.po_number), sku = str(r.sku_code); if (!po || !sku) continue; const k = po + '\u0000' + sku; if (!seen.has(k)) seen.set(k, { po, sku, style: str(r.style), ean: str(r.ean), product: str(r.item_description), color: str(r.item_color), size: fmtSize(r.item_size) }); }
+    const issued = db.prepare(`SELECT COUNT(*) n FROM uid_label WHERE client_id = ? AND week_start = ? AND po_number = ? AND sku_code = ? AND spare = 0`);
+    const spares = db.prepare(`SELECT COUNT(*) n FROM uid_label WHERE client_id = ? AND po_number = ? AND sku_code = ? AND spare = 1`);
+    for (const p of seen.values()) {
+      if (!issued.get(client, ws, p.po, p.sku).n) continue;                         // no plan labels yet: the upload's run spares it
+      const have = spares.get(client, p.po, p.sku).n; const need = perKey - have; if (need <= 0) continue;
+      out.lines.push({ ...p, have, need }); out.labels += need;
+    }
+    return out;
+  }
+  function topUpSpares(client, week, by) {
+    const ws = mondayOf(week); const short = spareShortfall(client, ws);
+    if (!short.per_key) return { ok: true, run_id: null, labels: 0, lines: 0, reason: 'rule_off' };
+    if (!short.lines.length) return { ok: true, run_id: null, labels: 0, lines: 0, reason: 'covered' };
+    const tx = db.transaction(() => {
+      const runId = db.prepare(`INSERT INTO uid_label_run (client_id, week_start, kind, trigger_by, labels, summary) VALUES (?, ?, 'spare', ?, ?, '{}')`).run(client, ws, by || 'user', short.labels).lastInsertRowid;
+      const ins = db.prepare(`INSERT INTO uid_label (uid, client_id, week_start, po_number, sku_code, style, ean, product, color, size, dept_code, format, run_id, seq, spare)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`);
+      const taken = scannedTokens(client), exists = existsStmt(); let sq = 0; const spos = new Map();
+      for (const p of short.lines) {
+        const code = deptOf(p.po); const format = formatFor(client, code);
+        for (let i = 0; i < p.need; i++) ins.run(mintOne(taken, exists), client, ws, p.po, p.sku, p.style, p.ean, p.product, p.color, p.size, code, format, runId, ++sq);
+        const cur = spos.get(p.po) || { po: p.po, format, labels: 0, skus: 0 }; cur.labels += p.need; cur.skus += 1; spos.set(p.po, cur);
+      }
+      db.prepare('UPDATE uid_label_run SET summary = ? WHERE id = ?').run(JSON.stringify({ pos: [...spos.values()], moved: [], over: [], new_codes: [], per_key: short.per_key, top_up: true }), runId);
+      return runId;
+    });
+    const runId = tx(); prewarm(client, runId);
+    log.log(`[uid-labels] spares top-up run #${runId} ${client} ${ws}: ${short.labels} label(s) across ${short.lines.length} line(s) by ${by}`);
+    return { ok: true, run_id: runId, labels: short.labels, lines: short.lines.length, per_key: short.per_key };
+  }
+
   // ════════════════════════════════════════════════════════════════════════════════════════
   // Rendering — two layouts, copied constant for constant from the originals.
   // ════════════════════════════════════════════════════════════════════════════════════════
@@ -949,6 +989,7 @@ module.exports = function mountUidLabels(deps) {
                                       WHERE l.client_id = ? AND l.week_start = ? AND l.moved_from IS NOT NULL AND r.week_start <> ?
                                       GROUP BY l.run_id, l.po_number`).all(client, ws, ws);
       res.json({ ok: true, week_start: ws, label: isoWeek(ws), has_plan: planRowsFor(ws, client) != null, digest: digestStatus(client),
+                 spares_short: (() => { const sh = spareShortfall(client, ws); return { per_key: sh.per_key, labels: sh.labels, lines: sh.lines.length }; })(),
                  pos: [...pos.values()].sort((a, b) => a.po.localeCompare(b.po)), runs, moved_files: movedFiles,
                  totals: { planned: [...lines.values()].reduce((a, l) => a + l.planned, 0), issued: [...lines.values()].reduce((a, l) => a + l.issued, 0), spares: [...lines.values()].reduce((a, l) => a + (l.spares || 0), 0) } });
     } catch (e) { res.status(500).json({ ok: false, error: String(e.message || e) }); }
@@ -1028,6 +1069,16 @@ module.exports = function mountUidLabels(deps) {
       const runId = issueExtra(client, ws, po, sku, qty, who(req), b.reason);
       queueEmail(runId);
       res.json({ ok: true, run_id: runId, labels: qty });
+    } catch (e) { res.status(400).json({ ok: false, error: String(e.message || e) }); }
+  });
+
+  // Spares top-up by hand: mints only what each planned line lacks, so it can be clicked twice.
+  router.post('/spares/:ws', ...guard, requireRole(['admin', 'member', 'api']), limiter, auditLog('top_up_uid_spares'), async (req, res) => {
+    try {
+      if (!ymdOk(req.params.ws)) return res.status(400).json({ ok: false, error: 'bad week' });
+      const out = topUpSpares(curClient(), req.params.ws, who(req));
+      if (out.run_id) queueEmail(out.run_id);
+      res.json(out);
     } catch (e) { res.status(400).json({ ok: false, error: String(e.message || e) }); }
   });
 
