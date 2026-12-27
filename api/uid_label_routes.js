@@ -1040,6 +1040,41 @@ module.exports = function mountUidLabels(deps) {
     } catch (e) { if (!res.headersSent) res.status(500).json({ ok: false, error: String(e.message || e) }); else res.end(); }
   });
 
+  // The week's spares: every spare label (upload spares and top-ups together), one _SPARES PDF per PO,
+  // as a zip — or one PO's spares as a PDF. The plan pack never includes them.
+  router.get('/spares/:ws.zip', ...guard, auditLog('download_uid_spares_zip'), async (req, res) => {
+    try {
+      const client = curClient();
+      if (!ymdOk(req.params.ws)) return res.status(400).json({ ok: false, error: 'bad week' });
+      const ws = mondayOf(req.params.ws); const wk = isoWeek(ws);
+      const pos = db.prepare('SELECT po_number po, MIN(format) f, COUNT(*) n FROM uid_label WHERE client_id = ? AND week_start = ? AND spare = 1 GROUP BY po_number ORDER BY po_number').all(client, ws);
+      if (!pos.length) return res.status(404).json({ ok: false, error: 'No spare labels this week.' });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="UID_labels_${wk}_SPARES.zip"`);
+      res.setHeader('X-Files', String(pos.length));
+      async function* files() {
+        for (const p of pos) {
+          const rows = db.prepare('SELECT * FROM uid_label WHERE client_id = ? AND week_start = ? AND po_number = ? AND spare = 1 ORDER BY run_id, seq').all(client, ws, p.po);
+          yield { name: `${safeName(p.po)}_${wk}_${p.f === 'footwear' ? '36x76' : '76x36'}_SPARES.pdf`, bytes: await renderPdf(rows.map(labelRow), rows[0].format) };
+        }
+      }
+      await zipStream(res, files());
+    } catch (e) { if (!res.headersSent) res.status(500).json({ ok: false, error: String(e.message || e) }); else res.end(); }
+  });
+  router.get('/spares/:ws/:po.pdf', ...guard, auditLog('download_uid_spares_po'), async (req, res) => {
+    try {
+      const client = curClient();
+      if (!ymdOk(req.params.ws)) return res.status(400).json({ ok: false, error: 'bad week' });
+      const ws = mondayOf(req.params.ws), po = str(req.params.po);
+      const rows = db.prepare('SELECT * FROM uid_label WHERE client_id = ? AND week_start = ? AND po_number = ? AND spare = 1 ORDER BY run_id, seq').all(client, ws, po);
+      if (!rows.length) return res.status(404).json({ ok: false, error: 'No spare labels for that PO.' });
+      const bytes = await renderPdf(rows.map(labelRow), rows[0].format);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeName(po)}_${isoWeek(ws)}_SPARES.pdf"`);
+      res.send(bytes);
+    } catch (e) { res.status(500).json({ ok: false, error: String(e.message || e) }); }
+  });
+
   // Every label ever issued for a PO in a week, as one PDF (all runs). For a re-print of the
   // whole PO rather than one run's delta.
   router.get('/po/:ws/:po.pdf', ...guard, auditLog('download_uid_labels_po'), async (req, res) => {
