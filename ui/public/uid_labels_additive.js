@@ -329,7 +329,10 @@
           <button class="ul-btn sm ghost" data-act="sel-all" ${allShown ? 'disabled' : ''}>Select ${q ? 'matching' : 'all'}</button>
           <button class="ul-btn sm ghost" data-act="sel-none" ${noneShown ? 'disabled' : ''}>Deselect ${q ? 'matching' : 'all'}</button>` : `<span style="font-size:13px;color:${MUTED}">${plural(list.length, 'PO')}${q ? ` match “${esc(q)}”` : ' · everything issued this week, all runs'}</span>`}
         </div>
+        <div style="display:flex;gap:8px;align-items:center">
         ${run ? `<button class="ul-btn d" data-act="zip" ${zipBusy || !selected.length ? 'disabled' : ''}>${I.dl()} ${zipBusy ? 'Building zip…' : `Download ${fmtNum(selected.length)} PDF${selected.length === 1 ? '' : 's'} · zip`}</button>` : ''}
+        ${d.totals.spares ? `<button class="ul-btn" data-act="zip-spares" ${S.busy === 'zip-spares' ? 'disabled' : ''} title="Every spare label this week — upload spares and top-ups together — one _SPARES PDF per PO. Keep them apart from the plan labels.">${I.dl()} ${S.busy === 'zip-spares' ? 'Building zip…' : `Download spares · ${fmtNum(d.totals.spares)}`}</button>` : ''}
+        </div>
       </div>
       ${list.length ? `<div style="overflow-x:auto"><table class="ul-table"><thead><tr>
           <th style="width:36px">${run ? `<input type="checkbox" data-act="sel-toggle-all" ${allShown ? 'checked' : ''} aria-label="Select all shown">` : ''}</th>
@@ -344,6 +347,7 @@
     const last = r.last_reprint ? `Printed again ${plural(r.reprints, 'time')} · last ${when(r.last_reprint)}` : (r.inRun != null ? 'Never printed again' : '');
     return `<div class="ul-menu" role="menu">
       ${r.issued ? `<button role="menuitem" data-act="dl-all" data-po="${esc(r.po)}"><span>All labels issued for this PO</span><small>${fmtNum(r.issued)} · PDF</small></button>` : ''}
+      ${r.spares ? `<button role="menuitem" data-act="dl-spares" data-po="${esc(r.po)}"><span>Spare labels for this PO</span><small>${fmtNum(r.spares)} · PDF</small></button>` : ''}
       <button role="menuitem" data-act="extra-open" data-po="${esc(r.po)}"><span>Extra labels…</span><small>new UIDs</small></button>
       ${r.inRun != null && currentRun() ? `<button role="menuitem" data-act="dl-again" data-run="${currentRun().id}" data-po="${esc(r.po)}"><span>Print this run's file again</span><small>same UIDs · recorded</small></button>` : ''}
       ${last ? `<div class="info">${esc(last)}</div>` : ''}
@@ -492,6 +496,12 @@
         catch (e) { toast(e.message || String(e)); }
         S.busy = null; await loadWeeks().catch(() => {}); loadWeek(true); break;
       }
+      case 'zip-spares': {
+        S.busy = 'zip-spares'; render();
+        try { await download(`/uid-labels/spares/${S.week}.zip`, `UID_labels_SPARES.zip`); toast('Spares zip downloaded'); } catch (e) { toast('Download failed: ' + (e.message || e)); }
+        S.busy = null; render(); break;
+      }
+      case 'dl-spares': { const po = el.getAttribute('data-po'); S.menu = null; render(); try { await download(`/uid-labels/spares/${S.week}/${encodeURIComponent(po)}.pdf`, `${po}_SPARES.pdf`); } catch (e) { toast('Download failed: ' + (e.message || e)); } break; }
       case 'spares': {
         S.busy = 'spares'; render();
         try { const r = await req('POST', `/uid-labels/spares/${S.week}`); toast(r.labels ? `Minted ${plural(r.labels, 'spare')} for ${plural(r.lines, 'line')} — run #${r.run_id}` : r.reason === 'rule_off' ? 'Spare labels are off for this client' : 'Every line already has its spares'); }
