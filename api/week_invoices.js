@@ -6,7 +6,7 @@
 // ✓ sends them through the desk's own send route. Nothing here sends by itself.
 //
 // Runs daily at 06:00 Sydney in-process (so a week signed off on Tuesday is invoiced Wednesday morning),
-// looking back four weeks. POST /finance/week-invoices/run runs it by hand (admin).
+// looking at the current week and the four before it (a week signed off on Friday is invoiced Saturday morning, not the Monday after). POST /finance/week-invoices/run runs it by hand (admin).
 module.exports = function weekInvoices(deps) {
   const { db, internal, RULE, authenticateRequest, requireRole, requireInternalOrg, log } = deps; const L = log || console;
   const TYPES = ['VAS', 'SEA', 'AIR'];
@@ -40,13 +40,13 @@ module.exports = function weekInvoices(deps) {
     L.log(`[week invoices] ${client} ${weekStart} ${type}: draft ${r.ref_number || r.id} ${money(r.total)}`);
     return { created: r.id, ref: r.ref_number, total: r.total };
   }
-  // the look: every client with the rule on, the last four signed-off weeks, every type not yet there
+  // the look: every client with the rule on, the current week and the last four, signed off, every type not yet there
   let busy = false;
   async function run(opts) {
     if (busy) return { skipped: 'busy' }; busy = true; const out = { clients: 0, weeks: 0, created: [], skipped: [], errors: [] };
     try {
       const clients = (opts && opts.client ? [opts.client] : db.prepare(`SELECT client_id FROM client_rule WHERE key = 'week_invoices' AND CAST(value AS INTEGER) = 1`).all().map(r => r.client_id)).filter(on);
-      const thisMonday = mondayOf(sydDay()); const weeks = [1, 2, 3, 4].map(n => addDays(thisMonday, -7 * n));
+      const thisMonday = mondayOf(sydDay()); const weeks = [0, 1, 2, 3, 4].map(n => addDays(thisMonday, -7 * n));
       for (const client of clients) { out.clients++;
         for (const ws of weeks) { if (!signedOff(client, ws)) { out.skipped.push(`${client} ${ws}: not signed off`); continue; } out.weeks++;
           for (const type of TYPES) { try { const r = await createDraft(client, ws, type); if (r.created) out.created.push({ client, week_start: ws, type, ref: r.ref, total: r.total }); else if (r.error) out.errors.push(`${client} ${ws} ${type}: ${r.error}`); else out.skipped.push(`${client} ${ws} ${type}: ${r.skipped}`); }
@@ -81,7 +81,7 @@ module.exports = function weekInvoices(deps) {
   }
   function mount(app) {
     app.post('/finance/week-invoices/run', authenticateRequest, requireRole(['admin']), requireInternalOrg, async (req, res) => { try { res.json(await run({ client: String((req.body || {}).client || '').toUpperCase() || null })); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
-    app.get('/finance/week-invoices/status', authenticateRequest, requireRole(['admin']), requireInternalOrg, (req, res) => { const client = String(req.query.client || '').toUpperCase(); const thisMonday = mondayOf(sydDay()); const weeks = [1, 2, 3, 4].map(n => addDays(thisMonday, -7 * n)).map(ws => ({ week_start: ws, iso: isoWeek(ws), signed_off: signedOff(client, ws), invoices: TYPES.map(t => { const e = existing(client, ws, t); return { type: t, status: e ? e.status : null, sent: !!(e && e.sent_at), total: e ? e.total : null }; }) })); res.json({ client, on: on(client), weeks, last_run_day: lastRunDay }); });
+    app.get('/finance/week-invoices/status', authenticateRequest, requireRole(['admin']), requireInternalOrg, (req, res) => { const client = String(req.query.client || '').toUpperCase(); const thisMonday = mondayOf(sydDay()); const weeks = [0, 1, 2, 3, 4].map(n => addDays(thisMonday, -7 * n)).map(ws => ({ week_start: ws, iso: isoWeek(ws), signed_off: signedOff(client, ws), invoices: TYPES.map(t => { const e = existing(client, ws, t); return { type: t, status: e ? e.status : null, sent: !!(e && e.sent_at), total: e ? e.total : null }; }) })); res.json({ client, on: on(client), weeks, last_run_day: lastRunDay }); });
   }
   return { mount, start, run, cards, signedOff, createDraft };
 };
