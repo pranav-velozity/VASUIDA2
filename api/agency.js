@@ -76,27 +76,37 @@ module.exports = function agency(deps) {
       .run(client, o.category, o.agent || null, lvl, o.subject_type || null, o.subject_id != null ? String(o.subject_id) : null, str(o.action).slice(0, 600), o.reasoning ? str(o.reasoning).slice(0, 2000) : null, o.used ? JSON.stringify(o.used) : null, lvl === 'propose' ? 'proposed' : 'done', lvl === 'tell' ? new Date(Date.now() + (o.undo_minutes || 120) * 60000).toISOString() : null, now());
     return { id: info.lastInsertRowid, level: lvl };
   }
-  function decideReceipt(client, id, status, by, note) {
+  let _executor = null; const setExecutor = (fn) => { _executor = fn; };
+  async function decideReceipt(client, id, status, by, note) {
     const r = db.prepare('SELECT * FROM pulse_receipt WHERE id = ? AND client_id = ?').get(id, client); if (!r) return { error: 'not_found' };
     if (!['accepted', 'edited', 'rejected', 'undone'].includes(status)) return { error: 'status' };
+    if (r.status !== 'proposed' && (status === 'accepted' || status === 'edited' || status === 'rejected')) return { error: 'not_proposed', message: `Receipt is ${r.status}.` };
     db.prepare('UPDATE pulse_receipt SET status = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?').run(status, by || null, now(), note ? str(note).slice(0, 1000) : null, id);
     if ((status === 'edited' || status === 'rejected') && note) lesson(client, { category: r.category, key: null, text: note, receipt_id: id, by });
-    return { ok: true, id, status };
+    let executed = null;
+    if ((status === 'accepted' || status === 'edited') && _executor) { let ex = null; try { ex = r.used ? (JSON.parse(r.used) || {}).exec : null; } catch (_) {} if (ex) { try { executed = await _executor(client, ex, r); db.prepare(`UPDATE pulse_receipt SET status = 'done' WHERE id = ?`).run(id); } catch (e) { executed = { error: e.message }; db.prepare(`UPDATE pulse_receipt SET note = COALESCE(note, '') || ' · failed: ' || ? WHERE id = ?`).run(e.message, id); } } }
+    return { ok: true, id, status: executed && !executed.error ? 'done' : status, executed };
   }
+  // the proposals a person still has to answer (the Commitments page card, Go)
+  const proposed = (client) => db.prepare(`SELECT * FROM pulse_receipt WHERE client_id = ? AND status = 'proposed' ORDER BY created_at`).all(client).map(r => { try { r.used = r.used ? JSON.parse(r.used) : null; } catch (_) {} return r; });
   // lessons
   function lesson(client, o) { const info = db.prepare('INSERT INTO pulse_lesson (client_id, category, key, text, source, receipt_id, active, created_at, created_by) VALUES (?,?,?,?,?,?,1,?,?)').run(client, o.category, o.key ? str(o.key).slice(0, 120) : null, str(o.text).slice(0, 2000), o.source || 'person', o.receipt_id || null, now(), o.by || null); return { id: info.lastInsertRowid }; }
   const lessonsFor = (client, category, key) => db.prepare(`SELECT * FROM pulse_lesson WHERE client_id = ? AND active = 1 AND (category = ? OR category = '*') ${key ? 'AND (key IS NULL OR key = ?)' : ''} ORDER BY created_at DESC LIMIT 20`).all(...(key ? [client, category, key] : [client, category]));
 
+  // Go: one card per proposal for VelOzity admins — yes approves (and executes), no rejects
+  function cards(client, role) { if (role !== 'admin') return []; return proposed(client).map(r => ({ client, booking_id: null, ref: r.category, mode: 'Pulse', id: 'receipt:' + r.id, kind: 'receipt', title: r.action.slice(0, 140), sub: `${r.agent || 'Pulse'} proposes · ${client}`, amount: null, chips: [{ text: (r.reasoning || '').slice(0, 120), tone: 'grey' }], pulse: r.reasoning || '', age_min: Math.round((Date.now() - new Date(r.created_at)) / 60000),
+    yes: { label: 'Approve', say: `Approve: ${r.action}`, method: 'POST', path: `/pulse/receipts/${r.id}/decide`, body: { status: 'accepted' } }, no: { label: 'Reject', say: `Reject: ${r.action}`, method: 'POST', path: `/pulse/receipts/${r.id}/decide`, body: { status: 'rejected' } } })); }
   function mount(app) {
     const admin = [authenticateRequest, requireRole(['admin']), requireInternalOrg];
     app.get('/pulse/autonomy', ...admin, (req, res) => res.json({ client: curClient(), categories: levels(curClient()), never: NEVER }));
     app.put('/pulse/autonomy/:category', ...admin, writeOpLimiter, (req, res) => { const b = req.body || {}; const r = setLevel(curClient(), req.params.category, str(b.level), req.auth && req.auth.userId, b.undo_minutes); if (r.error) return res.status(400).json(r); res.json(r); });
     app.post('/pulse/autonomy/all-propose', ...admin, writeOpLimiter, (req, res) => { for (const c of CATEGORIES) setLevel(curClient(), c.id, 'propose', req.auth && req.auth.userId); res.json({ ok: true }); });
     app.get('/pulse/receipts', ...admin, (req, res) => { const q = req.query || {}; const rows = db.prepare(`SELECT * FROM pulse_receipt WHERE client_id = ? ${q.category ? 'AND category = ?' : ''} ${q.status ? 'AND status = ?' : ''} ORDER BY created_at DESC LIMIT 200`).all(...[curClient(), ...(q.category ? [String(q.category)] : []), ...(q.status ? [String(q.status)] : [])]); for (const r of rows) { try { r.used = r.used ? JSON.parse(r.used) : null; } catch (_) {} } res.json({ receipts: rows }); });
-    app.post('/pulse/receipts/:id/decide', ...admin, writeOpLimiter, (req, res) => { const b = req.body || {}; const r = decideReceipt(curClient(), Number(req.params.id), str(b.status), req.auth && req.auth.userId, b.note); if (r.error) return res.status(400).json(r); res.json(r); });
+    app.post('/pulse/receipts/:id/decide', ...admin, writeOpLimiter, async (req, res) => { const b = req.body || {}; const r = await decideReceipt(curClient(), Number(req.params.id), str(b.status), req.auth && req.auth.userId, b.note); if (r.error) return res.status(400).json(r); res.json(r); });
+    app.get('/pulse/proposals', ...admin, (req, res) => res.json({ proposals: proposed(curClient()) }));
     app.get('/pulse/lessons', ...admin, (req, res) => { const q = req.query || {}; res.json({ lessons: lessonsFor(curClient(), q.category ? String(q.category) : '*', q.key ? String(q.key) : null) }); });
     app.post('/pulse/lessons', ...admin, writeOpLimiter, (req, res) => { const b = req.body || {}; if (!str(b.text)) return res.status(400).json({ error: 'text' }); res.json(lesson(curClient(), { category: str(b.category) || '*', key: b.key, text: b.text, by: req.auth && req.auth.userId })); });
     app.delete('/pulse/lessons/:id', ...admin, writeOpLimiter, (req, res) => { db.prepare('UPDATE pulse_lesson SET active = 0 WHERE id = ? AND client_id = ?').run(Number(req.params.id), curClient()); res.json({ ok: true }); });
   }
-  return { mount, CATEGORIES, NEVER, levels, setLevel, levelOf, receipt, decideReceipt, lesson, lessonsFor };
+  return { mount, CATEGORIES, NEVER, levels, setLevel, levelOf, receipt, decideReceipt, lesson, lessonsFor, setExecutor, proposed, cards };
 };

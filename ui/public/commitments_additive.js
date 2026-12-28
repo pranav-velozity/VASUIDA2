@@ -59,13 +59,14 @@
     `; document.head.appendChild(s);
   }
 
-  const S = { week: null, month: null, tab: 'clocks', clocks: null, score: null, defs: null, foldUn: false, ready: null, inc: null, incForm: null, readyOpen: null, busy: null };
+  const S = { week: null, month: null, tab: 'clocks', clocks: null, score: null, defs: null, foldUn: false, ready: null, inc: null, incForm: null, readyOpen: null, busy: null, props: null, cases: null, caseForm: null, respondTo: null };
   const internal = () => !!window.pinpointIsInternal && !window.pinpointIsPartner;
   async function load() {
     if (!S.week) S.week = mondayOf(new Date()); if (!S.month) S.month = S.week.slice(0, 7);
     if (!S.defs) S.defs = await req('/commitments/defs');
     if (S.tab === 'clocks') { S.clocks = await req(`/commitments/clocks?week=${S.week}`);
-      if (internal() || window.pinpointIsPartner) { S.ready = await req(`/readiness?week=${S.week}`).catch(() => null); S.inc = await req(`/incidents?week=${S.week}`).catch(() => null); } }
+      if (internal() || window.pinpointIsPartner) { S.ready = await req(`/readiness?week=${S.week}`).catch(() => null); S.inc = await req(`/incidents?week=${S.week}`).catch(() => null); S.props = internal() ? await req('/pulse/proposals').catch(() => null) : null; }
+      S.cases = await req(`/cases?status=open`).catch(() => null); }
     else S.score = await req(`/commitments/scorecard?month=${S.month}`);
   }
   function page() {
@@ -87,6 +88,30 @@
     const why = i.status === 'lapsed' ? `Lapsed — ${esc(i.lapse_reason || i.lapse_by)}` : (i.status === 'unmeasured' ? esc(i.detail && i.detail.note || 'no capture point yet') : (i.lapse_by && i.status !== 'met' ? `Prerequisite missed: ${esc(i.lapse_by)}` : ''));
     const charge = internal() && i.charge && (i.charge.usd || i.charge.qty) ? `<span class="cmt-pill missed">${i.charge.usd != null ? usd(i.charge.usd) : nf(i.charge.qty) + ' × rate'}</span>` : '';
     return `<div class="cmt-row" data-obs="${i.id}">${gi(ic, tone)}<span class="k">${esc(i.key)}</span><span class="l">${esc(i.label)}${subjectText(i) ? ` <span class="s">· ${esc(subjectText(i))}</span>` : ''}</span><span class="v">${valueText(i)}</span><span class="d s">${i.due_at ? (i.status === 'open' ? 'due ' : 'by ') + fmtAt(i.due_at) : ''}</span><span class="r">${WORD[i.status] || i.status}${i.credit_eligible === false && i.status !== 'unmeasured' ? ' · implementation' : ''} ${charge}</span>${why ? `<div class="why">${why}</div>` : ''}</div>`;
+  }
+  // Pulse decisions — what the agents propose at "propose"; approving executes, rejecting or editing with a note teaches
+  function proposalsCard() {
+    const P = S.props.proposals || []; if (!P.length) return '';
+    return `<div class="cmt-card"><div class="cmt-sec" style="display:flex;justify-content:space-between;align-items:center"><span>Pulse proposes · ${P.length} waiting</span><span style="font-weight:600;text-transform:none;letter-spacing:0">approve executes · a note becomes a lesson</span></div>
+      ${P.map(r => `<div class="cmt-row" style="grid-template-columns:30px minmax(0,1fr) 260px">${gi('clock', 'amber')}<span class="l">${esc(r.action)}<span class="s" style="display:block">${esc(r.agent || 'Pulse')} · ${esc(r.category)} · ${esc(r.reasoning || '')}${r.used && r.used.lessons && r.used.lessons.length ? ` · applying: “${esc(r.used.lessons[0])}”` : ''}</span></span>
+        <span class="r" style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><input class="cmt-in" data-pnote="${r.id}" placeholder="note (optional)" style="width:120px"><button class="cmt-btn rose" data-pdec="${r.id}" data-st="accepted">Approve</button><button class="cmt-btn" data-pdec="${r.id}" data-st="rejected">Reject</button></span></div>`).join('')}</div>`;
+  }
+  // Cases — support, exceptions, feedback, disputes, SOP notices; the requester sees the status, VelOzity works them
+  function casesCard() {
+    const C_ = S.cases; const list = C_.cases || []; const f = S.caseForm; const K = C_.kinds || {};
+    const due = (c) => c.due_at ? ((new Date(c.due_at) < Date.now() && c.status === 'open') ? `<span class="cmt-pill missed">overdue</span>` : `due ${fmtAt(c.due_at)}`) : '';
+    const form = f ? `<div class="why" style="margin-top:6px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:end">
+        <label>Kind<select data-cf="kind" class="cmt-in">${Object.entries(K).filter(([k]) => internal() || ['support', 'feedback', 'dispute', 'sop'].includes(k)).map(([k, l]) => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Priority<select data-cf="priority" class="cmt-in">${(C_.priorities || []).map(p => `<option ${f.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+        <label>Subject<input data-cf="subject_id" class="cmt-in" placeholder="movement, PO, invoice ref (optional)"></label>
+        <label style="grid-column:1 / span 3">Title<input data-cf="title" class="cmt-in" placeholder="what is needed"></label>
+        <label style="grid-column:1 / span 3">Detail<input data-cf="body" class="cmt-in" placeholder="context, dates, references"></label>
+        ${f.kind === 'sop' ? `<label>Effective date<input type="date" data-cfm="effective_date" class="cmt-in"></label>` : ''}${f.kind === 'dispute' ? `<label>Invoice date<input type="date" data-cfm="invoice_date" class="cmt-in"></label>` : ''}
+        ${f.err ? `<div style="grid-column:1 / span 3;color:${C.rose};font-weight:600">${esc(f.err)}</div>` : ''}
+        <div style="grid-column:1 / span 3;display:flex;gap:8px"><button class="cmt-btn rose" data-csave ${S.busy ? 'disabled' : ''}>Open the case</button><button class="cmt-btn" data-ccancel>Cancel</button></div></div>` : '';
+    const line = (c) => { const rt = S.respondTo === c.id; return `<div class="cmt-row" style="grid-template-columns:30px 60px minmax(0,1fr) 150px 200px">${gi(c.status === 'resolved' ? 'check' : (c.priority === 'P1' ? 'x' : 'clock'), c.status === 'resolved' ? 'mint' : (c.priority === 'P1' ? 'rose' : 'amber'))}<span class="k">${esc(c.priority)}</span><span class="l">${esc(c.title)}<span class="s" style="display:block">${esc(c.ref)} · ${esc(K[c.kind] || c.kind)}${c.subject_id ? ' · ' + esc(c.subject_id) : ''} · ${esc(c.requester_org)}${c.owner ? ' · ' + esc(c.owner) : ''} · opened ${fmtAt(c.opened_at)}${c.first_response_at ? ' · responded ' + fmtAt(c.first_response_at) : ''}${c.escalations && c.escalations.length ? ` · escalated ×${c.escalations.length}` : ''}</span></span><span class="v">${due(c)}</span><span class="r" style="display:flex;gap:6px;justify-content:flex-end">${internal() || window.pinpointIsPartner ? (c.status !== 'resolved' ? `<button class="cmt-btn" data-crespond="${c.id}">${c.first_response_at ? 'Note' : 'Respond'}</button><button class="cmt-btn" data-cresolve="${c.id}">Resolve</button>` : '') : (c.status === 'resolved' ? `<button class="cmt-btn" data-creopen="${c.id}">Reopen</button>` : '')}</span>
+      ${rt ? `<div class="why" style="margin-top:4px;display:flex;gap:8px"><input class="cmt-in" data-ctext="${c.id}" placeholder="${S.respondKind === 'resolve' ? 'how it was resolved' : 'your response to the requester'}" style="flex:1"><button class="cmt-btn rose" data-csend="${c.id}">${S.respondKind === 'resolve' ? 'Resolve' : 'Send'}</button><button class="cmt-btn" data-ccancelr>Cancel</button></div>` : ''}</div>`; };
+    return `<div class="cmt-card"><div class="cmt-sec" style="display:flex;justify-content:space-between;align-items:center"><span>Cases · ${list.length} open</span>${!f ? `<button class="cmt-btn" data-copen>Open a case</button>` : ''}</div>${list.length ? list.map(line).join('') : '<div class="cmt-empty">Nothing open.</div>'}${form}</div>`;
   }
   function readinessCard() {
     const R = S.ready; const lv = R.level; const sups = R.suppliers || [];
@@ -125,6 +150,8 @@
         <div class="cmt-tile">${gi('hand', 'ink')}<div><b>${nf(c.lapsed)}</b><small>lapsed · prerequisite missed by the other side</small></div></div>
         <div class="cmt-tile">${gi('check', 'mint')}<div><b>${nf(c.met)}</b><small>met</small></div></div>
       </div>
+      ${S.props && S.props.proposals ? proposalsCard() : ''}
+      ${S.cases ? casesCard() : ''}
       ${(S.ready || S.inc) ? `<div class="cmt-two">${S.ready ? readinessCard() : ''}${S.inc ? incidentsCard() : ''}</div>` : ''}
       <div class="cmt-card"><div class="cmt-sec">Part A · VelOzity's service levels</div>${A.length ? A.map(row).join('') : `<div class="cmt-empty">No shipments or POs in this week yet.</div>`}</div>
       <div class="cmt-card"><div class="cmt-sec">Part B · ${esc(window.pinpointClient || 'the client')} and vendors</div>${Bp.length ? Bp.map(row).join('') : `<div class="cmt-empty">No plan for this week yet.</div>`}</div>
@@ -172,6 +199,17 @@
     const ic = root.querySelector('[data-icancel]'); if (ic) ic.onclick = () => { S.incForm = null; paint(); };
     const is = root.querySelector('[data-isave]'); if (is) is.onclick = async () => { const f = {}; root.querySelectorAll('[data-if]').forEach(i => f[i.dataset.if] = i.value); f.week_start = S.week; S.incForm = { ...S.incForm, ...f };
       try { S.busy = 1; paint(); await req('/incidents', { method: 'POST', body: JSON.stringify(f) }); S.incForm = null; S.busy = null; await reload(); } catch (e) { S.busy = null; S.incForm.err = e.message || String(e); paint(); } };
+    root.querySelectorAll('[data-pdec]').forEach(b => b.onclick = () => { const n = root.querySelector(`[data-pnote="${b.dataset.pdec}"]`); act(() => req(`/pulse/receipts/${b.dataset.pdec}/decide`, { method: 'POST', body: JSON.stringify({ status: b.dataset.st, note: n ? n.value : '' }) })); });
+    const co = root.querySelector('[data-copen]'); if (co) co.onclick = () => { S.caseForm = { kind: 'support', priority: 'P3' }; paint(); };
+    const cc = root.querySelector('[data-ccancel]'); if (cc) cc.onclick = () => { S.caseForm = null; paint(); };
+    const ck = root.querySelector('[data-cf="kind"]'); if (ck) ck.onchange = () => { S.caseForm = { ...S.caseForm, kind: ck.value }; paint(); };
+    const csv = root.querySelector('[data-csave]'); if (csv) csv.onclick = async () => { const f = { meta: {} }; root.querySelectorAll('[data-cf]').forEach(i => f[i.dataset.cf] = i.value); root.querySelectorAll('[data-cfm]').forEach(i => f.meta[i.dataset.cfm] = i.value); if (f.subject_id) f.subject_type = /^[A-Z0-9]{4}\d{3,}$/.test(f.subject_id) ? 'po' : 'consignment'; f.week_start = S.week;
+      try { S.busy = 1; paint(); await req('/cases', { method: 'POST', body: JSON.stringify(f) }); S.caseForm = null; S.busy = null; await reload(); } catch (e) { S.busy = null; S.caseForm.err = e.message || String(e); paint(); } };
+    root.querySelectorAll('[data-crespond]').forEach(b => b.onclick = () => { S.respondTo = b.dataset.crespond; S.respondKind = 'respond'; paint(); });
+    root.querySelectorAll('[data-cresolve]').forEach(b => b.onclick = () => { S.respondTo = b.dataset.cresolve; S.respondKind = 'resolve'; paint(); });
+    root.querySelectorAll('[data-ccancelr]').forEach(b => b.onclick = () => { S.respondTo = null; paint(); });
+    root.querySelectorAll('[data-csend]').forEach(b => b.onclick = () => { const id = b.dataset.csend; const t = (root.querySelector(`[data-ctext="${id}"]`) || {}).value || ''; const path = S.respondKind === 'resolve' ? 'resolve' : 'respond'; S.respondTo = null; act(() => req(`/cases/${id}/${path}`, { method: 'POST', body: JSON.stringify({ text: t }) })); });
+    root.querySelectorAll('[data-creopen]').forEach(b => b.onclick = () => act(() => req(`/cases/${b.dataset.creopen}/reopen`, { method: 'POST', body: JSON.stringify({ text: 'reopened by the requester' }) })));
     root.querySelectorAll('[data-ivoid]').forEach(b => b.onclick = () => { if (confirm('Void this incident? It stays on record as voided.')) act(() => req(`/incidents/${b.dataset.ivoid}/void`, { method: 'POST', body: '{}' })); });
   }
   async function reload() { const root = el('cmt-root'); try { await load(); paint(); } catch (e) { root.innerHTML = `<div class="cmt-empty">${esc(e.status === 404 ? 'Commitments are not on for ' + (window.pinpointClient || 'this client') + '.' : e.message)}</div>`; } }

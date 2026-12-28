@@ -277,6 +277,25 @@ module.exports = function commitments(deps) {
   };
   // Part B: a named approver and a roster are on file (client settings)
   M.named_approver = (client, def, ws) => { const cs = clientSettings(client); const ok = !!(cs.named_approver && cs.roster); return { status: ok ? 'met' : 'missed', value: ok ? 1 : 0, unit: 'on_file', target: 1, evidence: [], detail: { named_approver: cs.named_approver || null, roster: cs.roster ? 'on file' : 'missing' }, reason: ok ? undefined : (cs.named_approver ? 'no roster on file' : 'no named approver on file') }; };
+  // cases — A14 exception alert ≤ 60 min (opened = detection; first escalation step 0 = the alert), A18 urgent response same day,
+  // B43 SOP notice ≥ 10 bd, B49 Yennora feedback ≤ 5 bd after delivery, B54 dispute ≤ 14 d after the invoice
+  const caseEsc = (id) => db.prepare('SELECT at FROM pcase_escalation WHERE case_id = ? AND step = 0').get(id);
+  M.exception_alert = (client, def, ws, c) => { if (c.kind !== 'exception') return null; const dl = new Date(new Date(c.opened_at).getTime() + def.measure.minutes * 60000).toISOString(); const e0 = caseEsc(c.id); const ev = evLast(client, 'case.escalated', 'case', c.id);
+    if (!e0) return { status: NOW() <= new Date(dl) ? 'open' : 'missed', due_at: dl, unit: 'min', target: def.measure.minutes, value: Math.round((NOW() - new Date(c.opened_at)) / 60000), evidence: [], detail: { ref: c.ref, title: c.title, note: 'alert not sent' } };
+    const min = Math.round((new Date(e0.at) - new Date(c.opened_at)) / 60000); return { status: min <= def.measure.minutes ? 'met' : 'missed', value: min, unit: 'min', target: def.measure.minutes, due_at: dl, closed_at: e0.at, evidence: ev ? [ev.id] : [], detail: { ref: c.ref, title: c.title, detected: c.opened_at, alerted: e0.at } }; };
+  M.support_response = (client, def, ws, c) => { if (c.kind !== 'support' || !def.measure.priorities.includes(c.priority)) return null; const dl = c.due_at; const ev = evLast(client, 'case.responded', 'case', c.id);
+    if (!c.first_response_at) return { status: NOW() <= new Date(dl) ? 'open' : 'missed', due_at: dl, unit: 'responded', target: 1, value: 0, evidence: [], detail: { ref: c.ref, priority: c.priority, title: c.title } };
+    const ok = c.first_response_at <= dl; return { status: ok ? 'met' : 'missed', value: ok ? 1 : 0, unit: 'responded', target: 1, due_at: dl, closed_at: c.first_response_at, evidence: ev ? [ev.id] : [], detail: { ref: c.ref, priority: c.priority, minutes: Math.round((new Date(c.first_response_at) - new Date(c.opened_at)) / 60000) }, reason: ok ? undefined : 'responded after the same-day cut-off' }; };
+  M.sop_notice = (client, def, ws, c) => { if (c.kind !== 'sop') return null; const eff = c.meta && c.meta.effective_date ? String(c.meta.effective_date).slice(0, 10) : null; if (!eff) return { status: 'unmeasured', evidence: [], detail: { ref: c.ref, note: 'no effective date on the notice' } };
+    const bd = CAL.workdaysBetween(CAL.local(c.opened_at, def.measure.zone).day, eff, def.measure.zone); const ok = bd >= def.measure.business_days; return { status: ok ? 'met' : 'missed', value: bd, unit: 'bd_notice', target: def.measure.business_days, closed_at: c.opened_at, evidence: [], detail: { ref: c.ref, effective: eff }, reason: ok ? undefined : `${bd} business days' notice (needs ${def.measure.business_days})` }; };
+  M.feedback_window = (client, def, ws, c) => { const d = ev(client, 'consignment.fc_receipt', 'consignment', c.uid); if (!d) return null; const dl = CAL.instant(CAL.addWorkdays(CAL.local(d.event_at, def.measure.zone).day, def.measure.business_days, def.measure.zone), '17:00', def.measure.zone);
+    const fb = db.prepare(`SELECT * FROM pcase WHERE client_id = ? AND kind = 'feedback' AND subject_type = 'consignment' AND subject_id = ? ORDER BY opened_at LIMIT 1`).get(client, c.uid);
+    if (!fb) return { status: NOW() <= new Date(dl) ? 'open' : 'met', due_at: dl, unit: 'bd', target: def.measure.business_days, value: null, evidence: [d.id], detail: { note: NOW() <= new Date(dl) ? 'window open' : 'no discrepancy raised in the window — nothing to charge' } };
+    const ok = fb.opened_at <= dl; const bd = CAL.workdaysBetween(CAL.local(d.event_at, def.measure.zone).day, CAL.local(fb.opened_at, def.measure.zone).day, def.measure.zone);
+    const charge = !ok && def.charge && def.charge.usd ? { usd: def.charge.usd, qty: 1, code: def.charge.code, text: `Discrepancy feedback on ${c.uid} ${bd} bd after delivery` } : null;
+    return { status: ok ? 'met' : 'missed', value: bd, unit: 'bd', target: def.measure.business_days, due_at: dl, closed_at: fb.opened_at, evidence: [d.id], detail: { case: fb.ref, delivered: d.event_at, raised: fb.opened_at }, charge }; };
+  M.dispute_window = (client, def, ws, c) => { if (c.kind !== 'dispute') return null; const inv = c.meta && c.meta.invoice_date ? String(c.meta.invoice_date).slice(0, 10) : null; if (!inv) return { status: 'unmeasured', evidence: [], detail: { ref: c.ref, note: 'no invoice date on the dispute' } };
+    const days = CAL.calendarDays(inv, c.opened_at.slice(0, 10)); const ok = days <= def.measure.days; return { status: ok ? 'met' : 'missed', value: days, unit: 'days', target: def.measure.days, closed_at: c.opened_at, evidence: [], detail: { ref: c.ref, invoice_date: inv }, reason: ok ? undefined : `raised ${days} days after the invoice — deemed accepted` }; };
   // Part B: held stock decided within 3 business days of detection
   M.overage_decision = (client, def, ws, o) => {
     const dl = CAL.instant(CAL.addWorkdays(CAL.local(o.detected_at, 'syd').day, def.measure.max_business_days, 'syd'), '17:00', 'syd');
@@ -299,13 +318,14 @@ module.exports = function commitments(deps) {
     const V = D.version; let n = 0; const breaches = new Map();   // Part B key → reason text (for lapse inheritance)
     const said = (o) => { if (o.reason) return o.reason; if (o.detail && o.detail.note) return o.detail.note; const v = o.value, t = o.target; switch (o.unit) {
       case 'hours_late': return v >= 48 ? `${Math.round(v / 24)} days late` : `${Math.round(v)} h late`; case 'pct': return `${v}% against ${t}%`; case 'pct_pos': return `${v}% of POs changed (limit ${t}%)`; case 'pos': return `${v} POs added (limit ${t})`;
-      case 'approved': return 'auto-chosen, not approved in time'; case 'stamped': return v ? 'recorded late' : 'not recorded'; case 'on_time': return v ? 'on time' : 'after the confirmed handover'; case 'pct_of': return `${v}% (limit ${t}%)`; case 'incidents': return `${v} (limit ${t})`; case 'on_file': return v ? 'on file' : 'not on file'; case 'bd': return `${v} business days (limit ${t})`; case 'days': case 'calendar_days': return `${v} days (limit ${t})`; case 'day': return `Day ${v} (limit Day ${t})`; default: return v != null ? `${v}${o.unit ? ' ' + o.unit : ''}` : 'missed'; } };
+      case 'approved': return 'auto-chosen, not approved in time'; case 'stamped': return v ? 'recorded late' : 'not recorded'; case 'on_time': return v ? 'on time' : 'after the confirmed handover'; case 'pct_of': return `${v}% (limit ${t}%)`; case 'incidents': return `${v} (limit ${t})`; case 'on_file': return v ? 'on file' : 'not on file'; case 'min': return `${v} min (limit ${t})`; case 'responded': return v ? 'responded in time' : 'no response by the cut-off'; case 'bd_notice': return `${v} bd notice (needs ${t})`; case 'bd': return `${v} business days (limit ${t})`; case 'days': case 'calendar_days': return `${v} days (limit ${t})`; case 'day': return `Day ${v} (limit Day ${t})`; default: return v != null ? `${v}${o.unit ? ' ' + o.unit : ''}` : 'missed'; } };
     const run = (def, subjectType, subjectId, fn) => { try { const o = fn(); if (!o) return; obs(client, V, def, subjectType, subjectId, ws, o); n++; if (def.part === 'B' && o.status === 'missed') breaches.set(def.key, `${def.key} ${def.label} — ${said(o)}`); } catch (e) { L.warn(`[commitments] ${def.key} ${subjectType}:${subjectId}: ${e.message}`); } };
     const cons = consignmentsOf(client, ws); const pos = [...new Set(planRows(client, ws).map(r => str(r.po_number)).filter(Boolean))];
     const ovgs = db.prepare(`SELECT * FROM overage WHERE client_id = ? AND week_start = ?`).all(client, ws);
     const batches = (() => { try { return db.prepare(`SELECT * FROM rtv_batch WHERE client_id = ? AND week_start = ?`).all(client, ws); } catch (_) { return []; } })();
     const invoices = db.prepare(`SELECT id, ref_number, type, total, status, invoice_date, due_date, created_at FROM fin_invoices WHERE client_id = ? AND week_start = ? AND status IN ('sent','paid','overdue')`).all(client, ws);
     const requests = (() => { try { return db.prepare(`SELECT id, ref, vendor_raw, state, created_at FROM air_quote WHERE client_id = ? AND week_start = ?`).all(client, ws); } catch (_) { return []; } })();
+    const casesOf = (() => { try { return db.prepare(`SELECT * FROM pcase WHERE client_id = ? AND week_start = ?`).all(client, ws).map(c => { try { c.meta = c.meta ? JSON.parse(c.meta) : {}; } catch (_) { c.meta = {}; } return c; }); } catch (_) { return []; } })();
     // Part B first (roots), then Part A with inheritance
     for (const pass of ['B', 'A']) for (const def of D.defs.filter(d => d.part === pass)) {
       if (!def.measure) {   // unmeasured: one placeholder per week so the gap shows on the page
@@ -322,6 +342,7 @@ module.exports = function commitments(deps) {
         case 'batch': for (const b of batches) run(def, 'batch', b.id, wrap(() => m(client, def, ws, b))); break;
         case 'invoice': for (const inv of invoices) run(def, 'invoice', inv.id, wrap(() => m(client, def, ws, inv))); break;
         case 'request': for (const rq of requests) run(def, 'request', rq.id, wrap(() => m(client, def, ws, rq))); break;
+        case 'case': for (const cs of casesOf) run(def, 'case', cs.id, wrap(() => m(client, def, ws, cs))); break;
         default: break;
       }
     }

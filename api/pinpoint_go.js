@@ -103,6 +103,7 @@ module.exports = function makeGo(deps) {
     try { if (deps.sea) out.push(...deps.sea.cards(client, 'admin')); } catch (e) { console.warn('[go] sea', e.message); }
     try { if (deps.overages) out.push(...deps.overages.cards(client, 'admin')); } catch (e) { console.warn('[go] overages', e.message); }
     try { if (deps.rtv) out.push(...deps.rtv.cards(client, 'admin')); } catch (e) { console.warn('[go] rtv', e.message); }
+    try { if (deps.agency) out.push(...deps.agency.cards(client, 'admin')); } catch (e) { console.warn('[go] agency', e.message); }
     // Drop A: what the partner wrote to Pulse's mailbox, read into items — approve here, the desk's routes run
     let props = []; try { props = db.prepare(`SELECT * FROM pulse_mail_proposal WHERE client_id = ? AND status = 'pending' ORDER BY created_at DESC`).all(client); } catch (_) {}
     for (const p of props) {

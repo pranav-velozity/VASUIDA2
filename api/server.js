@@ -21097,9 +21097,20 @@ let _ready = null; try { _ready = require('./readiness')({ db, spine: SPINE, BI:
 // Incident log: loss / damage / D&D / slot changes with cause and attribution; the record is the evidence (A19, A20, A24, B48).
 let _inc = null; try { _inc = require('./incidents')({ db, spine: SPINE, tenancyResolve, authenticateRequest, requireRole, requireInternalOrg, writeOpLimiter, curClient, log: console }); _inc.mount(app); } catch (e) { console.error('[incidents] mount', e.message); }
 let _cmt = null; try { _cmt = require('./commitments')({ db, spine: SPINE, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, curClient, writeOpLimiter, log: console }); _cmt.mount(app); } catch (e) { console.error('[commitments] mount', e.message); }
-let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices, sea: _sea, overages: _ovg, rtv: _rtv }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
+// Drop 3: cases (support · exceptions · feedback · disputes · SOP · root cause), the escalation ladders, and the first agents.
+let _cases = null, _escal = null, _agents = null; const _goPushRef = { current: null };
+try {
+  _cases = require('./cases')({ db, spine: SPINE, BI: bookingRoutes._internals, CAL: _cmt.CAL, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, curClient, log: console }); _cases.mount(app);
+  _escal = require('./escalation')({ db, spine: SPINE, cases: _cases, agency: _agency, commitments: _cmt, BI: bookingRoutes._internals, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, goPushRef: _goPushRef, log: console });
+  _agents = require('./agents')({ db, spine: SPINE, CAL: _cmt.CAL, agency: _agency, cases: _cases, escalation: _escal, readiness: _ready, commitments: _cmt, BI: bookingRoutes._internals, RULE: bookingRoutes._internals.RULE, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, goPushRef: _goPushRef, log: console });
+  _agency.setExecutor((client, ex, r) => _agents.execute(client, ex, r));
+  _pulseTasks.setInboundHook((m) => _agents.triageInbound(m));
+  app.post('/agents/run', authenticateRequest, requireRole(['admin']), requireInternalOrg, writeOpLimiter, async (req, res) => { try { const b = req.body || {}; res.json(await _agents.run({ client: b.client, agent: b.agent, as_of: b.as_of })); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });
+  _agents.start();
+} catch (e) { console.error('[drop3] mount', e.message); }
+let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices, sea: _sea, overages: _ovg, rtv: _rtv, agency: _agency }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
-let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }
+let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); _goPushRef.current = _goPush; } } catch (e) { console.error('[go push] mount', e.message); }
 try { if (_webhooks && _webhooks.hooks) _webhooks.hooks.priceReader = bookingRoutes._internals.clientPrice; } catch (e) { console.error('[webhooks] price reader', e.message); }
 try { bookingRoutes._internals.onDelivered = (client, id) => draftD2DInvoice(client, id, 'delivered'); } catch (e) { console.error('[booking invoice] hook', e.message); }
 
