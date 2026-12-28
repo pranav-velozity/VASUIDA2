@@ -159,7 +159,7 @@
     collapsed: {}, panel: null, sel: null, wkSel: null,
     sheet: null, sheetLane: 0, contents: {}, contentsErr: {},
     notify: null, nTo: [], nDraft: '', nErr: '', nSubject: null, nBody: null, nAttach: true, nSending: false, nRecipients: null,
-    amend: null, busy: null, legacy: null,
+    amend: null, busy: null, legacy: null, dock: null,
     toast: '', toastTimer: null, playedReplay: false, phase: 'now', timer: null,
     // Search: the typed text, the open results list, which result the arrow keys sit on, the
     // server lookup in flight (its sequence number — a late reply for an older query is dropped).
@@ -1650,6 +1650,25 @@
 
   // Stamps — the facts a feed never supplies: space confirmed, customs lodged / amended, pre-alert, POD. Kerry and
   // VelOzity record them (date it happened + note); clients read them. Each feeds a KPI clock on the Commitments page.
+  // Drop 5 — the dock booking rides on the movement: what Pinpoint asked for, what the dock gave, and whose days the gap is.
+  const sydStamp = (iso) => { if (!iso) return '—'; try { const p = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(iso)); const g = (t) => (p.find(x => x.type === t) || {}).value || ''; return `${g('weekday')} ${g('day')} ${g('month')} ${g('hour')}:${g('minute')}`; } catch (_) { return String(iso).slice(0, 16); } };
+  function renderDock(m, c) {
+    const d = c.dock; if (!d) return '';
+    const chip = d.status === 'approved' ? ['Approved', GREEN, INK] : d.status === 'delivered' ? ['Delivered', GREEN, INK] : d.status === 'cancelled' ? ['Cancelled', SOFT, MUTED] : d.status === 'submitted' ? ['Awaiting approval', AMBER, INK] : ['To request', AMBER, INK];
+    const slip = d.slip_days > 0 ? `<span style="color:${RED};font-weight:600">${d.slip_days} dock day${d.slip_days === 1 ? '' : 's'} later than asked · the dock's</span>` : d.booked_for ? `<span style="color:${MUTED}">on the day asked</span>` : '';
+    const form = S.dock && S.dock.uid === m.uid ? `<div style="margin:8px 0 4px;padding:12px;border:1px solid ${LINE};border-radius:10px;display:flex;flex-direction:column;gap:8px">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">New slot (Sydney)<input class="tm-field" type="datetime-local" id="tm-dock-when" value="${esc(S.dock.when || '')}"></label>
+        <div style="font-size:12px;color:${MUTED}">Record the move here first, then change it in Mobiledock: the next "time changed" mail is then ours, not the client's.</div>
+        ${S.dock.err ? `<div style="font-size:12px;color:${RED};font-weight:500">${esc(S.dock.err)}</div>` : ''}
+        <div style="display:flex;gap:8px"><button class="tm-btn-p" data-act="dock-move-save" ${S.busy ? 'disabled' : ''}>Record the move</button><button class="tm-btn-s" data-act="dock-move-cancel">Cancel</button></div></div>` : '';
+    const rows = [['Requested', `${sydStamp(d.requested_for)}${d.requested_at ? ` <span style="color:${MUTED}">· asked ${sydStamp(d.requested_at)}${d.source === 'api' ? ' via API' : ''}</span>` : ''}`],
+      d.booked_for ? ['Booked', `${sydStamp(d.booked_for)} ${slip}`] : null,
+      d.approval_minutes != null && d.approval_minutes >= 0 ? ['Approval took', `${d.approval_minutes >= 120 ? Math.round(d.approval_minutes / 60) + ' h' : d.approval_minutes + ' min'}`] : null,
+      d.changes ? ['Moved', `${d.changes}× · ${(d.change_log || []).map(x => `${sydStamp(x.to)} (${x.by === 'velozity' ? 'VelOzity' : 'the dock'})`).join(', ')}`] : null,
+      d.chases ? ['Chased', `${d.chases}×`] : null].filter(Boolean);
+    return `<div class="tm-sec"><div style="display:flex;justify-content:space-between;align-items:center" class="tm-cap"><span>Dock booking${d.ref ? ` · ${esc(d.ref)}` : ''}${isInternal() && d.pin ? ` <span style="font-weight:400;color:${MUTED}">PIN ${esc(d.pin)}</span>` : ''}</span><span style="display:flex;gap:8px;align-items:center"><span class="tm-chip" style="background:${chip[1]};color:${chip[2]}">${chip[0]}</span>${canEdit() && d.booked_for && d.status === 'approved' && !S.dock ? `<button class="tm-link" data-act="dock-move-open">Move</button>` : ''}</span></div>
+      ${rows.map(([k, v]) => `<div class="tm-li" style="grid-template-columns:110px minmax(0,1fr)"><span style="color:${MUTED}">${esc(k)}</span><span>${v}</span></div>`).join('')}${form}</div>`;
+  }
   function renderStamps(m, c) {
     const kinds = c.stamp_kinds || []; if (!kinds.length) return '';
     const by = {}; for (const st of (c.stamps || [])) (by[st.kind] = by[st.kind] || []).push(st);
@@ -1748,6 +1767,7 @@
         ${STAGES.filter(st => m.ms[st]).map(st => { const x = m.ms[st]; return `<div class="tm-li" style="grid-template-columns:minmax(0,1fr) 80px 118px">
           <span>${STAGE_LABEL[st]}</span><span class="tm-mono" style="font-size:12px;${x.actual_at ? `color:${INK};font-weight:500` : `color:${MUTED}`}">${esc(fmtShort(x.actual_at || x.planned_at))}</span>${chipFor(x, M.today)}</div>`; }).join('')}
       </div>
+      ${renderDock(m, c)}
       ${renderStamps(m, c)}
       <div class="tm-sec"><div style="display:flex;justify-content:space-between" class="tm-cap"><span>Lanes on this movement</span></div>
         ${(c.lanes || []).map(k => { const p = String(k).split('||'); return `<div class="tm-li" style="grid-template-columns:minmax(0,1fr) auto"><span style="display:flex;flex-direction:column;gap:1px;min-width:0"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p[0] || k)}</span><span class="tm-mono" style="font-size:11px;color:${MUTED}">ZD ${esc(p[1] || '—')} · ${esc(p[2] || '')}</span></span></div>`; }).join('') || `<div style="font-size:13px;color:${MUTED};padding:8px 0">No lanes assigned.</div>`}
@@ -2499,6 +2519,15 @@
         S.amend = { uid: S.sel, stage: due || 'departed', date: '' }; render(); break;
       }
       case 'amend-cancel': S.amend = null; render(); break;
+      case 'dock-move-open': S.dock = { uid: S.sel, when: '' }; render(); break;
+      case 'dock-move-cancel': S.dock = null; render(); break;
+      case 'dock-move-save': {
+        const when = (document.getElementById('tm-dock-when') || {}).value || ''; if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(when)) { S.dock = Object.assign({}, S.dock, { err: 'Choose the new slot.' }); render(); break; }
+        (async () => { const mm = model().all.find(x => x.uid === S.sel); const id = mm && mm.c && mm.c.dock && mm.c.dock.id; S.busy = 'dock'; render();
+          try { const iso = new Date(when + ':00+10:00').toISOString(); await req('POST', `/dock/bookings/${id}/time`, { to: iso }); S.dock = null; S.busy = null; toast('Recorded — now move it in Mobiledock.'); await load({ quiet: true }); render(); }
+          catch (e) { S.busy = null; S.dock = Object.assign({}, S.dock, { when, err: e.message || String(e) }); render(); } })();
+        break;
+      }
       case 'stamp-open': S.stamp = { uid: S.sel, kind: v || 'space_confirmed', date: todayLocal(), note: '' }; render(); break;
       case 'stamp-cancel': S.stamp = null; render(); break;
       case 'stamp-save': {
