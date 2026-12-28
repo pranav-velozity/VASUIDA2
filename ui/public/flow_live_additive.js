@@ -482,13 +482,15 @@ function iconContainer() {
     // (localStorage.setItem doesn't call patchFlowWeek directly)
     try {
       // Week sign-off
-      if ('receivingComplete' in d || 'vasComplete' in d || 'receivingAt' in d || 'vasAt' in d) {
+      if ('receivingComplete' in d || 'vasComplete' in d || 'receivingAt' in d || 'vasAt' in d || 'cargoReady' in d) {
         try {
           const o = {
             receivingComplete: !!d.receivingComplete,
             vasComplete: !!d.vasComplete,
+            cargoReady: !!d.cargoReady,
             receivingAt: d.receivingAt || null,
             vasAt: d.vasAt || null,
+            cargoReadyAt: d.cargoReadyAt || null,
             updatedAt: (r.updated_at || r.updatedAt || null),
           };
           localStorage.setItem(weekSignoffKey(ws), JSON.stringify(o));
@@ -1220,17 +1222,19 @@ function loadWeekSignoff(ws) {
   const k = weekSignoffKey(ws);
   try {
     const raw = localStorage.getItem(k);
-    if (!raw) return { receivingComplete: false, vasComplete: false, receivingAt: null, vasAt: null, updatedAt: null };
+    if (!raw) return { receivingComplete: false, vasComplete: false, cargoReady: false, receivingAt: null, vasAt: null, cargoReadyAt: null, updatedAt: null };
     const o = JSON.parse(raw) || {};
     return {
       receivingComplete: !!o.receivingComplete,
       vasComplete: !!o.vasComplete,
+      cargoReady: !!o.cargoReady,
       receivingAt: o.receivingAt || null,
       vasAt: o.vasAt || null,
+      cargoReadyAt: o.cargoReadyAt || null,
       updatedAt: o.updatedAt || null,
     };
   } catch {
-    return { receivingComplete: false, vasComplete: false, receivingAt: null, vasAt: null, updatedAt: null };
+    return { receivingComplete: false, vasComplete: false, cargoReady: false, receivingAt: null, vasAt: null, cargoReadyAt: null, updatedAt: null };
   }
 }
 
@@ -1239,8 +1243,10 @@ function saveWeekSignoff(ws, next) {
   const o = {
     receivingComplete: !!next?.receivingComplete,
     vasComplete: !!next?.vasComplete,
+    cargoReady: !!next?.cargoReady,
     receivingAt: next?.receivingAt || null,
     vasAt: next?.vasAt || null,
+    cargoReadyAt: next?.cargoReadyAt || null,
     updatedAt: new Date().toISOString(),
   };
   try { localStorage.setItem(k, JSON.stringify(o)); } catch {}
@@ -1250,6 +1256,8 @@ function saveWeekSignoff(ws, next) {
     receivingAt: o.receivingAt,
     vasComplete: o.vasComplete,
     vasAt: o.vasAt,
+    cargoReady: o.cargoReady,
+    cargoReadyAt: o.cargoReadyAt,
   });
   return o;
 }
@@ -3749,6 +3757,10 @@ const signoffSection = (context) => {
           <div class="text-xs text-gray-700">VAS complete <span class="text-[10px] text-gray-400">${hintVas}</span></div>
           <input id="signoff-vas" type="checkbox" class="h-4 w-4 rounded border-gray-300" ${signoff.vasComplete ? 'checked' : ''} />
         </label>
+        <label class="flex items-center justify-between gap-2" title="Cargo ready for handover to port: VAS done, cartons packed and documents in. Starts the handover → sailing clock.">
+          <div class="text-xs text-gray-700">Cargo ready <span class="text-[10px] text-gray-400">${signoff.cargoReady ? `<span class="text-green-700 font-semibold">handover ${signoff.cargoReadyAt ? new Date(signoff.cargoReadyAt).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }) : ''}</span>` : '<span class="text-gray-600">Not yet</span>'}</span></div>
+          <input id="signoff-cargo" type="checkbox" class="h-4 w-4 rounded border-gray-300" ${signoff.cargoReady ? 'checked' : ''} />
+        </label>
       </div>
     </div>
   `;
@@ -4069,6 +4081,9 @@ const bindSign = (inp, key) => {
     if (key === 'vasComplete') {
       next.vasAt = checked ? (next.vasAt || new Date().toISOString()) : null;
     }
+    if (key === 'cargoReady') {
+      next.cargoReadyAt = checked ? (next.cargoReadyAt || new Date().toISOString()) : null;
+    }
     saveWeekSignoff(ws, next);
 
     // Recompute local node levels immediately (no backend changes).
@@ -4078,6 +4093,7 @@ const bindSign = (inp, key) => {
 };
 bindSign(sRec, 'receivingComplete');
 bindSign(sVas, 'vasComplete');
+bindSign(document.getElementById('signoff-cargo'), 'cargoReady');
 
 
   }
