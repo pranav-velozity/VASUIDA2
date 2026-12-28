@@ -30,6 +30,7 @@ const crypto = require('crypto');
 
 module.exports = function mountT49(deps) {
   const { express, db, authenticateRequest, requireRole, auditLog, curClient, refreshPlanned } = deps;
+  const SPINE = deps.spine || null;
   // Optional, from the consignments module: the estimate history and the ports. Absent (an
   // older server.js), tracking behaves exactly as before.
   const { logEstimate, recordPorts, addViaPort } = deps;
@@ -429,6 +430,10 @@ module.exports = function mountT49(deps) {
                  planned: existing ? existing.planned_at : null,
                  actual: when, detail: event, at: now });
 
+        try {   // spine: a carrier fact, source t49; event_at = the carrier's timestamp, logged_at = now (the KPI #13 clock runs from receipt)
+          if (SPINE) { const cw = db.prepare('SELECT week_start FROM consignment WHERE consignment_uid = ?').get(link.consignment_uid);
+            SPINE.emit(`consignment.${stage}`, { type: 'consignment', id: link.consignment_uid, week: cw && cw.week_start || null }, { client: link.client_id, event_at: when, source: 't49', actor: 'terminal49', dedupe: `consignment.${stage}:${link.consignment_uid}:${String(when).slice(0, 10)}`, payload: { event, container: contNo || null } }); }
+        } catch (_) {}
         // A real departure moves everything downstream that nobody has spoken for.
         try { if (typeof refreshPlanned === 'function') refreshPlanned(link.consignment_uid); } catch (_) {}
 

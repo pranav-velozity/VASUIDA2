@@ -8,7 +8,8 @@
 // Runs daily at 06:00 Sydney in-process (so a week signed off on Tuesday is invoiced Wednesday morning),
 // looking at the current week and the four before it (a week signed off on Friday is invoiced Saturday morning, not the Monday after). POST /finance/week-invoices/run runs it by hand (admin).
 module.exports = function weekInvoices(deps) {
-  const { db, internal, RULE, authenticateRequest, requireRole, requireInternalOrg, log } = deps; const L = log || console;
+  const { db, internal, RULE, authenticateRequest, requireRole, requireInternalOrg, log } = deps;
+  const SPINE = deps.spine || null; const L = log || console;
   const TYPES = ['VAS', 'SEA', 'AIR'];
   const sydDay = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t == null ? Date.now() : t));
   const sydHour = () => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Australia/Sydney', hour: '2-digit', hour12: false }).format(new Date()));
@@ -49,7 +50,7 @@ module.exports = function weekInvoices(deps) {
       const thisMonday = mondayOf(sydDay()); const weeks = [0, 1, 2, 3, 4].map(n => addDays(thisMonday, -7 * n));
       for (const client of clients) { out.clients++;
         for (const ws of weeks) { if (!signedOff(client, ws)) { out.skipped.push(`${client} ${ws}: not signed off`); continue; } out.weeks++;
-          for (const type of TYPES) { try { const r = await createDraft(client, ws, type); if (r.created) out.created.push({ client, week_start: ws, type, ref: r.ref, total: r.total }); else if (r.error) out.errors.push(`${client} ${ws} ${type}: ${r.error}`); else out.skipped.push(`${client} ${ws} ${type}: ${r.skipped}`); }
+          for (const type of TYPES) { try { const r = await createDraft(client, ws, type); if (r.created) { out.created.push({ client, week_start: ws, type, ref: r.ref, total: r.total }); try { if (SPINE) SPINE.emit('invoice.drafted', { type: 'week', id: ws, week: ws }, { client, source: 'system', actor: 'pinpoint', payload: { type, ref: r.ref, total: r.total } }); } catch (_) {} } else if (r.error) out.errors.push(`${client} ${ws} ${type}: ${r.error}`); else out.skipped.push(`${client} ${ws} ${type}: ${r.skipped}`); }
             catch (e) { out.errors.push(`${client} ${ws} ${type}: ${e.message}`); } } } }
     } catch (e) { out.errors.push(String(e.message || e)); } finally { busy = false; }
     return out;

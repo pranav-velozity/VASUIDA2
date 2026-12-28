@@ -237,7 +237,13 @@ module.exports = function mountBookings(deps) {
     o.options = o.options_client || []; delete o.options_client; delete o.pulse_note_internal; delete o.pulse_option_id; if (o.status !== 'released' && o.status !== 'confirmed') { o.options = []; o.recommendation = null; }
     // A price exists for VelOzity from the moment it is set; the client sees it only once it is released to them.
     if (o.status === 'quoted') { o.status = 'requested'; o.price_amount = null; o.price_note = null; o.quoted_at = null; o.quoted_by = null; } if (!['released', 'confirmed'].includes(o.status)) o.release_note = null; o.charges = (o.charges || []).filter(c => ['sent', 'acknowledged'].includes(c.status)).map(c => CHARGES.forClient({ ...c, label: CHARGES.label(c.category), explain: (CHARGES.CATEGORIES[c.category] || CHARGES.CATEGORIES.other)[1] })); o.invoices = (o.invoices || []).filter(i => i.status !== 'draft').map(i => ({ ref_number: i.ref_number, kind: i.kind, total: i.total, services_total: i.services_total, pass_through_total: i.pass_through_total, currency: i.currency || 'USD', invoice_date: i.invoice_date, due_date: i.due_date, status: i.status })); o.events = (o.events || []).filter(e => !['partner', 'internal-cost', 'internal-price', 'system'].includes(e.by_role)); return o; }
-  function event(client, bid, w, from, to, detail) { db.prepare('INSERT INTO booking_event (id, booking_id, client_id, at, by_user, by_role, from_status, to_status, detail) VALUES (?,?,?,?,?,?,?,?,?)').run(id('bke'), bid, client, now(), w.user, w.role, from, to, detail || null); }
+  const SPINE = deps.spine || null;
+  function event(client, bid, w, from, to, detail) { db.prepare('INSERT INTO booking_event (id, booking_id, client_id, at, by_user, by_role, from_status, to_status, detail) VALUES (?,?,?,?,?,?,?,?,?)').run(id('bke'), bid, client, now(), w.user, w.role, from, to, detail || null);
+    try {   // spine: every booking status change and every noted step (delivery scheduled / confirmed / change requested …)
+      if (SPINE) { const kind = from !== to ? `booking.${String(to || '').replace(/[^a-z_]/gi, '_').toLowerCase()}` : `booking.note`;
+        const src = w && w.role === 'partner' ? 'partner' : (w && w.role === 'client' ? 'client' : (w && (w.user === 'pulse' || w.role === 'pulse') ? 'pulse' : 'person'));
+        SPINE.emit(kind, { type: 'booking', id: bid }, { client, source: src, actor: w && w.user || null, payload: { from, to, detail: detail ? String(detail).slice(0, 300) : null } }); }
+    } catch (_) {} }
   // Reference: <client code>-<yymm>-<nnn>, e.g. SHB-2612-001. The code is the client's invoice code (Finance → Clients),
   // falling back to the first three letters of the client id. Counted per client and month; the loop guarantees the
   // reference is unused by ANY client, so it is unique across Pinpoint even though the unique index is per client.
@@ -600,7 +606,7 @@ module.exports = function mountBookings(deps) {
   const DIGEST = require('./booking_digest')({ express, db, authenticateRequest, requireInternalOrg: (req, res, next) => orgType(req) === 'internal' ? next() : res.status(403).json({ error: 'internal_only' }), auditLog, writeOpLimiter, log, mail, mailCfg, rules: RULE, dashboardData, appBase, esc, getAnthropic, clients: () => { const q = (sql) => { try { return db.prepare(sql).all().map(x => x.client_id); } catch (_) { return []; } }; return [...new Set([...q('SELECT DISTINCT client_id FROM booking'), ...q('SELECT DISTINCT client_id FROM client_rule')])].filter(Boolean); } });
   router.use('/digest', DIGEST);
   // documents per supplier (booking_documents.js): /supplier (token pages) and /:id/documents
-  const DOCS_ROUTER = require('./booking_documents')({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan: (b) => datedPlan(b), getAnthropic, ops: () => OPS, who, RULE });
+  const DOCS_ROUTER = require('./booking_documents')({ express, db, spine: SPINE, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan: (b) => datedPlan(b), getAnthropic, ops: () => OPS, who, RULE });
   DOCS = DOCS_ROUTER._internals; router.use(DOCS_ROUTER);
   // ── bookings ──
   // ?all=1 (VelOzity staff): every client's bookings in one list — the Quote Review queue

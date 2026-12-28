@@ -13,7 +13,7 @@
   const el = (id) => document.getElementById(id);
   const GROUPS = [
     { id: 'nav-ops-dd', label: 'Operations', members: ['nav-ops', 'nav-receiving', 'nav-map', 'nav-d2d', 'nav-overages', 'nav-vas-labelling', 'nav-vas-fulfilment', 'nav-vas-uidlabels'] },
-    { id: 'nav-perf-dd', label: 'Performance', members: ['nav-exec', 'nav-reports', 'nav-performance', 'nav-insights', 'nav-supplier-perf'] },
+    { id: 'nav-perf-dd', label: 'Performance', members: ['nav-exec', 'nav-reports', 'nav-performance', 'nav-insights', 'nav-supplier-perf', 'nav-commitments'] },
     { id: 'nav-intel-dd', label: 'Intelligence', members: ['nav-whatif', 'nav-pulse'] },
   ];
   function styles() {
@@ -37,6 +37,8 @@
     const I = window.pinpointNav ? window.pinpointNav.identity() : {}; const partner = !!(window.pinpointIsPartner || window.pinpointPartnerOps);
     const sup = ensureItem('nav-supplier-perf', 'Supplier performance', 'on-time, by supplier', () => { window.show('#reports'); let n = 0; const f = () => { const c = el('rp-supplier-performance'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); else if (n++ < 20) setTimeout(f, 250); }; setTimeout(f, 300); });
     sup.style.display = !partner && (el('nav-reports') && el('nav-reports').style.display !== 'none') ? '' : 'none';
+    const cmt = ensureItem('nav-commitments', 'Commitments', 'KPI clocks and the scorecard', () => window.show('#commitments'));
+    cmt.style.display = !partner && window._commitments && window._commitments.status() && window._commitments.status().shown ? '' : 'none';
     const whatif = ensureItem('nav-whatif', 'What if', 'plan a week or a season', () => window.show('#simulator'));
     whatif.style.display = !partner && (window.pinpointIsInternal || el('wh-btn-sim') || !!document.querySelector('[data-sim-open]')) ? '' : 'none';
     const pulse = ensureItem('nav-pulse', 'Pulse', 'the conversation, full screen', () => { const R = window._pulseRail; if (R && R.enable) { try { if (!R.state.on) R.enable(); R.setSize('full'); } catch (e) { if (typeof window.togglePulse === 'function') window.togglePulse(true); } } else if (typeof window.togglePulse === 'function') window.togglePulse(true); });

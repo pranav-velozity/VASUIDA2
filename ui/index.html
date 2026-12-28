@@ -890,6 +890,7 @@ window.__clerkOnLoad = function() {
      freight_d2d capability, exactly like every other capability-gated page. -->
 <section id="page-d2d" class="hidden"></section>
 <section id="page-overages" class="hidden"></section>
+<section id="page-commitments" class="hidden"></section>
 
 <section id="page-intake" class="hidden">
   <div class="flex items-center justify-between">
@@ -6583,7 +6584,7 @@ window.__openPrebookModal = function(){
 <script src="/public/elevate_additive.js?v=7" defer></script>
 <script src="/public/uid_labels_additive.js?v=14" defer></script>
   <script src="/public/finance_additive.js?v=47" defer></script>
-  <script src="/public/finance_clients_additive.js?v=12" defer></script>
+  <script src="/public/finance_clients_additive.js?v=13" defer></script>
   <script src="/public/collaboration_additive.js?v=2" defer></script>
   <script src="/public/exec_pdf_additive.js?v=3" defer></script>
   <script src="/public/noncompliance_additive.js?v=4" defer></script>
@@ -6606,7 +6607,7 @@ window.__openPrebookModal = function(){
   };
   </script>
   <script src="/public/nav_owner_additive.js?v=3" defer></script>
-  <script src="/public/nav_groups_additive.js?v=3" defer></script>
+  <script src="/public/nav_groups_additive.js?v=4" defer></script>
   <script src="/public/tenancy_additive.js?v=26" defer></script>
   <script src="/public/reports_caps_additive.js?v=1" defer></script>
   <script src="/public/reports_bookings_additive.js?v=4" defer></script>
@@ -6635,6 +6636,7 @@ window.__openPrebookModal = function(){
   <script src="/public/performance_additive.js?v=9" defer></script>
   <script src="/public/sea_quotes_additive.js?v=3" defer></script>
   <script src="/public/overages_additive.js?v=6" defer></script>
+  <script src="/public/commitments_additive.js?v=1" defer></script>
   <script src="/public/d2d_request_additive.js?v=9" defer></script>
   <script src="/public/simulator_additive.js?v=5" defer></script>
   <script src="/public/products_additive.js?v=11" defer></script>
@@ -7240,7 +7242,7 @@ document.addEventListener('DOMContentLoaded', function(){
   // Helper: hide all pages
   function _pnHideAll(){
     // page-flow lives inside page-dashboard — hiding page-dashboard hides page-flow too
-    ['page-dashboard','page-intake','page-exec','page-receiving','page-reports','page-map','page-finance','page-d2d','page-elevate','page-uid-labels','page-overages'].forEach(id=>{
+    ['page-dashboard','page-intake','page-exec','page-receiving','page-reports','page-map','page-finance','page-d2d','page-elevate','page-uid-labels','page-overages','page-commitments'].forEach(id=>{
       const el=document.getElementById(id);
       if(el){el.classList.add('hidden');el.style.display='none';}
     });
@@ -7359,6 +7361,16 @@ document.addEventListener('DOMContentLoaded', function(){
       if(typeof window.showOveragesPage==='function') window.showOveragesPage();
       else { var _ovI=setInterval(function(){ if(typeof window.showOveragesPage==='function'){ clearInterval(_ovI); window.showOveragesPage(); } },50); setTimeout(function(){ clearInterval(_ovI); },3000); }
       syncPinpointNav('#overages');
+      return;
+    }
+    // ── Commitments (route #commitments, page-commitments) — Performance ▾ → Commitments ──
+    if(h==='#commitments'){
+      _pnHideAll();
+      if(typeof window.hideMapPage==='function') window.hideMapPage();
+      _pnSetHash('#commitments');
+      if(typeof window.showCommitmentsPage==='function') window.showCommitmentsPage();
+      else { var _cmI=setInterval(function(){ if(typeof window.showCommitmentsPage==='function'){ clearInterval(_cmI); window.showCommitmentsPage(); } },50); setTimeout(function(){ clearInterval(_cmI); },3000); }
+      syncPinpointNav('#commitments');
       return;
     }
     // ── UID labels print queue (route #uid-labels, page-uid-labels) — VAS Ops ▾ → UID labels ──
@@ -7486,6 +7498,7 @@ function syncPinpointNav(hash){
   else if(hash==='#map'){ const m=document.getElementById('nav-map'); if(m) m.classList.add('active'); }
   else if(hash==='#d2d'){ const m=document.getElementById('nav-d2d'); if(m) m.classList.add('active'); }
   else if(hash==='#overages'){ const m=document.getElementById('nav-overages'); if(m) m.classList.add('active'); }
+  else if(hash==='#commitments'){ const m=document.getElementById('nav-commitments'); if(m) m.classList.add('active'); }
   else if(hash==='#reports'){ const r=document.getElementById('nav-reports'); if(r) r.classList.add('active'); }
   else if(hash==='#receiving'){ const rec=document.getElementById('nav-receiving'); if(rec) rec.classList.add('active'); }
   else if(hash==='#intake'){ const vas=document.getElementById('nav-intake-pn'); if(vas) vas.classList.add('active'); }
