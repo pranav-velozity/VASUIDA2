@@ -36,6 +36,14 @@ const WORKDAYS = require('./workdays');
 module.exports = function mountConsignments(deps) {
   const { express, db, authenticateRequest, requireRole, auditLog, curClient } = deps;
   const SPINE = deps.spine || null, spineActor = deps.spineActor || (() => ({ source: 'person', actor: null }));
+  // Stamps: the facts a person or partner records on a movement that no feed supplies — carrier space confirmed,
+  // customs lodged / amended, pre-alert sent, POD sent. Each is an event on the spine (A7, A8, A9, A16, A17).
+  db.exec(`CREATE TABLE IF NOT EXISTS consignment_stamp (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, consignment_uid TEXT NOT NULL, kind TEXT NOT NULL,
+    at TEXT NOT NULL, recorded_at TEXT NOT NULL, by_user TEXT, source TEXT NOT NULL DEFAULT 'person', note TEXT, ref TEXT, cleared_at TEXT);
+    CREATE INDEX IF NOT EXISTS idx_cstamp ON consignment_stamp(client_id, consignment_uid, kind);`);
+  const STAMPS = { space_confirmed: 'Space confirmed by the carrier', customs_lodged: 'Customs entry lodged', customs_amended: 'Customs entry amended', prealert_sent: 'Pre-alert sent to the client', pod_sent: 'POD sent to the client' };
+  const stampsFor = (uid) => db.prepare('SELECT * FROM consignment_stamp WHERE consignment_uid = ? AND cleared_at IS NULL ORDER BY at').all(uid);
   const __sc = () => { try { return curClient(); } catch (_) { return null; } };   // tenant clause for week-keyed reads
   // Optional, passed by server.js. Absent, the notify route fails closed rather than open.
   const { requireInternalOrg, sendViaResend } = deps;
@@ -609,6 +617,8 @@ module.exports = function mountConsignments(deps) {
       ...c,
       lanes,
       split_lanes: shared,
+      stamps: stampsFor(c.consignment_uid).map(x => ({ id: x.id, kind: x.kind, label: STAMPS[x.kind] || x.kind, at: x.at, by: x.by_user, source: x.source, note: x.note, ref: x.ref })),
+      stamp_kinds: Object.entries(STAMPS).map(([k, l]) => ({ kind: k, label: l })),
       departure_basis,
       milestones: STAGES.map(stage => {
         const row = m[stage] || {};
@@ -801,6 +811,24 @@ module.exports = function mountConsignments(deps) {
   // ── Confirm or amend a milestone ──
   // The only way a date becomes actual. Confirming takes the planned date as fact; amending
   // supplies a different one. Both are deliberate; neither can happen by saving a form.
+  // Stamp a fact on a movement. Partners (Kerry) and VelOzity can; clients cannot. at = when it happened (default now).
+  router.post('/:uid/stamp', authenticateRequest, requireRole(['admin', 'supplier', 'api']), auditLog('consignment_stamp'), (req, res) => {
+    try {
+      const uid = String(req.params.uid || '').trim(); const b = req.body || {}; const kind = String(b.kind || '').trim();
+      if (!STAMPS[kind]) return res.status(400).json({ ok: false, error: 'kind', kinds: Object.keys(STAMPS) });
+      try { const t = deps.tenancyResolve ? deps.tenancyResolve(req.auth && req.auth.orgId, req.auth && req.auth.orgRole) : null; if (t && t.org_type === 'client') return res.status(403).json({ ok: false, error: 'velozity_or_partner_only' }); } catch (_) {}
+      const c = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ? AND client_id = ?').get(uid, curClient()); if (!c) return res.status(404).json({ ok: false, error: 'not_found' });
+      const now = new Date().toISOString(); let at = now; if (b.at) { const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(b.at)) ? String(b.at) + 'T12:00:00Z' : String(b.at)); if (isNaN(d)) return res.status(400).json({ ok: false, error: 'at' }); at = d.toISOString(); }
+      const a = spineActor(req); const user = (req.auth && req.auth.userId) || null;
+      if (b.clear) { db.prepare('UPDATE consignment_stamp SET cleared_at = ? WHERE consignment_uid = ? AND kind = ? AND cleared_at IS NULL').run(now, uid, kind); if (SPINE) SPINE.emit(`consignment.${kind}.cleared`, { type: 'consignment', id: uid, week: c.week_start || null }, { client: curClient(), source: a.source, actor: a.actor }); }
+      else {
+        if (kind !== 'customs_amended') db.prepare('UPDATE consignment_stamp SET cleared_at = ? WHERE consignment_uid = ? AND kind = ? AND cleared_at IS NULL').run(now, uid, kind);   // one current stamp per kind; amendments accumulate
+        db.prepare('INSERT INTO consignment_stamp (client_id, consignment_uid, kind, at, recorded_at, by_user, source, note, ref) VALUES (?,?,?,?,?,?,?,?,?)').run(curClient(), uid, kind, at, now, user, a.source, b.note ? String(b.note).slice(0, 400) : null, b.ref ? String(b.ref).slice(0, 80) : null);
+        if (SPINE) SPINE.emit(`consignment.${kind}`, { type: 'consignment', id: uid, week: c.week_start || null }, { client: curClient(), event_at: at, source: a.source, actor: a.actor, payload: { note: b.note || null, ref: b.ref || null, mode: c.mode || null } });
+      }
+      const row = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ?').get(uid); res.json({ ok: true, consignment: shape(row) });
+    } catch (e) { res.status(500).json({ ok: false, error: String(e.message || e) }); }
+  });
   router.post('/:uid/milestone', authenticateRequest, requireRole(['admin', 'supplier']),
     auditLog('confirm_milestone'), (req, res) => {
     try {

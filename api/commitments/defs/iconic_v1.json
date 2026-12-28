@@ -3,119 +3,1177 @@
   "version": 1,
   "label": "THE ICONIC — Mutual Service Levels v1 (RFP schedule, Dec 2026)",
   "settings": {
-    "origin_zone": "sz", "destination_zone": "syd",
+    "origin_zone": "sz",
+    "destination_zone": "syd",
     "day0": "plan_week_monday",
     "lapse_scope": "week",
     "month_anchor": "plan_week",
-    "credit_pct_per_kpi": 3, "credit_cap_pct": 15,
+    "credit_pct_per_kpi": 3,
+    "credit_cap_pct": 15,
     "credit_base": "set_price_lines",
-    "implementation_weeks": 8, "implementation_weeks_customs": 12,
-    "standing_exclusions": ["implementation period", "force majeure", "carrier, terminal, port and authority action", "THE ICONIC system outages"],
-    "root_cause_bd": 5, "scorecard_signoff_bd": 10
+    "implementation_weeks": 8,
+    "implementation_weeks_customs": 12,
+    "standing_exclusions": [
+      "implementation period",
+      "force majeure",
+      "carrier, terminal, port and authority action",
+      "THE ICONIC system outages"
+    ],
+    "root_cause_bd": 5,
+    "scorecard_signoff_bd": 10
   },
   "defs": [
-    { "key": "A3", "part": "A", "n": 3, "label": "Ocean transit 11–13 d SZX / 12–14 d SHA", "obligor": "velozity", "subject": "consignment", "shape": "interval",
-      "measure": { "kind": "interval_events", "start": "consignment.departed", "end": "consignment.arrived", "unit": "calendar_days", "max": 13, "max_by_origin": { "CNSHA": 14 }, "filter": { "mode": "sea" } },
-      "measured_as": "Carrier transit for the service chosen, frozen at booking", "prereq": ["B44", "B38", "A5"], "lapses_on": ["B44", "B38"],
-      "exclusions": ["carrier schedule change", "rollover", "hold", "weather"], "credit": true, "impl_weeks": 8, "capture": "live" },
-    { "key": "A4", "part": "A", "n": 4, "label": "Air door-to-door 3–5 d; courier 1–2 d", "obligor": "velozity", "subject": "consignment", "shape": "interval",
-      "measure": { "kind": "interval_events", "start": "consignment.departed", "end": "consignment.fc_receipt", "unit": "calendar_days", "max": 5, "filter": { "mode": "air" } },
-      "measured_as": "Uplift-ready at hub → delivery", "prereq": ["B44"], "lapses_on": ["B44"], "exclusions": ["airline change", "screening/customs hold", "VAS days excluded"], "credit": true, "impl_weeks": 8, "capture": "live" },
-    { "key": "A5", "part": "A", "n": 5, "label": "Handover → sailing < 1 week; → flight < 3 days", "obligor": "velozity", "subject": "consignment", "shape": "interval",
-      "measure": { "kind": "handover_to_departure", "max_days_sea": 7, "max_days_air": 3 },
-      "measured_as": "Cargo-ready confirmation + receipt before 12:00", "prereq": ["B33", "B32"], "lapses_on": ["B32", "B33"], "exclusions": ["receipt after 12:00", "documents missing", "approval late"], "credit": true, "impl_weeks": 8, "capture": "live",
-      "note": "VelOzity cargo-ready is the Friday of the VAS week until the cargo-ready event is captured (Drop 2)." },
-    { "key": "A6", "part": "A", "n": 6, "label": "On-time pickup / handover and departure ≥ 98%", "obligor": "velozity", "subject": "po", "shape": "ratio", "measure": null,
-      "measured_as": "Reported against confirmed ready date", "prereq": ["B39"], "lapses_on": ["B39"], "exclusions": ["vendor not ready", "short-ships", "approval late"], "credit": true, "impl_weeks": 8, "capture": "none",
-      "capture_note": "Needs the vendor's confirmed ready date (readiness link, Drop 2)." },
-    { "key": "A7", "part": "A", "n": 7, "label": "Space confirmation by cut-off 100%", "obligor": "velozity", "subject": "week", "shape": "presence", "measure": null,
-      "measured_as": "Carrier confirmation timestamp", "prereq": ["B44"], "lapses_on": ["B44"], "exclusions": ["late approval"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Kerry's space-confirmation stamp (Drop 2)." },
-    { "key": "A8", "part": "A", "n": 8, "label": "Customs lodged before arrival; air ≥ 24 h ≥ 98%; ocean ≥ 48 h ≥ 98%", "obligor": "velozity", "subject": "consignment", "shape": "presence", "measure": null,
-      "measured_as": "Broker lodgement timestamp", "prereq": ["B38", "B40"], "lapses_on": ["B38", "B40"], "exclusions": ["documents late/incorrect", "HS master missing"], "credit": true, "impl_weeks": 12, "capture": "none", "capture_note": "Broker lodgement stamp (Drop 2)." },
-    { "key": "A9", "part": "A", "n": 9, "label": "Customs accuracy without refiling 100%", "obligor": "velozity", "subject": "consignment", "shape": "ratio", "measure": null,
-      "measured_as": "Entries amended / lodged", "prereq": ["B40"], "lapses_on": ["B40"], "exclusions": ["amendment caused by supplied data"], "credit": true, "impl_weeks": 12, "capture": "none", "capture_note": "Amendment capture (Drop 2)." },
-    { "key": "A10", "part": "A", "n": 10, "label": "Monthly duty drawbacks 100% (where taken)", "obligor": "velozity", "subject": "month", "shape": "presence", "measure": null,
-      "measured_as": "Claim pack by month-end", "prereq": ["B41"], "lapses_on": ["B41"], "exclusions": ["data late → rolls"], "credit": true, "impl_weeks": 12, "capture": "none", "capture_note": "Drawback pack (additional service, when elected)." },
-    { "key": "A11", "part": "A", "n": 11, "label": "Daily FTA utilisation report 100%", "obligor": "velozity", "subject": "day", "shape": "presence", "measure": null,
-      "measured_as": "Report each business day", "prereq": ["B50"], "lapses_on": ["B50"], "exclusions": ["feed outage"], "credit": true, "impl_weeks": 12, "capture": "none", "capture_note": "FTA report (week 12)." },
-    { "key": "A12", "part": "A", "n": 12, "label": "Mobiledock compliance ≥ 98%", "obligor": "velozity", "subject": "consignment", "shape": "ratio", "measure": null,
-      "measured_as": "Delivery within booked slot", "prereq": ["B48"], "lapses_on": ["B48"], "exclusions": ["FC reschedule", "terminal delay", "slot unavailable"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Slot vs delivery time (Mobiledock mail parse / API)." },
-    { "key": "A13", "part": "A", "n": 13, "label": "Milestones logged within 2 h 100%", "obligor": "velozity", "subject": "consignment", "shape": "ratio",
-      "measure": { "kind": "milestones_logged", "max_business_hours": 2 },
-      "measured_as": "Carrier events automatic 24/7; human events 2 h in business hours", "prereq": [], "lapses_on": [], "exclusions": ["late carrier posting → clock from receipt"], "credit": true, "impl_weeks": 8, "capture": "live" },
-    { "key": "A14", "part": "A", "n": 14, "label": "Critical exceptions escalated within 1 h", "obligor": "velozity", "subject": "case", "shape": "interval", "measure": null,
-      "measured_as": "Alert ≤ 1 h 24/7; human escalation ≤ 1 h in coverage window", "prereq": ["B45"], "lapses_on": ["B45"], "exclusions": ["deemed delivered at send"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Critical-exception rules + escalation layer (Drop 3)." },
-    { "key": "A15", "part": "A", "n": 15, "label": "Booking / air quote within 1 business day 100%", "obligor": "velozity", "subject": "request", "shape": "interval", "measure": null,
-      "measured_as": "From complete request before 12:00 SZ, with options and rate ladder", "prereq": [], "lapses_on": ["B37"], "exclusions": ["incomplete → clock from completion"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Air quote request/quote events (Drop 2)." },
-    { "key": "A16", "part": "A", "n": 16, "label": "Pre-alert before departure 100%", "obligor": "velozity", "subject": "consignment", "shape": "presence", "measure": null,
-      "measured_as": "Sent before ETD", "prereq": ["B44", "B38"], "lapses_on": ["B38"], "exclusions": ["documents late"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Pre-alert send event (week 8)." },
-    { "key": "A17", "part": "A", "n": 17, "label": "POD same day 100%", "obligor": "velozity", "subject": "consignment", "shape": "presence", "measure": null,
-      "measured_as": "By 17:00 Sydney", "prereq": [], "lapses_on": [], "exclusions": ["delivery after 15:00 → next morning"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "POD attach + send (week 8)." },
-    { "key": "A18", "part": "A", "n": 18, "label": "Urgent issue response same day 100%", "obligor": "velozity", "subject": "case", "shape": "interval", "measure": null,
-      "measured_as": "By 17:00 of the day raised", "prereq": [], "lapses_on": [], "exclusions": ["after cut-off → next day"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Support request log (Drop 3)." },
-    { "key": "A19", "part": "A", "n": 19, "label": "Carton loss and damage ≤ 0.1%", "obligor": "velozity", "subject": "month", "shape": "ratio", "measure": null,
-      "measured_as": "Damaged in VelOzity custody / handled", "prereq": [], "lapses_on": [], "exclusions": ["vendor packaging", "carrier handling"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Incident record with cause (Drop 2)." },
-    { "key": "A20", "part": "A", "n": 20, "label": "Partner-caused D&D ≤ 0.5% of containers", "obligor": "velozity", "subject": "month", "shape": "ratio", "measure": null,
-      "measured_as": "Attributable incidents / containers", "prereq": [], "lapses_on": [], "exclusions": ["THE ICONIC-caused D&D excluded"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "D&D incident log (week 8)." },
-    { "key": "A21", "part": "A", "n": 21, "label": "Weekly reserved 40' utilisation", "obligor": "velozity", "subject": "week", "shape": "ratio", "measure": null,
-      "measured_as": "Booked vs filled", "prereq": ["B47"], "lapses_on": ["B47", "B32"], "exclusions": ["cancellation inside lock"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Container fill from loading (Drop 2)." },
-    { "key": "A22", "part": "A", "n": 22, "label": "VAS accuracy ≥ 99.5% (UID, sort, qty, packing list)", "obligor": "velozity", "subject": "week", "shape": "ratio", "measure": null,
-      "measured_as": "Per SOP", "prereq": ["B32", "B33"], "lapses_on": ["B32", "B33", "B34", "B35", "B36", "B42", "B43"], "exclusions": ["receipt after 12:00", "additions", "surge", "materials missing"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Yennora discrepancy feedback (B49) as evidence (Drop 2)." },
-    { "key": "A23", "part": "A", "n": 23, "label": "VAS lead time Day 1–4 ≥ 95%", "obligor": "velozity", "subject": "po", "shape": "ratio",
-      "measure": { "kind": "vas_po_lead_time", "day0": "plan_week_monday", "max_business_days": 4, "zone": "sz", "target_pct": 95 },
-      "measured_as": "Day 0 = plan-week Monday; done by Day 4", "prereq": ["B32", "B33"], "lapses_on": ["B32", "B33", "B34", "B35", "B36", "B42", "B43"], "exclusions": ["receipt after 12:00", "additions", "surge", "materials missing"], "credit": true, "impl_weeks": 8, "capture": "live" },
-    { "key": "A24", "part": "A", "n": 24, "label": "VAS damage < 0.5%", "obligor": "velozity", "subject": "week", "shape": "ratio", "measure": null,
-      "measured_as": "Per SOP", "prereq": [], "lapses_on": ["B32", "B33"], "exclusions": ["vendor-caused rework"], "credit": true, "impl_weeks": 8, "capture": "none", "capture_note": "Incident record with cause (Drop 2)." },
-
-    { "key": "B32", "part": "B", "n": 32, "label": "Final Plan by Thursday 12:00 Shenzhen", "obligor": "client", "subject": "week", "shape": "presence",
-      "measure": { "kind": "final_plan_lock", "deadline": { "dow": 4, "weeks_before": 1, "time": "12:00", "zone": "sz" }, "target_pct_weeks": 95, "late_charge_after_bd": 1 },
-      "lapses": ["A5", "A21", "A22", "A23", "A24"], "charge": { "usd": 165, "per": "week late > 1 bd", "code": "accessorial_rerostering" }, "capture": "live" },
-    { "key": "B33", "part": "B", "n": 33, "label": "Planned units received by Wednesday 17:00 SZ ≥ 95%", "obligor": "vendor", "subject": "week", "shape": "ratio",
-      "measure": { "kind": "units_received_by", "deadline": { "dow": 3, "weeks_before": 0, "time": "17:00", "zone": "sz" }, "target_pct": 95 },
-      "lapses": ["A5", "A22", "A23", "A24"], "charge": { "rate_code": "vas_base_processing", "per": "unit not received", "code": "accessorial_units_not_received", "invoice": "VAS" }, "capture": "live" },
-    { "key": "B34", "part": "B", "n": 34, "label": "Changes to the Final Plan ≤ 5% of POs / week", "obligor": "client", "subject": "week", "shape": "ratio",
-      "measure": { "kind": "plan_changes", "max_pct_pos": 5 }, "lapses": ["A22", "A23"], "charge": { "usd": 16, "per": "changed PO", "code": "accessorial_plan_change" }, "capture": "live" },
-    { "key": "B35", "part": "B", "n": 35, "label": "Mid-week PO additions ≤ 3 / week", "obligor": "client", "subject": "week", "shape": "ratio",
-      "measure": { "kind": "plan_additions", "max_pos": 3 }, "lapses": ["A23"], "charge": { "usd": 50, "per": "PO beyond three", "code": "accessorial_po_addition" }, "capture": "live" },
-    { "key": "B36", "part": "B", "n": 36, "label": "Rolling two-week forecast, fortnightly", "obligor": "client", "subject": "fortnight", "shape": "presence", "measure": null,
-      "lapses": ["A23"], "charge": { "usd": 100, "per": "occurrence", "code": "accessorial_forecast_missing" }, "capture": "none", "capture_note": "Forecast upload event (Drop 2)." },
-    { "key": "B37", "part": "B", "n": 37, "label": "PO data complete at upload ≥ 98% rows", "obligor": "client", "subject": "week", "shape": "ratio", "measure": null,
-      "lapses": ["A15"], "charge": null, "capture": "none", "capture_note": "Row completeness on plan.uploaded (Drop 2). Proposed to ICONIC: incomplete POs excluded from VAS and readiness KPIs that week." },
-    { "key": "B38", "part": "B", "n": 38, "label": "Vendor documents by cargo-ready ≥ 95% shipments", "obligor": "vendor", "subject": "consignment", "shape": "ratio", "measure": null,
-      "lapses": ["A3", "A8", "A16"], "charge": null, "capture": "none", "capture_note": "Document events exist for bookings; ICONIC's vendor documents arrive via the readiness link (Drop 2)." },
-    { "key": "B39", "part": "B", "n": 39, "label": "Vendors answer cargo-ready requests ≥ 90% POs", "obligor": "vendor", "subject": "po", "shape": "ratio", "measure": null,
-      "lapses": ["A6"], "charge": { "usd": 25, "per": "PO escalated after two chases", "code": "accessorial_vendor_noshow" }, "capture": "none", "capture_note": "Readiness link (Drop 2)." },
-    { "key": "B40", "part": "B", "n": 40, "label": "HS master current before first arrival", "obligor": "client", "subject": "consignment", "shape": "presence", "measure": null,
-      "lapses": ["A8", "A9"], "charge": { "usd": 100, "per": "entry affected", "code": "accessorial_hs_missing" }, "capture": "none", "capture_note": "HS check on products at arrival − 48 h (week 12)." },
-    { "key": "B41", "part": "B", "n": 41, "label": "Drawback export data by 5th business day", "obligor": "client", "subject": "month", "shape": "presence", "measure": null,
-      "lapses": ["A10"], "charge": { "usd": 150, "per": "late month", "code": "accessorial_drawback_late" }, "capture": "none", "capture_note": "When drawback is elected." },
-    { "key": "B42", "part": "B", "n": 42, "label": "Brand materials at hub ≥ 2 weeks' cover", "obligor": "client", "subject": "week", "shape": "presence", "measure": null,
-      "lapses": ["A22", "A23"], "charge": null, "capture": "none", "capture_note": "Materials stock record (Drop 2)." },
-    { "key": "B43", "part": "B", "n": 43, "label": "SOP changes with ≥ 10 bd notice", "obligor": "client", "subject": "week", "shape": "presence", "measure": null,
-      "lapses": ["A22", "A23"], "charge": null, "capture": "none", "capture_note": "SOP change case (Drop 3)." },
-    { "key": "B44", "part": "B", "n": 44, "label": "Quote / weekly rate approval within validity", "obligor": "client", "subject": "week", "shape": "presence",
-      "measure": { "kind": "approval_within_validity" }, "lapses": ["A3", "A4", "A7", "A21"], "charge": { "usd": 100, "per": "re-quote", "code": "accessorial_requote" }, "capture": "live",
-      "note": "An auto-chosen week (no approval by the deadline) is the breach and its evidence; the reservation still stands." },
-    { "key": "B45", "part": "B", "n": 45, "label": "Named approver and roster, standing", "obligor": "client", "subject": "month", "shape": "presence", "measure": null,
-      "lapses": ["A14"], "charge": null, "capture": "none", "capture_note": "Roster record (Drop 3)." },
-    { "key": "B46", "part": "B", "n": 46, "label": "Air: approved vs tendered weight within 10%; goods tendered", "obligor": "client", "subject": "consignment", "shape": "ratio", "measure": null,
-      "lapses": [], "charge": { "rule": "greater-of; no-show 50% of quote; change < 48 bh 100", "code": "accessorial_air_weight" }, "capture": "none", "capture_note": "Tendered weight at billing (week 8)." },
-    { "key": "B47", "part": "B", "n": 47, "label": "Reserved weekly 40' filled (cargo-ready at T-4 weeks)", "obligor": "client", "subject": "week", "shape": "presence", "measure": null,
-      "lapses": ["A21"], "charge": { "rule": "carrier charge + 500/container; rollover at carrier charge", "code": "accessorial_reserved_unfilled" }, "capture": "none", "capture_note": "Fill from loading (Drop 2)." },
-    { "key": "B48", "part": "B", "n": 48, "label": "Slot and address stable (no change inside 24 h)", "obligor": "client", "subject": "consignment", "shape": "presence", "measure": null,
-      "lapses": ["A12"], "charge": { "usd": 100, "per": "change", "code": "accessorial_slot_change" }, "capture": "none", "capture_note": "Mobiledock change events." },
-    { "key": "B49", "part": "B", "n": 49, "label": "Yennora discrepancy feedback ≤ 5 bd after delivery", "obligor": "client", "subject": "consignment", "shape": "interval", "measure": null,
-      "lapses": [], "charge": { "usd": 50, "per": "late delivery", "code": "accessorial_feedback_late" }, "capture": "none", "capture_note": "Feedback case (Drop 3)." },
-    { "key": "B50", "part": "B", "n": 50, "label": "System access (Mobiledock API, OWMS/SFTP) by agreed dates", "obligor": "client", "subject": "month", "shape": "presence", "measure": null,
-      "lapses": ["A11", "A13"], "charge": null, "capture": "none", "capture_note": "Per-client setting with dates." },
-    { "key": "B51", "part": "B", "n": 51, "label": "Decisions on held stock ≤ 3 bd", "obligor": "client", "subject": "overage", "shape": "interval",
-      "measure": { "kind": "overage_decision", "max_business_days": 3, "zone": "syd" }, "lapses": [], "charge": { "rule": "storage from day 3", "code": "accessorial_storage_held" }, "capture": "live" },
-    { "key": "B52", "part": "B", "n": 52, "label": "Post-processing collection ≤ 7 days", "obligor": "client", "subject": "batch", "shape": "interval",
-      "measure": { "kind": "rtv_collection", "max_days": 7 }, "lapses": [], "charge": { "rate_code": "rtv_storage_carton_day", "per": "carton-day", "code": "rtv_storage", "invoice": "RTV" }, "capture": "live" },
-    { "key": "B53", "part": "B", "n": 53, "label": "Payment 30 days", "obligor": "client", "subject": "invoice", "shape": "interval", "measure": null,
-      "lapses": [], "charge": { "rule": "statutory interest; terms reviewed after two late cycles" }, "capture": "none", "capture_note": "Paid date on invoices (Drop 2)." },
-    { "key": "B54", "part": "B", "n": 54, "label": "Invoice disputes ≤ 14 days", "obligor": "client", "subject": "invoice", "shape": "interval", "measure": null, "lapses": [], "charge": { "rule": "deemed accepted" }, "capture": "none", "capture_note": "Dispute case (Drop 3)." },
-    { "key": "B55", "part": "B", "n": 55, "label": "Scorecard sign-off ≤ 10 bd", "obligor": "client", "subject": "month", "shape": "interval", "measure": null, "lapses": [], "charge": { "rule": "deemed accepted" }, "capture": "scorecard", "capture_note": "Issued with the scorecard (Drop 4)." },
-    { "key": "B56", "part": "B", "n": 56, "label": "Volume within baseline ≥ 80% of baseline units / air kg", "obligor": "client", "subject": "month", "shape": "ratio", "measure": null, "lapses": [], "charge": { "rule": "rate re-strike of the 0.03 charge" }, "capture": "none", "capture_note": "Baseline per client setting." }
+    {
+      "key": "A3",
+      "part": "A",
+      "n": 3,
+      "label": "Ocean transit 11–13 d SZX / 12–14 d SHA",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "interval",
+      "measure": {
+        "kind": "interval_events",
+        "start": "consignment.departed",
+        "end": "consignment.arrived",
+        "unit": "calendar_days",
+        "max": 13,
+        "max_by_origin": {
+          "CNSHA": 14
+        },
+        "filter": {
+          "mode": "sea"
+        }
+      },
+      "measured_as": "Carrier transit for the service chosen, frozen at booking",
+      "prereq": [
+        "B44",
+        "B38",
+        "A5"
+      ],
+      "lapses_on": [
+        "B44",
+        "B38"
+      ],
+      "exclusions": [
+        "carrier schedule change",
+        "rollover",
+        "hold",
+        "weather"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A4",
+      "part": "A",
+      "n": 4,
+      "label": "Air door-to-door 3–5 d; courier 1–2 d",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "interval",
+      "measure": {
+        "kind": "interval_events",
+        "start": "consignment.departed",
+        "end": "consignment.fc_receipt",
+        "unit": "calendar_days",
+        "max": 5,
+        "filter": {
+          "mode": "air"
+        }
+      },
+      "measured_as": "Uplift-ready at hub → delivery",
+      "prereq": [
+        "B44"
+      ],
+      "lapses_on": [
+        "B44"
+      ],
+      "exclusions": [
+        "airline change",
+        "screening/customs hold",
+        "VAS days excluded"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A5",
+      "part": "A",
+      "n": 5,
+      "label": "Handover → sailing < 1 week; → flight < 3 days",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "interval",
+      "measure": {
+        "kind": "handover_to_departure",
+        "max_days_sea": 7,
+        "max_days_air": 3
+      },
+      "measured_as": "Cargo-ready confirmation + receipt before 12:00",
+      "prereq": [
+        "B33",
+        "B32"
+      ],
+      "lapses_on": [
+        "B32",
+        "B33"
+      ],
+      "exclusions": [
+        "receipt after 12:00",
+        "documents missing",
+        "approval late"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live",
+      "note": "VelOzity cargo-ready = the Week Hub \"Cargo ready\" tick (week.cargo_ready); until it is ticked, the Friday 17:00 SZ of the plan week stands in."
+    },
+    {
+      "key": "A6",
+      "part": "A",
+      "n": 6,
+      "label": "On-time pickup / handover and departure ≥ 98%",
+      "obligor": "velozity",
+      "subject": "po",
+      "shape": "ratio",
+      "measure": {
+        "kind": "handover_on_time",
+        "target_pct": 98
+      },
+      "measured_as": "Reported against confirmed ready date",
+      "prereq": [
+        "B39"
+      ],
+      "lapses_on": [
+        "B39"
+      ],
+      "exclusions": [
+        "vendor not ready",
+        "short-ships",
+        "approval late"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live",
+      "note": "Receipt at the hub on or before the handover date the vendor confirmed; POs without a confirmation are unmeasured (B39)."
+    },
+    {
+      "key": "A7",
+      "part": "A",
+      "n": 7,
+      "label": "Space confirmation by cut-off 100%",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "presence",
+      "measure": {
+        "kind": "stamp_before",
+        "stamp": "consignment.space_confirmed",
+        "before": {
+          "event": "consignment.departed",
+          "hours": 72,
+          "from_payload": "cutoff"
+        },
+        "filter": {
+          "mode": "sea"
+        }
+      },
+      "measured_as": "Carrier confirmation timestamp",
+      "prereq": [
+        "B44"
+      ],
+      "lapses_on": [
+        "B44"
+      ],
+      "exclusions": [
+        "late approval"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live",
+      "note": "Cut-off = the approved option's cut-off when known, else 72 h before departure."
+    },
+    {
+      "key": "A8",
+      "part": "A",
+      "n": 8,
+      "label": "Customs lodged before arrival; air ≥ 24 h ≥ 98%; ocean ≥ 48 h ≥ 98%",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "presence",
+      "measure": {
+        "kind": "stamp_before",
+        "stamp": "consignment.customs_lodged",
+        "before": {
+          "event": "consignment.arrived",
+          "hours": 48,
+          "hours_air": 24
+        },
+        "target_pct": 98
+      },
+      "measured_as": "Broker lodgement timestamp",
+      "prereq": [
+        "B38",
+        "B40"
+      ],
+      "lapses_on": [
+        "B38",
+        "B40"
+      ],
+      "exclusions": [
+        "documents late/incorrect",
+        "HS master missing"
+      ],
+      "credit": true,
+      "impl_weeks": 12,
+      "capture": "live"
+    },
+    {
+      "key": "A9",
+      "part": "A",
+      "n": 9,
+      "label": "Customs accuracy without refiling 100%",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "ratio",
+      "measure": {
+        "kind": "stamp_ratio",
+        "numerator": "consignment.customs_amended",
+        "denominator": "consignment.customs_lodged",
+        "invert": true,
+        "target_pct": 100
+      },
+      "measured_as": "Entries amended / lodged",
+      "prereq": [
+        "B40"
+      ],
+      "lapses_on": [
+        "B40"
+      ],
+      "exclusions": [
+        "amendment caused by supplied data"
+      ],
+      "credit": true,
+      "impl_weeks": 12,
+      "capture": "live"
+    },
+    {
+      "key": "A10",
+      "part": "A",
+      "n": 10,
+      "label": "Monthly duty drawbacks 100% (where taken)",
+      "obligor": "velozity",
+      "subject": "month",
+      "shape": "presence",
+      "measure": null,
+      "measured_as": "Claim pack by month-end",
+      "prereq": [
+        "B41"
+      ],
+      "lapses_on": [
+        "B41"
+      ],
+      "exclusions": [
+        "data late → rolls"
+      ],
+      "credit": true,
+      "impl_weeks": 12,
+      "capture": "none",
+      "capture_note": "Drawback pack (additional service, when elected)."
+    },
+    {
+      "key": "A11",
+      "part": "A",
+      "n": 11,
+      "label": "Daily FTA utilisation report 100%",
+      "obligor": "velozity",
+      "subject": "day",
+      "shape": "presence",
+      "measure": null,
+      "measured_as": "Report each business day",
+      "prereq": [
+        "B50"
+      ],
+      "lapses_on": [
+        "B50"
+      ],
+      "exclusions": [
+        "feed outage"
+      ],
+      "credit": true,
+      "impl_weeks": 12,
+      "capture": "none",
+      "capture_note": "FTA report (week 12)."
+    },
+    {
+      "key": "A12",
+      "part": "A",
+      "n": 12,
+      "label": "Mobiledock compliance ≥ 98%",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "ratio",
+      "measure": null,
+      "measured_as": "Delivery within booked slot",
+      "prereq": [
+        "B48"
+      ],
+      "lapses_on": [
+        "B48"
+      ],
+      "exclusions": [
+        "FC reschedule",
+        "terminal delay",
+        "slot unavailable"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "none",
+      "capture_note": "Slot vs delivery time (Mobiledock mail parse / API)."
+    },
+    {
+      "key": "A13",
+      "part": "A",
+      "n": 13,
+      "label": "Milestones logged within 2 h 100%",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "ratio",
+      "measure": {
+        "kind": "milestones_logged",
+        "max_business_hours": 2
+      },
+      "measured_as": "Carrier events automatic 24/7; human events 2 h in business hours",
+      "prereq": [],
+      "lapses_on": [],
+      "exclusions": [
+        "late carrier posting → clock from receipt"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A14",
+      "part": "A",
+      "n": 14,
+      "label": "Critical exceptions escalated within 1 h",
+      "obligor": "velozity",
+      "subject": "case",
+      "shape": "interval",
+      "measure": null,
+      "measured_as": "Alert ≤ 1 h 24/7; human escalation ≤ 1 h in coverage window",
+      "prereq": [
+        "B45"
+      ],
+      "lapses_on": [
+        "B45"
+      ],
+      "exclusions": [
+        "deemed delivered at send"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "none",
+      "capture_note": "Critical-exception rules + escalation layer (Drop 3)."
+    },
+    {
+      "key": "A15",
+      "part": "A",
+      "n": 15,
+      "label": "Booking / air quote within 1 business day 100%",
+      "obligor": "velozity",
+      "subject": "request",
+      "shape": "interval",
+      "measure": {
+        "kind": "quote_turnaround",
+        "start": "air_quote.submitted",
+        "end": "air_quote.quoted",
+        "business_days": 1,
+        "cutoff": "12:00",
+        "zone": "sz"
+      },
+      "measured_as": "From complete request before 12:00 SZ, with options and rate ladder",
+      "prereq": [],
+      "lapses_on": [
+        "B37"
+      ],
+      "exclusions": [
+        "incomplete → clock from completion"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A16",
+      "part": "A",
+      "n": 16,
+      "label": "Pre-alert before departure 100%",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "presence",
+      "measure": {
+        "kind": "stamp_before",
+        "stamp": "consignment.prealert_sent",
+        "before": {
+          "event": "consignment.departed",
+          "hours": 0
+        }
+      },
+      "measured_as": "Sent before ETD",
+      "prereq": [
+        "B44",
+        "B38"
+      ],
+      "lapses_on": [
+        "B38"
+      ],
+      "exclusions": [
+        "documents late"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A17",
+      "part": "A",
+      "n": 17,
+      "label": "POD same day 100%",
+      "obligor": "velozity",
+      "subject": "consignment",
+      "shape": "presence",
+      "measure": {
+        "kind": "pod_same_day",
+        "delivered": "consignment.fc_receipt",
+        "stamp": "consignment.pod_sent",
+        "by": "17:00",
+        "zone": "syd",
+        "late_delivery_after": "15:00",
+        "next_morning": "10:00"
+      },
+      "measured_as": "By 17:00 Sydney",
+      "prereq": [],
+      "lapses_on": [],
+      "exclusions": [
+        "delivery after 15:00 → next morning"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A18",
+      "part": "A",
+      "n": 18,
+      "label": "Urgent issue response same day 100%",
+      "obligor": "velozity",
+      "subject": "case",
+      "shape": "interval",
+      "measure": null,
+      "measured_as": "By 17:00 of the day raised",
+      "prereq": [],
+      "lapses_on": [],
+      "exclusions": [
+        "after cut-off → next day"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "none",
+      "capture_note": "Support request log (Drop 3)."
+    },
+    {
+      "key": "A19",
+      "part": "A",
+      "n": 19,
+      "label": "Carton loss and damage ≤ 0.1%",
+      "obligor": "velozity",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": {
+        "kind": "incident_ratio",
+        "kinds": [
+          "loss",
+          "damage"
+        ],
+        "attributed": "velozity",
+        "per": "cartons",
+        "max_pct": 0.1
+      },
+      "measured_as": "Damaged in VelOzity custody / handled",
+      "prereq": [],
+      "lapses_on": [],
+      "exclusions": [
+        "vendor packaging",
+        "carrier handling"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A20",
+      "part": "A",
+      "n": 20,
+      "label": "Partner-caused D&D ≤ 0.5% of containers",
+      "obligor": "velozity",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": {
+        "kind": "incident_ratio",
+        "kinds": [
+          "dnd"
+        ],
+        "attributed": "partner",
+        "per": "containers",
+        "max_pct": 0.5
+      },
+      "measured_as": "Attributable incidents / containers",
+      "prereq": [],
+      "lapses_on": [],
+      "exclusions": [
+        "THE ICONIC-caused D&D excluded"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A21",
+      "part": "A",
+      "n": 21,
+      "label": "Weekly reserved 40' utilisation",
+      "obligor": "velozity",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": null,
+      "measured_as": "Booked vs filled",
+      "prereq": [
+        "B47"
+      ],
+      "lapses_on": [
+        "B47",
+        "B32"
+      ],
+      "exclusions": [
+        "cancellation inside lock"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "none",
+      "capture_note": "Container fill from loading (Drop 2)."
+    },
+    {
+      "key": "A22",
+      "part": "A",
+      "n": 22,
+      "label": "VAS accuracy ≥ 99.5% (UID, sort, qty, packing list)",
+      "obligor": "velozity",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": null,
+      "measured_as": "Per SOP",
+      "prereq": [
+        "B32",
+        "B33"
+      ],
+      "lapses_on": [
+        "B32",
+        "B33",
+        "B34",
+        "B35",
+        "B36",
+        "B42",
+        "B43"
+      ],
+      "exclusions": [
+        "receipt after 12:00",
+        "additions",
+        "surge",
+        "materials missing"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "none",
+      "capture_note": "Yennora discrepancy feedback (B49) as evidence (Drop 2)."
+    },
+    {
+      "key": "A23",
+      "part": "A",
+      "n": 23,
+      "label": "VAS lead time Day 1–4 ≥ 95%",
+      "obligor": "velozity",
+      "subject": "po",
+      "shape": "ratio",
+      "measure": {
+        "kind": "vas_po_lead_time",
+        "day0": "plan_week_monday",
+        "max_business_days": 4,
+        "zone": "sz",
+        "target_pct": 95
+      },
+      "measured_as": "Day 0 = plan-week Monday; done by Day 4",
+      "prereq": [
+        "B32",
+        "B33"
+      ],
+      "lapses_on": [
+        "B32",
+        "B33",
+        "B34",
+        "B35",
+        "B36",
+        "B42",
+        "B43"
+      ],
+      "exclusions": [
+        "receipt after 12:00",
+        "additions",
+        "surge",
+        "materials missing"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "A24",
+      "part": "A",
+      "n": 24,
+      "label": "VAS damage < 0.5%",
+      "obligor": "velozity",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": {
+        "kind": "incident_ratio",
+        "kinds": [
+          "vas_damage"
+        ],
+        "attributed": "velozity",
+        "per": "units",
+        "max_pct": 0.5
+      },
+      "measured_as": "Per SOP",
+      "prereq": [],
+      "lapses_on": [
+        "B32",
+        "B33"
+      ],
+      "exclusions": [
+        "vendor-caused rework"
+      ],
+      "credit": true,
+      "impl_weeks": 8,
+      "capture": "live"
+    },
+    {
+      "key": "B32",
+      "part": "B",
+      "n": 32,
+      "label": "Final Plan by Thursday 12:00 Shenzhen",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "presence",
+      "measure": {
+        "kind": "final_plan_lock",
+        "deadline": {
+          "dow": 4,
+          "weeks_before": 1,
+          "time": "12:00",
+          "zone": "sz"
+        },
+        "target_pct_weeks": 95,
+        "late_charge_after_bd": 1
+      },
+      "lapses": [
+        "A5",
+        "A21",
+        "A22",
+        "A23",
+        "A24"
+      ],
+      "charge": {
+        "usd": 165,
+        "per": "week late > 1 bd",
+        "code": "accessorial_rerostering"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B33",
+      "part": "B",
+      "n": 33,
+      "label": "Planned units received by Wednesday 17:00 SZ ≥ 95%",
+      "obligor": "vendor",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": {
+        "kind": "units_received_by",
+        "deadline": {
+          "dow": 3,
+          "weeks_before": 0,
+          "time": "17:00",
+          "zone": "sz"
+        },
+        "target_pct": 95
+      },
+      "lapses": [
+        "A5",
+        "A22",
+        "A23",
+        "A24"
+      ],
+      "charge": {
+        "rate_code": "vas_base_processing",
+        "per": "unit not received",
+        "code": "accessorial_units_not_received",
+        "invoice": "VAS"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B34",
+      "part": "B",
+      "n": 34,
+      "label": "Changes to the Final Plan ≤ 5% of POs / week",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": {
+        "kind": "plan_changes",
+        "max_pct_pos": 5
+      },
+      "lapses": [
+        "A22",
+        "A23"
+      ],
+      "charge": {
+        "usd": 16,
+        "per": "changed PO",
+        "code": "accessorial_plan_change"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B35",
+      "part": "B",
+      "n": 35,
+      "label": "Mid-week PO additions ≤ 3 / week",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": {
+        "kind": "plan_additions",
+        "max_pos": 3
+      },
+      "lapses": [
+        "A23"
+      ],
+      "charge": {
+        "usd": 50,
+        "per": "PO beyond three",
+        "code": "accessorial_po_addition"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B36",
+      "part": "B",
+      "n": 36,
+      "label": "Rolling two-week forecast, fortnightly",
+      "obligor": "client",
+      "subject": "fortnight",
+      "shape": "presence",
+      "measure": null,
+      "lapses": [
+        "A23"
+      ],
+      "charge": {
+        "usd": 100,
+        "per": "occurrence",
+        "code": "accessorial_forecast_missing"
+      },
+      "capture": "none",
+      "capture_note": "Forecast upload event (Drop 2)."
+    },
+    {
+      "key": "B37",
+      "part": "B",
+      "n": 37,
+      "label": "PO data complete at upload ≥ 98% rows",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": null,
+      "lapses": [
+        "A15"
+      ],
+      "charge": null,
+      "capture": "none",
+      "capture_note": "Row completeness on plan.uploaded (Drop 2). Proposed to ICONIC: incomplete POs excluded from VAS and readiness KPIs that week."
+    },
+    {
+      "key": "B38",
+      "part": "B",
+      "n": 38,
+      "label": "Vendor documents by cargo-ready ≥ 95% shipments",
+      "obligor": "vendor",
+      "subject": "consignment",
+      "shape": "ratio",
+      "measure": null,
+      "lapses": [
+        "A3",
+        "A8",
+        "A16"
+      ],
+      "charge": null,
+      "capture": "none",
+      "capture_note": "Document events exist for bookings; ICONIC's vendor documents arrive via the readiness link (Drop 2)."
+    },
+    {
+      "key": "B39",
+      "part": "B",
+      "n": 39,
+      "label": "Vendors answer cargo-ready requests ≥ 90% POs",
+      "obligor": "vendor",
+      "subject": "week",
+      "shape": "ratio",
+      "measure": {
+        "kind": "vendor_confirmed",
+        "target_pct": 90
+      },
+      "lapses": [
+        "A6"
+      ],
+      "charge": {
+        "usd": 25,
+        "per": "PO escalated after two chases",
+        "code": "accessorial_vendor_noshow"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B40",
+      "part": "B",
+      "n": 40,
+      "label": "HS master current before first arrival",
+      "obligor": "client",
+      "subject": "consignment",
+      "shape": "presence",
+      "measure": null,
+      "lapses": [
+        "A8",
+        "A9"
+      ],
+      "charge": {
+        "usd": 100,
+        "per": "entry affected",
+        "code": "accessorial_hs_missing"
+      },
+      "capture": "none",
+      "capture_note": "HS check on products at arrival − 48 h (week 12)."
+    },
+    {
+      "key": "B41",
+      "part": "B",
+      "n": 41,
+      "label": "Drawback export data by 5th business day",
+      "obligor": "client",
+      "subject": "month",
+      "shape": "presence",
+      "measure": null,
+      "lapses": [
+        "A10"
+      ],
+      "charge": {
+        "usd": 150,
+        "per": "late month",
+        "code": "accessorial_drawback_late"
+      },
+      "capture": "none",
+      "capture_note": "When drawback is elected."
+    },
+    {
+      "key": "B42",
+      "part": "B",
+      "n": 42,
+      "label": "Brand materials at hub ≥ 2 weeks' cover",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "presence",
+      "measure": null,
+      "lapses": [
+        "A22",
+        "A23"
+      ],
+      "charge": null,
+      "capture": "none",
+      "capture_note": "Materials stock record (Drop 2)."
+    },
+    {
+      "key": "B43",
+      "part": "B",
+      "n": 43,
+      "label": "SOP changes with ≥ 10 bd notice",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "presence",
+      "measure": null,
+      "lapses": [
+        "A22",
+        "A23"
+      ],
+      "charge": null,
+      "capture": "none",
+      "capture_note": "SOP change case (Drop 3)."
+    },
+    {
+      "key": "B44",
+      "part": "B",
+      "n": 44,
+      "label": "Quote / weekly rate approval within validity",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "presence",
+      "measure": {
+        "kind": "approval_within_validity"
+      },
+      "lapses": [
+        "A3",
+        "A4",
+        "A7",
+        "A21"
+      ],
+      "charge": {
+        "usd": 100,
+        "per": "re-quote",
+        "code": "accessorial_requote"
+      },
+      "capture": "live",
+      "note": "An auto-chosen week (no approval by the deadline) is the breach and its evidence; the reservation still stands."
+    },
+    {
+      "key": "B45",
+      "part": "B",
+      "n": 45,
+      "label": "Named approver and roster, standing",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "presence",
+      "measure": {
+        "kind": "named_approver"
+      },
+      "lapses": [
+        "A14"
+      ],
+      "charge": null,
+      "capture": "live"
+    },
+    {
+      "key": "B46",
+      "part": "B",
+      "n": 46,
+      "label": "Air: approved vs tendered weight within 10%; goods tendered",
+      "obligor": "client",
+      "subject": "consignment",
+      "shape": "ratio",
+      "measure": null,
+      "lapses": [],
+      "charge": {
+        "rule": "greater-of; no-show 50% of quote; change < 48 bh 100",
+        "code": "accessorial_air_weight"
+      },
+      "capture": "none",
+      "capture_note": "Tendered weight at billing (week 8)."
+    },
+    {
+      "key": "B47",
+      "part": "B",
+      "n": 47,
+      "label": "Reserved weekly 40' filled (cargo-ready at T-4 weeks)",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "presence",
+      "measure": null,
+      "lapses": [
+        "A21"
+      ],
+      "charge": {
+        "rule": "carrier charge + 500/container; rollover at carrier charge",
+        "code": "accessorial_reserved_unfilled"
+      },
+      "capture": "none",
+      "capture_note": "Fill from loading (Drop 2)."
+    },
+    {
+      "key": "B48",
+      "part": "B",
+      "n": 48,
+      "label": "Slot and address stable (no change inside 24 h)",
+      "obligor": "client",
+      "subject": "week",
+      "shape": "presence",
+      "measure": {
+        "kind": "incident_count",
+        "kinds": [
+          "slot_change"
+        ],
+        "attributed": "client",
+        "max": 0
+      },
+      "lapses": [
+        "A12"
+      ],
+      "charge": {
+        "usd": 100,
+        "per": "change",
+        "code": "accessorial_slot_change"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B49",
+      "part": "B",
+      "n": 49,
+      "label": "Yennora discrepancy feedback ≤ 5 bd after delivery",
+      "obligor": "client",
+      "subject": "consignment",
+      "shape": "interval",
+      "measure": null,
+      "lapses": [],
+      "charge": {
+        "usd": 50,
+        "per": "late delivery",
+        "code": "accessorial_feedback_late"
+      },
+      "capture": "none",
+      "capture_note": "Feedback case (Drop 3)."
+    },
+    {
+      "key": "B50",
+      "part": "B",
+      "n": 50,
+      "label": "System access (Mobiledock API, OWMS/SFTP) by agreed dates",
+      "obligor": "client",
+      "subject": "month",
+      "shape": "presence",
+      "measure": null,
+      "lapses": [
+        "A11",
+        "A13"
+      ],
+      "charge": null,
+      "capture": "none",
+      "capture_note": "Per-client setting with dates."
+    },
+    {
+      "key": "B51",
+      "part": "B",
+      "n": 51,
+      "label": "Decisions on held stock ≤ 3 bd",
+      "obligor": "client",
+      "subject": "overage",
+      "shape": "interval",
+      "measure": {
+        "kind": "overage_decision",
+        "max_business_days": 3,
+        "zone": "syd"
+      },
+      "lapses": [],
+      "charge": {
+        "rule": "storage from day 3",
+        "code": "accessorial_storage_held"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B52",
+      "part": "B",
+      "n": 52,
+      "label": "Post-processing collection ≤ 7 days",
+      "obligor": "client",
+      "subject": "batch",
+      "shape": "interval",
+      "measure": {
+        "kind": "rtv_collection",
+        "max_days": 7
+      },
+      "lapses": [],
+      "charge": {
+        "rate_code": "rtv_storage_carton_day",
+        "per": "carton-day",
+        "code": "rtv_storage",
+        "invoice": "RTV"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B53",
+      "part": "B",
+      "n": 53,
+      "label": "Payment 30 days",
+      "obligor": "client",
+      "subject": "invoice",
+      "shape": "interval",
+      "measure": {
+        "kind": "invoice_paid",
+        "days": 30
+      },
+      "lapses": [],
+      "charge": {
+        "rule": "statutory interest; terms reviewed after two late cycles"
+      },
+      "capture": "live"
+    },
+    {
+      "key": "B54",
+      "part": "B",
+      "n": 54,
+      "label": "Invoice disputes ≤ 14 days",
+      "obligor": "client",
+      "subject": "invoice",
+      "shape": "interval",
+      "measure": null,
+      "lapses": [],
+      "charge": {
+        "rule": "deemed accepted"
+      },
+      "capture": "none",
+      "capture_note": "Dispute case (Drop 3)."
+    },
+    {
+      "key": "B55",
+      "part": "B",
+      "n": 55,
+      "label": "Scorecard sign-off ≤ 10 bd",
+      "obligor": "client",
+      "subject": "month",
+      "shape": "interval",
+      "measure": null,
+      "lapses": [],
+      "charge": {
+        "rule": "deemed accepted"
+      },
+      "capture": "scorecard",
+      "capture_note": "Issued with the scorecard (Drop 4)."
+    },
+    {
+      "key": "B56",
+      "part": "B",
+      "n": 56,
+      "label": "Volume within baseline ≥ 80% of baseline units / air kg",
+      "obligor": "client",
+      "subject": "month",
+      "shape": "ratio",
+      "measure": null,
+      "lapses": [],
+      "charge": {
+        "rule": "rate re-strike of the 0.03 charge"
+      },
+      "capture": "none",
+      "capture_note": "Baseline per client setting."
+    }
   ]
 }

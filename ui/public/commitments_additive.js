@@ -51,17 +51,22 @@
       .cmt-pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;background:${C.ground}}.cmt-pill.met{background:#E8F2CF}.cmt-pill.missed{background:#F3D9E0;color:${C.rose}}.cmt-pill.lapsed{background:${C.ink};color:#fff}.cmt-pill.open{background:${C.amber}}
       .cmt-money{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.cmt-money .cmt-tile b{font-size:20px}
       .cmt-empty{padding:40px;text-align:center;color:${C.mute};font-size:13px}
+      .cmt-two{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}.cmt-root.narrow .cmt-two{grid-template-columns:1fr}
+      .cmt-btn{white-space:nowrap;background:#fff;color:${C.ink};border:.5px solid #d6d2c4;border-radius:8px;padding:5px 10px;font-size:11.5px;font-weight:600;font-family:inherit;cursor:pointer}.cmt-btn.rose{background:${C.rose};color:#fff;border-color:${C.rose}}.cmt-btn:disabled{opacity:.5}
+      .cmt-in{width:100%;border:.5px solid #d6d2c4;border-radius:7px;padding:5px 7px;font:inherit;font-size:12px;background:#fff}.cmt-card label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:${C.mute};font-weight:600}
       .cmt-fold{cursor:pointer;user-select:none}.cmt-fold::before{content:'▸ ';color:${C.faint}}.cmt-fold.on::before{content:'▾ '}
       .cmt-root.narrow .cmt-tiles,.cmt-root.narrow .cmt-money{grid-template-columns:repeat(2,1fr)}.cmt-root.narrow .cmt-row{grid-template-columns:30px 54px minmax(0,1fr) 110px}.cmt-root.narrow .cmt-row .r,.cmt-root.narrow .cmt-row .d{display:none}
     `; document.head.appendChild(s);
   }
 
-  const S = { week: null, month: null, tab: 'clocks', clocks: null, score: null, defs: null, foldUn: false };
+  const S = { week: null, month: null, tab: 'clocks', clocks: null, score: null, defs: null, foldUn: false, ready: null, inc: null, incForm: null, readyOpen: null, busy: null };
   const internal = () => !!window.pinpointIsInternal && !window.pinpointIsPartner;
   async function load() {
     if (!S.week) S.week = mondayOf(new Date()); if (!S.month) S.month = S.week.slice(0, 7);
     if (!S.defs) S.defs = await req('/commitments/defs');
-    if (S.tab === 'clocks') S.clocks = await req(`/commitments/clocks?week=${S.week}`); else S.score = await req(`/commitments/scorecard?month=${S.month}`);
+    if (S.tab === 'clocks') { S.clocks = await req(`/commitments/clocks?week=${S.week}`);
+      if (internal() || window.pinpointIsPartner) { S.ready = await req(`/readiness?week=${S.week}`).catch(() => null); S.inc = await req(`/incidents?week=${S.week}`).catch(() => null); } }
+    else S.score = await req(`/commitments/scorecard?month=${S.month}`);
   }
   function page() {
     let sec = el('page-commitments'); if (!sec) { sec = document.createElement('section'); sec.id = 'page-commitments'; sec.className = 'hidden'; document.body.appendChild(sec); }
@@ -71,9 +76,10 @@
   function subjectText(i) { const t = i.subject_type; if (t === 'week') return ''; if (t === 'consignment') return i.subject_id; if (t === 'po') return 'PO ' + i.subject_id; if (t === 'overage') return (i.detail && i.detail.po ? 'PO ' + i.detail.po + ' · ' + i.detail.sku : 'overage'); if (t === 'batch') return i.detail && i.detail.ref || 'return'; return i.subject_id; }
   function valueText(i) {
     if (i.status === 'unmeasured') return ''; if (i.value == null && i.status === 'open') return i.due_at ? 'due ' + fmtAt(i.due_at) : '';
-    const u = { pct: '%', pct_pos: '% of POs', hours_late: ' h late', calendar_days: ' d', days: ' d', day: '', bd: ' bd', pos: ' POs', approved: '' }[i.unit] || (' ' + (i.unit || ''));
-    const v = i.value == null ? '—' : (i.unit === 'day' ? 'Day ' + i.value : i.unit === 'approved' ? (i.value ? 'approved' : 'auto-chosen') : nf(i.value) + u);
-    const tg = i.target == null || i.unit === 'approved' ? '' : ` <span class="s">· target ${i.unit === 'day' ? 'Day ' + i.target : (i.unit === 'hours_late' ? 'on time' : nf(i.target) + u)}</span>`;
+    const u = { pct: '%', pct_of: '%', pct_pos: '% of POs', hours_late: ' h late', calendar_days: ' d', days: ' d', day: '', bd: ' bd', pos: ' POs', approved: '', incidents: '' }[i.unit] ?? (' ' + (i.unit || ''));
+    const yesno = { approved: ['approved', 'auto-chosen'], stamped: ['recorded', 'not recorded'], on_time: ['on time', 'late'], on_file: ['on file', 'missing'] }[i.unit];
+    const v = i.value == null ? '—' : (i.unit === 'day' ? 'Day ' + i.value : yesno ? (i.value ? yesno[0] : yesno[1]) : nf(i.value) + u);
+    const tg = i.target == null || yesno ? '' : ` <span class="s">· ${i.unit === 'pct_of' || i.unit === 'incidents' ? 'limit' : 'target'} ${i.unit === 'day' ? 'Day ' + i.target : (i.unit === 'hours_late' ? 'on time' : nf(i.target) + u)}</span>`;
     return v + tg;
   }
   function row(i) {
@@ -81,6 +87,30 @@
     const why = i.status === 'lapsed' ? `Lapsed — ${esc(i.lapse_reason || i.lapse_by)}` : (i.status === 'unmeasured' ? esc(i.detail && i.detail.note || 'no capture point yet') : (i.lapse_by && i.status !== 'met' ? `Prerequisite missed: ${esc(i.lapse_by)}` : ''));
     const charge = internal() && i.charge && (i.charge.usd || i.charge.qty) ? `<span class="cmt-pill missed">${i.charge.usd != null ? usd(i.charge.usd) : nf(i.charge.qty) + ' × rate'}</span>` : '';
     return `<div class="cmt-row" data-obs="${i.id}">${gi(ic, tone)}<span class="k">${esc(i.key)}</span><span class="l">${esc(i.label)}${subjectText(i) ? ` <span class="s">· ${esc(subjectText(i))}</span>` : ''}</span><span class="v">${valueText(i)}</span><span class="d s">${i.due_at ? (i.status === 'open' ? 'due ' : 'by ') + fmtAt(i.due_at) : ''}</span><span class="r">${WORD[i.status] || i.status}${i.credit_eligible === false && i.status !== 'unmeasured' ? ' · implementation' : ''} ${charge}</span>${why ? `<div class="why">${why}</div>` : ''}</div>`;
+  }
+  function readinessCard() {
+    const R = S.ready; const lv = R.level; const sups = R.suppliers || [];
+    const line = (sp) => { const open = S.readyOpen === sp.supplier; return `<div class="cmt-row" style="grid-template-columns:30px minmax(0,1fr) 120px 170px"><span class="cmt-fold ${open ? 'on' : ''}" data-rsup="${esc(sp.supplier)}"></span><span class="l">${esc(sp.supplier)} <span class="s">· ${nf(sp.pos)} PO${sp.pos === 1 ? '' : 's'} · ${nf(sp.units)} units${sp.email ? '' : ' · no email on the plan'}</span></span><span class="v">${sp.confirmed === sp.pos ? '<span class="cmt-pill met">confirmed</span>' : sp.escalated ? '<span class="cmt-pill lapsed">escalated</span>' : sp.confirmed ? `<span class="cmt-pill open">${sp.confirmed} of ${sp.pos}</span>` : `<span class="cmt-pill">${sp.sent_at ? (sp.chases ? `chased ×${sp.chases}` : 'link sent') : 'not asked'}</span>`}</span><span class="r">${lv >= 1 && sp.email && sp.confirmed < sp.pos ? `<button class="cmt-btn" data-rsend="${esc(sp.supplier)}" data-kind="${sp.sent_at ? 'chase' : 'ask'}">${sp.sent_at ? 'Chase' : 'Send link'}</button>${sp.chases >= 2 && !sp.escalated ? ` <button class="cmt-btn rose" data-resc="${esc(sp.supplier)}">Tell the client</button>` : ''}` : ''}</span>
+      ${open ? `<div class="why" style="margin-top:4px">${sp.rows.map(r => `<div style="display:flex;gap:10px;align-items:center;padding:3px 0"><span style="min-width:110px;font-weight:600;color:${C.ink}">${esc(r.po)}</span><span style="min-width:70px">${nf(r.planned_units)} u</span><input type="date" value="${esc((r.expected_handover || '').slice(0, 10))}" data-rpo="${esc(r.po)}" style="border:.5px solid #d6d2c4;border-radius:7px;padding:3px 6px;font:inherit;font-size:11.5px"><span>${r.confirmed_at ? `confirmed · ${r.confirmed_via === 'link' ? 'by the vendor' : 'by VelOzity'}` : 'not confirmed'}</span><button class="cmt-btn" data-rconf="${esc(r.po)}">Confirm</button></div>`).join('')}</div>` : ''}</div>`; };
+    return `<div class="cmt-card"><div class="cmt-sec" style="display:flex;justify-content:space-between;align-items:center"><span>Vendor readiness · handover dates</span><span style="font-weight:600;text-transform:none;letter-spacing:0">${R.confirmed} of ${R.pos} POs confirmed${lv === 0 ? ' · links off (Clients → Features → Vendor readiness)' : ''}</span></div>
+      ${sups.length ? sups.map(line).join('') : '<div class="cmt-empty">No plan for this week yet.</div>'}
+      ${lv >= 1 && sups.some(sp => sp.email && !sp.sent_at) ? `<div style="padding-top:8px"><button class="cmt-btn rose" data-rsend-all>Send links to every supplier with an email</button></div>` : ''}</div>`;
+  }
+  function incidentsCard() {
+    const I_ = S.inc; const list = I_.incidents || []; const K = Object.fromEntries((I_.kinds || []).map(k => [k.kind, k])); const f = S.incForm;
+    const form = f ? `<div class="why" style="margin-top:6px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:end">
+        <label>What<select data-if="kind" class="cmt-in">${(I_.kinds || []).map(k => `<option value="${k.kind}" ${f.kind === k.kind ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}</select></label>
+        <label>Attributed to<select data-if="attributed" class="cmt-in">${(I_.who || []).map(w => `<option value="${w}" ${f.attributed === w ? 'selected' : ''}>${w}</option>`).join('')}</select></label>
+        <label>When<input type="date" data-if="at" class="cmt-in" value="${esc(f.at || new Date().toISOString().slice(0, 10))}"></label>
+        <label>Subject<input data-if="subject_id" class="cmt-in" placeholder="consignment ref, PO or blank" value="${esc(f.subject_id || '')}"></label>
+        <label>Type<select data-if="subject_type" class="cmt-in">${['consignment', 'po', 'week'].map(t => `<option ${f.subject_type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label>Quantity<input type="number" min="0" step="1" data-if="quantity" class="cmt-in" value="${esc(f.quantity == null ? 1 : f.quantity)}"></label>
+        <label style="grid-column:1 / span 3">Cause<input data-if="cause" class="cmt-in" placeholder="what happened and why" value="${esc(f.cause || '')}"></label>
+        ${f.err ? `<div style="grid-column:1 / span 3;color:${C.rose};font-weight:600">${esc(f.err)}</div>` : ''}
+        <div style="grid-column:1 / span 3;display:flex;gap:8px"><button class="cmt-btn rose" data-isave ${S.busy ? 'disabled' : ''}>Record</button><button class="cmt-btn" data-icancel>Cancel</button></div></div>` : '';
+    return `<div class="cmt-card"><div class="cmt-sec" style="display:flex;justify-content:space-between;align-items:center"><span>Incidents · loss, damage, D&amp;D, slot changes</span>${!f ? `<button class="cmt-btn" data-iopen>Record an incident</button>` : ''}</div>
+      ${list.length ? list.map(i => `<div class="cmt-row" style="grid-template-columns:30px minmax(0,1fr) 110px 120px">${gi('x', i.attributed === 'velozity' || i.attributed === 'partner' ? 'rose' : 'ink')}<span class="l">${esc((K[i.kind] || {}).label || i.kind)}${i.subject_id ? ` <span class="s">· ${esc(i.subject_id)}</span>` : ''}<span class="s" style="display:block">${esc(i.cause)} · attributed to <b>${esc(i.attributed)}</b> · ${fmtDay(i.at)}</span></span><span class="v">${nf(i.quantity)} ${esc(i.unit || '')}</span><span class="r">${internal() ? `<button class="cmt-btn" data-ivoid="${i.id}" title="Void (recorded in error)">void</button>` : ''}</span></div>`).join('') : '<div class="cmt-empty">None recorded this week.</div>'}
+      ${form}</div>`;
   }
   function paintClocks(root) {
     const d = S.clocks; const c = d.counts; const impl = d.implementation || {};
@@ -95,6 +125,7 @@
         <div class="cmt-tile">${gi('hand', 'ink')}<div><b>${nf(c.lapsed)}</b><small>lapsed · prerequisite missed by the other side</small></div></div>
         <div class="cmt-tile">${gi('check', 'mint')}<div><b>${nf(c.met)}</b><small>met</small></div></div>
       </div>
+      ${(S.ready || S.inc) ? `<div class="cmt-two">${S.ready ? readinessCard() : ''}${S.inc ? incidentsCard() : ''}</div>` : ''}
       <div class="cmt-card"><div class="cmt-sec">Part A · VelOzity's service levels</div>${A.length ? A.map(row).join('') : `<div class="cmt-empty">No shipments or POs in this week yet.</div>`}</div>
       <div class="cmt-card"><div class="cmt-sec">Part B · ${esc(window.pinpointClient || 'the client')} and vendors</div>${Bp.length ? Bp.map(row).join('') : `<div class="cmt-empty">No plan for this week yet.</div>`}</div>
       <div class="cmt-card"><div class="cmt-sec cmt-fold ${S.foldUn ? 'on' : ''}" data-fold="un">${unKeys.length} definitions without a capture point yet</div>${S.foldUn ? unKeys.map(row).join('') : ''}</div>`;
@@ -131,6 +162,17 @@
     const ws = root.querySelector('[data-week]'); if (ws) ws.onchange = async () => { S.week = ws.value; await reload(); };
     const ms = root.querySelector('[data-month]'); if (ms) ms.onchange = async () => { S.month = ms.value; await reload(); };
     root.querySelectorAll('[data-fold]').forEach(f => f.onclick = () => { S.foldUn = !S.foldUn; paint(); });
+    const act = async (fn) => { S.busy = 1; try { await fn(); } catch (e) { alert(e.message || String(e)); } S.busy = null; await reload(); };
+    root.querySelectorAll('[data-rsup]').forEach(b => b.onclick = () => { S.readyOpen = S.readyOpen === b.dataset.rsup ? null : b.dataset.rsup; paint(); });
+    root.querySelectorAll('[data-rsend]').forEach(b => b.onclick = () => act(() => req('/readiness/send', { method: 'POST', body: JSON.stringify({ week: S.week, suppliers: [b.dataset.rsend], kind: b.dataset.kind }) })));
+    const rall = root.querySelector('[data-rsend-all]'); if (rall) rall.onclick = () => act(() => req('/readiness/send', { method: 'POST', body: JSON.stringify({ week: S.week }) }));
+    root.querySelectorAll('[data-resc]').forEach(b => b.onclick = () => { if (confirm(`Tell ${window.pinpointClient || 'the client'} that ${b.dataset.resc} has not confirmed after two chases?`)) act(() => req('/readiness/escalate', { method: 'POST', body: JSON.stringify({ week: S.week, supplier: b.dataset.resc }) })); });
+    root.querySelectorAll('[data-rconf]').forEach(b => b.onclick = () => { const po = b.dataset.rconf; const inp = root.querySelector(`[data-rpo="${CSS.escape(po)}"]`); act(() => req('/readiness/confirm-internal', { method: 'POST', body: JSON.stringify({ week: S.week, po, handover: inp ? inp.value : '' }) })); });
+    const io = root.querySelector('[data-iopen]'); if (io) io.onclick = () => { S.incForm = { kind: 'damage', attributed: 'vendor', subject_type: 'consignment', quantity: 1 }; paint(); };
+    const ic = root.querySelector('[data-icancel]'); if (ic) ic.onclick = () => { S.incForm = null; paint(); };
+    const is = root.querySelector('[data-isave]'); if (is) is.onclick = async () => { const f = {}; root.querySelectorAll('[data-if]').forEach(i => f[i.dataset.if] = i.value); f.week_start = S.week; S.incForm = { ...S.incForm, ...f };
+      try { S.busy = 1; paint(); await req('/incidents', { method: 'POST', body: JSON.stringify(f) }); S.incForm = null; S.busy = null; await reload(); } catch (e) { S.busy = null; S.incForm.err = e.message || String(e); paint(); } };
+    root.querySelectorAll('[data-ivoid]').forEach(b => b.onclick = () => { if (confirm('Void this incident? It stays on record as voided.')) act(() => req(`/incidents/${b.dataset.ivoid}/void`, { method: 'POST', body: '{}' })); });
   }
   async function reload() { const root = el('cmt-root'); try { await load(); paint(); } catch (e) { root.innerHTML = `<div class="cmt-empty">${esc(e.status === 404 ? 'Commitments are not on for ' + (window.pinpointClient || 'this client') + '.' : e.message)}</div>`; } }
   async function show() { styles(); const sec = page(); sec.classList.remove('hidden'); sec.style.display = 'block'; const root = el('cmt-root'); if (!S.clocks && !S.score) root.innerHTML = `<div class="cmt-empty">Loading commitments…</div>`; await reload(); }

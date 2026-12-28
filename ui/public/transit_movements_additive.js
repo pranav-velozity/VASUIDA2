@@ -1648,6 +1648,25 @@
     return ids;
   }
 
+  // Stamps — the facts a feed never supplies: space confirmed, customs lodged / amended, pre-alert, POD. Kerry and
+  // VelOzity record them (date it happened + note); clients read them. Each feeds a KPI clock on the Commitments page.
+  function renderStamps(m, c) {
+    const kinds = c.stamp_kinds || []; if (!kinds.length) return '';
+    const by = {}; for (const st of (c.stamps || [])) (by[st.kind] = by[st.kind] || []).push(st);
+    const form = S.stamp && S.stamp.uid === m.uid ? `
+      <div style="margin:8px 0 4px;padding:12px;border:1px solid ${LINE};border-radius:10px;display:flex;flex-direction:column;gap:8px">
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:8px">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">What<select class="tm-field" id="tm-stamp-kind">${kinds.map(k => `<option value="${k.kind}" ${S.stamp.kind === k.kind ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}</select></label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">When<input class="tm-field" type="date" id="tm-stamp-date" value="${esc(S.stamp.date || todayLocal())}"></label>
+        </div>
+        <input class="tm-field" id="tm-stamp-note" placeholder="Reference or note (entry number, booking ref, who it went to)" value="${esc(S.stamp.note || '')}">
+        ${S.stamp.err ? `<div style="font-size:12px;color:${RED};font-weight:500">${esc(S.stamp.err)}</div>` : ''}
+        <div style="display:flex;gap:8px"><button class="tm-btn-p" data-act="stamp-save" ${S.busy ? 'disabled' : ''}>Record</button><button class="tm-btn-s" data-act="stamp-cancel">Cancel</button></div>
+      </div>` : '';
+    return `<div class="tm-sec"><div style="display:flex;justify-content:space-between;align-items:center" class="tm-cap"><span>Recorded by the team</span>${canEdit() && !S.stamp ? `<button class="tm-link" data-act="stamp-open">Record ${I.arrow ? '' : ''}</button>` : ''}</div>
+      ${kinds.map(k => { const list = by[k.kind] || []; const last = list[list.length - 1]; return `<div class="tm-li" style="grid-template-columns:minmax(0,1fr) 92px 118px"><span>${esc(k.label)}${k.kind === 'customs_amended' && list.length > 1 ? ` <span style="color:${MUTED}">× ${list.length}</span>` : ''}${last && last.note ? `<span style="display:block;font-size:12px;color:${MUTED}">${esc(last.note)}</span>` : ''}</span><span class="tm-mono" style="font-size:12px;${last ? `color:${INK};font-weight:500` : `color:${MUTED}`}">${last ? esc(fmtShort(last.at)) : '—'}</span><span style="font-size:12px;color:${MUTED};text-align:right">${last ? esc(last.source === 'partner' ? 'partner' : (last.source === 't49' ? 'tracking' : 'VelOzity')) : (canEdit() ? `<button class="tm-link" data-act="stamp-open" data-v="${k.kind}">record</button>` : 'not yet')}</span></div>`; }).join('')}
+      ${form}</div>`;
+  }
   function renderMovementPanel(M) {
     const ids = navIds(M), idx = ids.indexOf(S.sel);
     if (S.sel === 'none') return renderUnassignedPanel(M, ids, idx);
@@ -1729,6 +1748,7 @@
         ${STAGES.filter(st => m.ms[st]).map(st => { const x = m.ms[st]; return `<div class="tm-li" style="grid-template-columns:minmax(0,1fr) 80px 118px">
           <span>${STAGE_LABEL[st]}</span><span class="tm-mono" style="font-size:12px;${x.actual_at ? `color:${INK};font-weight:500` : `color:${MUTED}`}">${esc(fmtShort(x.actual_at || x.planned_at))}</span>${chipFor(x, M.today)}</div>`; }).join('')}
       </div>
+      ${renderStamps(m, c)}
       <div class="tm-sec"><div style="display:flex;justify-content:space-between" class="tm-cap"><span>Lanes on this movement</span></div>
         ${(c.lanes || []).map(k => { const p = String(k).split('||'); return `<div class="tm-li" style="grid-template-columns:minmax(0,1fr) auto"><span style="display:flex;flex-direction:column;gap:1px;min-width:0"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(p[0] || k)}</span><span class="tm-mono" style="font-size:11px;color:${MUTED}">ZD ${esc(p[1] || '—')} · ${esc(p[2] || '')}</span></span></div>`; }).join('') || `<div style="font-size:13px;color:${MUTED};padding:8px 0">No lanes assigned.</div>`}
       </div>
@@ -2479,6 +2499,17 @@
         S.amend = { uid: S.sel, stage: due || 'departed', date: '' }; render(); break;
       }
       case 'amend-cancel': S.amend = null; render(); break;
+      case 'stamp-open': S.stamp = { uid: S.sel, kind: v || 'space_confirmed', date: todayLocal(), note: '' }; render(); break;
+      case 'stamp-cancel': S.stamp = null; render(); break;
+      case 'stamp-save': {
+        const kind = (document.getElementById('tm-stamp-kind') || {}).value, dt = (document.getElementById('tm-stamp-date') || {}).value || '', note = (document.getElementById('tm-stamp-note') || {}).value || '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) { S.stamp = Object.assign({}, S.stamp, { kind, note, err: 'Choose the date it happened.' }); render(); break; }
+        if (dt > todayLocal()) { S.stamp = Object.assign({}, S.stamp, { kind, date: dt, note, err: 'That date is in the future.' }); render(); break; }
+        (async () => { const uid = S.sel; S.busy = 'stamp'; render();
+          try { await req('POST', `/consignments/${encodeURIComponent(uid)}/stamp`, { kind, at: dt, note }); S.stamp = null; S.busy = null; toast('Recorded.'); await load({ quiet: true }); render(); }
+          catch (e) { S.busy = null; S.stamp = Object.assign({}, S.stamp, { kind, date: dt, note, err: e.message || String(e) }); render(); } })();
+        break;
+      }
       case 'amend-save': {
         const st = (document.getElementById('tm-amend-stage') || {}).value || (S.amend && S.amend.stage);
         const dt = (document.getElementById('tm-amend-date') || {}).value || '';

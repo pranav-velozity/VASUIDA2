@@ -91,6 +91,8 @@ const PARTNER_ALLOW_PREFIX = [
   '/go/',                   // Pinpoint Go on the phone: the partner's own queue (stages, delivery, documents — never a price)
   '/uid-labels/',           // the warehouse (Kerry Shenzhen) prints the UID labels
 ];
+// Paths a partner may hit by pattern: the stamps and milestones they record on a movement, the incidents they log.
+const PARTNER_ALLOW_RE = [/^\/consignments\/[^/]+\/(stamp|milestone)$/, /^\/incidents$/];
 
 // Endpoints over the single-tenant operational tables. Everything here reads plans, records,
 // receiving, bins, lanes or flow_week, none of which carry a client_id.
@@ -136,7 +138,7 @@ function authenticateRequest(req, res, next) {
         // so the '/uid-labels/' allowance never matched and the warehouse's label calls were refused
         // even though the page was allowed. baseUrl + path is the path the browser asked for.
         const path = String((req.baseUrl || '') + (req.path || ''));
-        const allowed = PARTNER_ALLOW_EXACT.has(path) || PARTNER_ALLOW_PREFIX.some(p => path.startsWith(p));
+        const allowed = PARTNER_ALLOW_EXACT.has(path) || PARTNER_ALLOW_PREFIX.some(p => path.startsWith(p)) || PARTNER_ALLOW_RE.some(re => re.test(path));
         if (!allowed) {
           console.warn(`[tenancy] partner blocked ${req.method} ${path} — ${t.org_name || req.auth.orgId} (would have read ${t.client_ids.join(',') || 'nothing'})`);
           return res.status(403).json({ error: 'not_available_to_partner',
@@ -2828,8 +2830,8 @@ app.post('/flow/week/:weekStart',
   flowWeekUpsert.run(facility, monday, JSON.stringify(merged), curClient());
   try {   // spine: the week's sign-off ticks, on the transition to true only
     const _a = spineActor(req);
-    for (const [flag, kind] of [['receivingComplete', 'week.receiving_complete'], ['vasComplete', 'week.vas_complete']]) {
-      if (merged[flag] === true && existing[flag] !== true) SPINE.emit(kind, { type: 'week', id: monday, week: monday }, { client: curClient(), source: _a.source, actor: _a.actor, payload: { facility } });
+    for (const [flag, kind, atKey] of [['receivingComplete', 'week.receiving_complete', 'receivingAt'], ['vasComplete', 'week.vas_complete', 'vasAt'], ['cargoReady', 'week.cargo_ready', 'cargoReadyAt']]) {
+      if (merged[flag] === true && existing[flag] !== true) SPINE.emit(kind, { type: 'week', id: monday, week: monday }, { client: curClient(), event_at: merged[atKey] || undefined, source: _a.source, actor: _a.actor, payload: { facility } });
     }
   } catch (_) {}
 
@@ -7695,7 +7697,8 @@ app.patch('/finance/invoices/:id', authenticateRequest, requireRole(['admin']), 
       db.prepare(`UPDATE fin_invoices SET subtotal=?,gst=?,customs=?,misc_total=?,total=?,updated_at=datetime('now') WHERE id=?`).run(subtotal, gst, customsAmt, miscAmt, total, inv.id);
     }
     // Always update these fields if provided — use explicit !== undefined check so 'draft' isn't falsy-skipped
-    if (status !== undefined)        db.prepare(`UPDATE fin_invoices SET status=?,updated_at=datetime('now') WHERE id=?`).run(status, inv.id);
+    if (status !== undefined) {      db.prepare(`UPDATE fin_invoices SET status=?,updated_at=datetime('now') WHERE id=?`).run(status, inv.id);
+      try { if (status !== inv.status && ['sent', 'paid', 'overdue'].includes(String(status))) { const _a = spineActor(req); SPINE.emit(`invoice.${status}`, { type: 'week', id: inv.week_start, week: inv.week_start }, { client: inv.client_id || curClient(), source: _a.source, actor: _a.actor, dedupe: `invoice.${status}:${inv.id}`, payload: { ref: inv.ref_number, type: inv.type, total: inv.total, invoice_date: inv.invoice_date, due_date: inv.due_date, invoice_id: inv.id } }); } } catch (_) {} }
     if (invoice_date !== undefined)  db.prepare(`UPDATE fin_invoices SET invoice_date=?,updated_at=datetime('now') WHERE id=?`).run(invoice_date, inv.id);
     if (due_date !== undefined)      db.prepare(`UPDATE fin_invoices SET due_date=?,updated_at=datetime('now') WHERE id=?`).run(due_date, inv.id);
     if (notes !== undefined)         db.prepare(`UPDATE fin_invoices SET notes=?,updated_at=datetime('now') WHERE id=?`).run(notes, inv.id);
@@ -12654,7 +12657,7 @@ const _pulseMeetings = require('./pulse_meetings')({ app, db, authenticateReques
 _pulseTasks.setMeetings(_pulseMeetings);
 
 const consignmentRoutes = require('./consignment_routes')({
-  express, db, authenticateRequest, requireRole, auditLog, curClient, spine: SPINE, spineActor,
+  express, db, authenticateRequest, requireRole, auditLog, curClient, spine: SPINE, spineActor, tenancyResolve,
   // Transit Movements: client notifications go out through the same Resend sender as the
   // exception email, and only VelOzity staff may send them.
   requireInternalOrg, sendViaResend,
@@ -15685,6 +15688,9 @@ function aqEvent(quoteId, from, to, actor, role, detail) {
     db.prepare(`INSERT INTO air_quote_event (id, quote_id, from_state, to_state, actor, actor_role, detail)
                 VALUES (?,?,?,?,?,?,?)`)
       .run(aqNewId('aqe'), quoteId, from || null, to || null, actor || null, role || null, detail || null);
+    // spine: every air-quote transition (requested → … → quoted → approved / declined); A15 clocks from the request
+    if (to && to !== from) { const q = db.prepare('SELECT client_id, week_start, vendor_raw, ref, created_at FROM air_quote WHERE id = ?').get(quoteId);
+      if (q) SPINE.emit(`air_quote.${String(to).replace(/[^a-z_]/gi, '_').toLowerCase()}`, { type: 'request', id: quoteId, week: q.week_start || null }, { client: q.client_id, source: role === 'client' ? 'client' : (role === 'partner' ? 'partner' : 'person'), actor: actor || null, payload: { from, ref: q.ref, vendor: q.vendor_raw || null, detail: detail ? String(detail).slice(0, 200) : null } }); }
   } catch (e) { console.error('[air-quote:event]', e.message); }
 }
 
@@ -21086,6 +21092,10 @@ let _rtv = null; try { if (_ovg) { _rtv = require('./rtv')({ db, spine: SPINE, O
 // The commitment engine: KPI and obligation clocks over the spine, monthly scorecard, level 0 = measure only.
 // The agency registry: what Pulse may decide on its own, per client and decision category (propose · tell · decide), receipts, lessons.
 let _agency = null; try { _agency = require('./agency')({ db, authenticateRequest, requireRole, requireInternalOrg, curClient, writeOpLimiter, log: console }); _agency.mount(app); } catch (e) { console.error('[agency] mount', e.message); }
+// Vendor readiness: handover dates per supplier per plan week, by link; chases and escalation leave events (A6, B39).
+let _ready = null; try { _ready = require('./readiness')({ db, spine: SPINE, BI: bookingRoutes._internals, RULE: bookingRoutes._internals.RULE, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, writeOpLimiter, curClient, log: console }); _ready.mount(app); } catch (e) { console.error('[readiness] mount', e.message); }
+// Incident log: loss / damage / D&D / slot changes with cause and attribution; the record is the evidence (A19, A20, A24, B48).
+let _inc = null; try { _inc = require('./incidents')({ db, spine: SPINE, tenancyResolve, authenticateRequest, requireRole, requireInternalOrg, writeOpLimiter, curClient, log: console }); _inc.mount(app); } catch (e) { console.error('[incidents] mount', e.message); }
 let _cmt = null; try { _cmt = require('./commitments')({ db, spine: SPINE, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, curClient, writeOpLimiter, log: console }); _cmt.mount(app); } catch (e) { console.error('[commitments] mount', e.message); }
 let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices, sea: _sea, overages: _ovg, rtv: _rtv }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
