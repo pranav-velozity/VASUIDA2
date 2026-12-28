@@ -293,6 +293,14 @@ function injectSkeleton(host){
         </select>
         <div id="fin-fx-label" style="font-size:9px;color:rgba(255,255,255,0.30);margin-top:5px;padding:0 4px;"></div>
       </div>
+      <div class="fin-sidebar-controls" style="margin-top:8px;">
+        <span class="fin-sidebar-label">Period</span>
+        <select id="fin-basis" class="fin-sidebar-select" onchange="window._finSetWindow(this.value, null)">
+          <option value="fy">Financial year (Jul–Jun)</option><option value="cy">Calendar year</option><option value="all">All time</option>
+        </select>
+        <select id="fin-year" class="fin-sidebar-select" style="margin-top:6px;" onchange="window._finSetWindow(null, this.value)"></select>
+        <div id="fin-window-label" style="font-size:9px;color:rgba(255,255,255,0.30);margin-top:5px;padding:0 4px;"></div>
+      </div>
 
       <div style="margin:14px 16px 0;height:1px;background:rgba(255,255,255,0.07);"></div>
       <div class="fin-sidebar-controls" style="margin-top:12px;">
@@ -329,7 +337,9 @@ function injectSkeleton(host){
     const today = new Date().toISOString().slice(0, 10);
     const y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7));
     const fyStart = (m >= 7 ? y : y - 1) + '-07-01';
+    const _W = _finState.pl && _finState.pl.window;   // the page's current window becomes the export default
     const presets = {
+      ...(_W && _W.basis !== 'fy' ? { cur: { label: _W.basis === 'all' ? 'All time (as shown)' : _W.label + ' (as shown)', from: _W.from, to: _W.to > today ? today : _W.to, basis: _W.basis === 'cy' ? 'calendar' : 'au_fy' } } : {}),
       fy:   { label: 'This financial year', from: fyStart, to: today, basis: 'au_fy' },
       lfy:  { label: 'Last financial year', from: (Number(fyStart.slice(0,4)) - 1) + '-07-01',
               to: fyStart.slice(0,4) + '-06-30', basis: 'au_fy' },
@@ -819,16 +829,42 @@ function openPanel(html){
   if(p){p.innerHTML=html;p.style.transform='translateX(0)';}if(o)o.style.display='block';
 }
 
+// Reporting window: OGEO is an Australian company, so FY (Jul–Jun) is the default; calendar year and all-time are the other views.
+// The server resolves the dates; the UI only carries basis + year and shows the window's label on every tile.
+_finState.win = _finState.win || { basis: 'fy', year: null };
+function finWinQuery(){ const w=_finState.win||{}; return `basis=${w.basis||'fy'}${w.year?`&year=${w.year}`:''}`; }
+function finWinSub(W){ return W ? (W.basis==='all' ? `All time · ${W.sub}` : `${W.label} · ${W.sub}`) : ''; }
+window._finSetWindow = function(basis, year){
+  const w=_finState.win; if(basis){ w.basis=basis; w.year=null; } if(year){ w.year=+year; }
+  try{ localStorage.setItem('fin.window', JSON.stringify(w)); }catch(_){}
+  finPaintWindowControls(); renderKPIs(); if(_finState.tab==='pl') renderPLTab();
+};
+function finPaintWindowControls(){
+  const w=_finState.win; const b=el('fin-basis'), y=el('fin-year'), l=el('fin-window-label'); if(!b||!y) return;
+  b.value=w.basis;
+  const now=new Date(), nowY=now.getUTCFullYear(), curFY=(now.getUTCMonth()+1)>=7?nowY+1:nowY;
+  const first=_finState.firstYear||nowY-1;
+  if(w.basis==='all'){ y.style.display='none'; }
+  else { y.style.display='';
+    const opts=[]; if(w.basis==='fy'){ for(let f=curFY;f>=first;f--) opts.push([f,'FY'+String(f).slice(2)]); } else { for(let c=nowY;c>=first;c--) opts.push([c,String(c)]); }
+    y.innerHTML=opts.map(([v,t])=>`<option value="${v}">${t}</option>`).join(''); y.value=String(w.year||opts[0][0]); }
+  if(l) l.textContent=_finState.winLabel||'';
+}
+try{ const saved=JSON.parse(localStorage.getItem('fin.window')||'null'); if(saved&&['fy','cy','all'].includes(saved.basis)) _finState.win=saved; }catch(_){}
 async function renderKPIs(){
   try{
-    const s=await api('/finance/summary');
+    const s=await api('/finance/summary?'+finWinQuery());
+    const W=s.window||null; if(W){ _finState.winLabel=finWinSub(W); if(W.basis!=='all'&&W.year) _finState.win.year=W.year; }
+    if(!_finState.firstYear){ try{ const a=await api('/finance/summary?basis=all'); const f=(a.window&&a.window.from||'').slice(0,4); if(f) _finState.firstYear=+f; }catch(_){} }
+    finPaintWindowControls();
     const rev=parseFloat(s.paid_ytd?.total||0),exp=parseFloat(s.expenses_ytd?.total||0);
     const net=rev-exp,margin=rev>0?Math.round(net/rev*100):0;
     const out=s.outstanding||{};
+    const per=W?(W.basis==='all'?'all time':W.label+(W.current?' to date':'')):'YTD';
     const tiles=[
-      {label:'Revenue YTD',value:fmtUSD(rev),sub:'Paid invoices',color:GREEN},
-      {label:'Expenses YTD',value:fmtUSD(exp),sub:'All categories',color:AMBER},
-      {label:'Net Margin',value:margin+'%',sub:fmtUSD(net)+' net',color:margin>20?GREEN:margin>0?AMBER:BRAND},
+      {label:'Revenue · '+per,value:fmtUSD(rev),sub:'Paid invoices · '+(W?W.sub:''),color:GREEN},
+      {label:'Expenses · '+per,value:fmtUSD(exp),sub:'All categories · '+(W?W.sub:''),color:AMBER},
+      {label:'Net Margin · '+per,value:margin+'%',sub:fmtUSD(net)+' net',color:margin>20?GREEN:margin>0?AMBER:BRAND},
       {label:'Outstanding',value:fmtUSD(out.total||0),sub:(out.n||0)+' invoice'+(out.n!==1?'s':''),color:BRAND},
     ];
     const cont=el('fin-kpis');if(!cont)return;
@@ -1277,8 +1313,8 @@ async function renderPLTab(){
   const cont=el('fin-tab-pl');if(!cont)return;
   cont.innerHTML=`<div style="color:${LIGHT};font-size:12px;">Loading P&L…</div>`;
   try{
-    const year=new Date().getUTCFullYear();
-    const pl=await api(`/finance/pl?year=${year}`);
+    const pl=await api(`/finance/pl?${finWinQuery()}`);
+    const year=pl.window?(pl.window.basis==='all'?'All time':pl.window.label+' · '+pl.window.sub):pl.year;
     // If a newer render started while we were fetching, abandon this one
     if(mySeq !== _finState._plRenderSeq) return;
     _finState.pl=pl;
@@ -1299,7 +1335,7 @@ async function renderPLTab(){
                 <div style="font-size:11px;color:#8e8e93;margin-top:2px;letter-spacing:0.01em;">${year} &nbsp;·&nbsp; Accrual basis incl. draft</div>
               </div>
               <div style="display:flex;gap:2px;background:rgba(0,0,0,0.05);border-radius:10px;padding:3px;">
-                <button id="fin-period-ytd" onclick="window._finSetPeriod('ytd')" style="font-size:10px;padding:5px 14px;border-radius:8px;border:none;background:#990033;color:#fff;cursor:pointer;font-family:inherit;font-weight:700;letter-spacing:0.03em;">YTD</button>
+                <button id="fin-period-ytd" onclick="window._finSetPeriod('ytd')" style="font-size:10px;padding:5px 14px;border-radius:8px;border:none;background:#990033;color:#fff;cursor:pointer;font-family:inherit;font-weight:700;letter-spacing:0.03em;">${pl.window?(pl.window.basis==='all'?'All time':pl.window.label):'YTD'}</button>
                 <button id="fin-period-4w"  onclick="window._finSetPeriod('4w')"  style="font-size:10px;padding:5px 14px;border-radius:8px;border:none;background:transparent;color:#6E6E73;cursor:pointer;font-family:inherit;font-weight:500;">4W</button>
                 <button id="fin-period-8w"  onclick="window._finSetPeriod('8w')"  style="font-size:10px;padding:5px 14px;border-radius:8px;border:none;background:transparent;color:#6E6E73;cursor:pointer;font-family:inherit;font-weight:500;">8W</button>
               </div>

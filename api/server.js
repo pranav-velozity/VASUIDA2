@@ -9079,10 +9079,37 @@ app.delete('/finance/expenses/:id', authenticateRequest, requireRole(['admin']),
 });
 
 // ── GET /finance/pl — P&L summary by month with unit economics ──
+// Finance reporting window. OGEO Pty Ltd reports on the Australian financial year (1 Jul – 30 Jun), so that is the
+// default basis; calendar year and all-time are the other two views. FY is named by its end year (FY27 = Jul 2026 – Jun 2027).
+function finWindow(q) {
+  const today = new Date().toISOString().slice(0, 10);
+  const basis = ['fy', 'cy', 'all'].includes(String(q.basis || '')) ? String(q.basis) : (q.year && !q.basis ? 'cy' : 'fy');
+  const nowY = +today.slice(0, 4), nowM = +today.slice(5, 7);
+  if (basis === 'all') {
+    const first = db.prepare(`SELECT MIN(week_start) w FROM fin_invoices`).get().w || db.prepare(`SELECT MIN(month_key) || '-01' w FROM fin_expenses`).get().w || today.slice(0, 4) + '-01-01';
+    return { basis, year: null, from: first.slice(0, 10), to: '2099-12-31', label: 'All time', sub: `since ${new Date(first.slice(0, 10) + 'T00:00:00Z').toLocaleDateString('en-AU', { month: 'short', year: 'numeric', timeZone: 'UTC' })}` };
+  }
+  if (basis === 'cy') {
+    const y = +(q.year || nowY);
+    return { basis, year: y, from: `${y}-01-01`, to: `${y}-12-31`, label: String(y), sub: y === nowY ? `1 Jan – ${fmtAU(today)}` : 'calendar year', current: y === nowY };
+  }
+  const fy = +(q.year || (nowM >= 7 ? nowY + 1 : nowY));
+  return { basis, year: fy, from: `${fy - 1}-07-01`, to: `${fy}-06-30`, label: `FY${String(fy).slice(2)}`, sub: (fy === (nowM >= 7 ? nowY + 1 : nowY)) ? `1 Jul ${fy - 1} – ${fmtAU(today)}` : `1 Jul ${fy - 1} – 30 Jun ${fy}`, current: fy === (nowM >= 7 ? nowY + 1 : nowY) };
+  function fmtAU(d) { return new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); }
+}
+// the months a window spans, as YYYY-MM keys (all-time: first invoice month to this month)
+function finMonthKeys(w) {
+  const out = []; const end = w.to > new Date().toISOString().slice(0, 10) ? new Date().toISOString().slice(0, 7) : w.to.slice(0, 7);
+  let y = +w.from.slice(0, 4), m = +w.from.slice(5, 7);
+  while (`${y}-${String(m).padStart(2, '0')}` <= end && out.length < 600) { out.push(`${y}-${String(m).padStart(2, '0')}`); m++; if (m > 12) { m = 1; y++; } }
+  return out;
+}
+
 app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInternalOrg, (req, res) => {
   try {
-    const { year } = req.query;
-    const y = year || new Date().getUTCFullYear();
+    const W = finWindow(req.query);
+    const y = W.year || new Date().getUTCFullYear();
+    const F = W.from, T = W.to, FM = W.from.slice(0, 7), TM = W.to.slice(0, 7);
 
     // ── 1. Invoices by month and type — include draft so P&L shows accrual view ──
     // Revenue is NET of GST. GST is collected as agent for the tax office and remitted, so
@@ -9095,7 +9122,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
       FROM fin_invoices
       WHERE client_id = ? AND status IN ('draft','sent','paid') AND week_start >= ? AND week_start <= ?
       ORDER BY week_start
-    `).all(curClient(), `${y}-01-01`, `${y}-12-31`);
+    `).all(curClient(), F, T);
 
     // ── 2. Expenses by month and category ──
     // Drawings and intercompany transfers are money leaving the business, not the cost of
@@ -9103,7 +9130,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
     // took out — about $27.5k — plus the LLC transfer.
     const expRows = db.prepare(`
       SELECT * FROM fin_expenses WHERE month_key >= ? AND month_key <= ? ORDER BY expense_date
-    `).all(`${y}-01`, `${y}-12`)
+    `).all(FM, TM)
       .filter(e => { const k = finCostClass(e.category).kind; return k === 'direct' || k === 'overhead'; });
 
     // ── 3. VAS applied units by month from records ──
@@ -9112,7 +9139,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
       FROM records
       WHERE status='complete' AND date_local >= ? AND date_local <= ?
       GROUP BY substr(date_local, 1, 7)
-    `).all(`${y}-01-01`, `${y}-12-31`);
+    `).all(F, T);
     const vasUnitsByMonth = {};
     for (const r of vasUnitRows) vasUnitsByMonth[r.month_key] = r.units;
 
@@ -9120,7 +9147,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
     // This gives actuals: units actually applied against sea/air POs, by month of application
     const planWeeks = db.prepare(`
       SELECT week_start, data FROM plans WHERE week_start >= ? AND week_start <= ?
-    `).all(`${y}-01-01`, `${y}-12-31`);
+    `).all(F, T);
 
     // Build PO → freight_type map from all plan weeks in the year
     const poFreightMap = new Map(); // po_number → 'sea' | 'air'
@@ -9143,7 +9170,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
       SELECT po_number, substr(date_local, 1, 7) as month_key
       FROM records
       WHERE status='complete' AND date_local >= ? AND date_local <= ?
-    `).all(`${y}-01-01`, `${y}-12-31`);
+    `).all(F, T);
 
     const seaUnitsByMonth = {}, airUnitsByMonth = {};
     for (const r of appliedRecords) {
@@ -9159,7 +9186,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
     const flowRowsYear = db.prepare(`
       SELECT week_start, data FROM flow_week
       WHERE week_start >= ? AND week_start <= ?
-    `).all(`${y}-01-01`, `${y}-12-31`);
+    `).all(F, T);
     for (const row of flowRowsYear) {
       const d = safeJsonParse(row.data, {});
       const lanes = (d.intl_lanes && typeof d.intl_lanes === 'object') ? d.intl_lanes : {};
@@ -9177,8 +9204,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
 
     // ── 5. Build month objects ──
     const months = {};
-    for (let m = 1; m <= 12; m++) {
-      const mk = `${y}-${String(m).padStart(2,'0')}`;
+    for (const mk of finMonthKeys(W)) {
       months[mk] = {
         month_key: mk,
         revenue: 0, rev_vas: 0, rev_sea: 0, rev_air: 0, rev_misc: 0,
@@ -9304,7 +9330,7 @@ app.get('/finance/pl', authenticateRequest, requireRole(['admin']), requireInter
     // Outstanding stays GROSS: a customer owes the full invoice, GST included. This is a
     // receivable, not revenue — the two are correctly on different bases.
     const outstanding = db.prepare(`SELECT COUNT(*) as n, COALESCE(SUM(total),0) as total FROM fin_invoices WHERE status IN ('draft','sent','overdue')`).get();
-    res.json({ year: y, months: Object.values(months), ytd, outstanding });
+    res.json({ year: y, window: W, months: Object.values(months), ytd, outstanding });
   } catch(e) { res.status(500).json({ error: String(e.message||e) }); }
 });
 
@@ -9335,14 +9361,14 @@ app.get('/finance/summary', authenticateRequest, requireRole(['admin']), require
     // receivable, not revenue — the two are correctly on different bases.
     const outstanding = db.prepare(`SELECT COUNT(*) as n, COALESCE(SUM(total),0) as total FROM fin_invoices WHERE status IN ('draft','sent','overdue')`).get();
     // Net of GST, matching the P&L and the expense basis.
+    const W = finWindow(req.query);   // FY to date by default; ?basis=cy|all&year=
     const paid_ytd = db.prepare(`SELECT COALESCE(SUM(COALESCE(subtotal, total)),0) as total
-                                 FROM fin_invoices WHERE status='paid' AND week_start >= ?`)
-                       .get(`${new Date().getUTCFullYear()}-01-01`);
-    const expenses_ytd = db.prepare(`SELECT COALESCE(SUM(amount),0) as total FROM fin_expenses WHERE month_key >= ?`).get(`${new Date().getUTCFullYear()}-01`);
+                                 FROM fin_invoices WHERE status='paid' AND week_start >= ? AND week_start <= ?`).get(W.from, W.to);
+    const expenses_ytd = db.prepare(`SELECT COALESCE(SUM(amount),0) as total FROM fin_expenses WHERE month_key >= ? AND month_key <= ?`).get(W.from.slice(0, 7), W.to.slice(0, 7));
     const last_invoice = db.prepare(`SELECT * FROM fin_invoices ORDER BY created_at DESC LIMIT 1`).get();
     const by_type = db.prepare(`SELECT type, COUNT(*) as n, COALESCE(SUM(COALESCE(subtotal, total)),0) as total
                                 FROM fin_invoices WHERE status='paid' GROUP BY type`).all();
-    res.json({ outstanding, paid_ytd, expenses_ytd, last_invoice, by_type });
+    res.json({ outstanding, paid_ytd, expenses_ytd, last_invoice, by_type, window: W });
   } catch(e) { res.status(500).json({ error: String(e.message||e) }); }
 });
 
