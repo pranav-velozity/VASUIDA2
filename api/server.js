@@ -7708,6 +7708,7 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
       // ── Lines come from the client's rate card, not from code ──
       const tpl = db.prepare(`SELECT * FROM client_rate
         WHERE client_id=? AND active=1 AND invoice_type='VAS'
+          AND substr(service_code,1,4) NOT IN ('sea_','air_')
           AND service_code NOT LIKE '%_markup' ORDER BY sort_order, service_code`).all(_c);
 
       const lines = tpl.map((t, i) => {
@@ -7811,7 +7812,7 @@ app.get('/finance/prefill/:type/:week_start', authenticateRequest, requireRole([
       if (type === 'SEA') {
         const lines = containers.map((c, i) => ({
           sort_order: i,
-          description: `Container ${c.container_id||'—'}${_approved ? ` · ${_approved.carrier}${_approved.service ? ' ' + _approved.service : ''} · approved ${_approved.label}` : ''}`,
+          description: `Container ${c.container_id||'—'} · ${parseInt(String(c.size_ft || '').replace(/\D/g, ''), 10) === 20 ? '20ft' : '40ft'}${_approved ? ` · ${_approved.carrier}${_approved.service ? ' ' + _approved.service : ''} · approved ${_approved.label}` : ''}`,
           unit_label: c.size_ft ? `${c.size_ft}' HC` : '40\' HC',
           container_id: c.container_id || '',
           container_type: c.size_ft ? `${c.size_ft}' HC` : '40\' HC',
@@ -20466,6 +20467,17 @@ const QTY_SOURCES = ['applied_units', 'carton_delta', 'cartons_replaced', 'palle
     }
     db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta', 'rates_sea_split_v1', 1)`).run();
   } catch (e) { console.error('[rates:sea-split]', e.message); }
+})();
+// Dec 2026: on production the Safety Net, air PO labels and landside rows were still tagged VAS (seeded after the v3
+// pass ran), so the auto-drafted VAS invoice carried three lines that belong on SEA / AIR. Force the type, every client.
+(function rateTypesV4(){
+  try {
+    if (db.prepare(`SELECT 1 x FROM client_capability WHERE client_id='__meta' AND capability='rates_v4'`).get()) return;
+    const up = db.prepare(`UPDATE client_rate SET invoice_type=? WHERE service_code=? AND invoice_type<>?`);
+    const n = up.run('SEA', 'sea_safety_net', 'SEA').changes + up.run('SEA', 'sea_landside', 'SEA').changes + up.run('AIR', 'air_po_labels', 'AIR').changes;
+    db.prepare(`INSERT OR IGNORE INTO client_capability (client_id, capability, enabled) VALUES ('__meta', 'rates_v4', 1)`).run();
+    if (n) console.log(`[rates] v4: ${n} rate row(s) moved off the VAS invoice`);
+  } catch (e) { console.error('[rates:v4]', e.message); }
 })();
 (function rateTemplatesV2(){
   try {
