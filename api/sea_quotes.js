@@ -19,6 +19,7 @@
 // Go. Drop 3: hand-off into the week plan, the SEA invoice, the partner booking mail, /v1.
 module.exports = function seaQuotes(deps) {
   const { db, RULE, BI, consignments, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log } = deps; const L = log || console;
+  const SPINE = deps.spine || null;
   const crypto = require('crypto'); const WD = require('./workdays'); const ORIGIN = { holidays: false };
   const str = (v) => String(v == null ? '' : v).trim(); const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -177,6 +178,10 @@ module.exports = function seaQuotes(deps) {
     const t = now(); const total = weekTotal(d, a);
     db.prepare(`UPDATE sq_decision SET state = 'approved', plan_a = ?, plan_b = ?, approved_by = ?, approved_at = ?, approved_how = ?, approved_total = ?, updated_at = ? WHERE id = ?`).run(a.id, b ? b.id : null, who || null, t, how || 'client', total, t, d.id);
     L.log(`[sea] ${d.client_id} ${label(d)}: approved ${a.name}${b ? ' · B ' + b.name : ''} ${money(total)} by ${who || how}`);
+    try {   // spine: the week's sea option approved — by the client, VelOzity, or auto-chosen (auto = the B44 evidence)
+      if (SPINE) SPINE.emit('sea_option.approved', { type: 'week', id: d.week_start || d.anchor_date, week: d.week_start || d.anchor_date }, { client: d.client_id, source: how === 'auto' ? 'pulse' : (how === 'client' ? 'client' : 'person'), actor: who || how,
+        payload: { decision_id: d.id, carrier: a.name || null, transit_days: a.transit_days != null ? a.transit_days : null, cutoff: a.cutoff || a.cut_off || null, etd: a.etd || null, containers_20: d.containers_20 || 0, containers_40: d.containers_40 || 0, how, total } });
+    } catch (_) {}
     return { ok: true, plan_a: a.id, plan_b: b ? b.id : null, total };
   }
   const label = (d) => d.anchor_kind === 'week' ? isoWeek(d.anchor_date) : (d.booking_id || d.anchor_date);

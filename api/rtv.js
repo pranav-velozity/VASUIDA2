@@ -11,6 +11,7 @@
 'use strict';
 
 module.exports = function rtv(deps) {
+  const SPINE = deps.spine || null;
   const { db, OVG, BI, onStockChange, pulseFrom, recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log } = deps; const L = log || console;
   const crypto = require('crypto'); const PDFDocument = require('pdfkit'); const WD = require('./workdays');
   const str = (v) => String(v == null ? '' : v).trim(); const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
@@ -136,6 +137,7 @@ module.exports = function rtv(deps) {
       db.prepare(`UPDATE rtv_batch SET state = 'collected', collected_at = ?, collected_by = ?, collect_mode = ?, courier_ref = ?, courier_cost = ?, updated_at = ? WHERE id = ?`).run(day + 'T12:00:00.000Z', str(body.by) || who, mode, str(body.courier_ref) || null, num(body.courier_cost), t, b.id);
       db.prepare(`UPDATE records_rtv SET returned_at = ? WHERE rtv_batch_id = ? AND returned_at IS NULL`).run(day + 'T12:00:00.000Z', b.id); }
     if ('supplier_email' in body) db.prepare('UPDATE rtv_batch SET supplier_email = ? WHERE id = ?').run(str(body.supplier_email) || null, b.id);
+    try { if (SPINE) { const nb = batch(b.id); SPINE.emit(`rtv.${s}`, { type: 'batch', id: b.id, week: b.week_start || null }, { client: b.client_id, source: 'person', actor: who || null, event_at: s === 'collected' && nb && nb.collected_at ? nb.collected_at : undefined, payload: { ref: b.ref, supplier: b.supplier || null, units: nb && nb.units, cartons: nb && nb.cartons, labels: nb && nb.labels } }); } } catch (_) {}
     return { ok: true, batch: shape(batch(b.id), true) };
   }
 

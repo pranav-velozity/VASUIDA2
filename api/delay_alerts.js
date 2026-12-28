@@ -28,6 +28,7 @@
 
 module.exports = function delayAlerts(deps) {
   const { db, sendViaResend, reasons, logger } = deps;
+  const SPINE = deps.spine || null;
   const log = logger || console;
   const DAY = 86400000;
   const ymd = (v) => { const s = v == null ? '' : String(v); return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null; };
@@ -154,6 +155,7 @@ module.exports = function delayAlerts(deps) {
     }
     const info = db.prepare(`INSERT INTO delay_alert (client_id, consignment_uid, registered_at, trigger, promised, expected_before, expected, late_days, reason, short, state, due_at)
                              VALUES (@client, @uid, @at, @trigger, @promised, @before, @expected, @late, @reason, @short, @state, @due)`).run(rec);
+    try { if (SPINE) SPINE.emit('delay.registered', { type: 'consignment', id: uid, week: c.week_start || null }, { client: rec.client, source: 'system', actor: 'pinpoint', payload: { trigger, promised, expected: pos.expected, late_days: late, reason: rec.reason || null, short: rec.short || null } }); } catch (_) {}
     return { registered: true, id: info.lastInsertRowid, state: rec.state, late, expected: pos.expected, reason: rec.reason };
   }
 

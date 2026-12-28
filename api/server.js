@@ -379,6 +379,16 @@ function toISODate(v) {
 
 // --- DB setup ---
 const db = new Database(DB_FILE);
+// The event spine: every milestone, stamp and decision as an event (see spine.js). Writers emit beside their
+// own write; a failed emit never fails the caller. Commitments, agents and scorecards read from here.
+const SPINE = require('./spine')({ db, log: console });
+function spineActor(req) {
+  try {
+    const u = req && req.auth ? req.auth : {}; const t = (typeof tenancyResolve === 'function' && u.orgId) ? tenancyResolve(u.orgId, u.orgRole) : null;
+    const src = t && t.org_type === 'partner' ? 'partner' : (t && t.org_type === 'client' ? 'client' : (u.userId ? 'person' : 'system'));
+    return { source: src, actor: u.userId || null };
+  } catch (_) { return { source: 'person', actor: null }; }
+}
 db.exec('CREATE TABLE IF NOT EXISTS go_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, day TEXT NOT NULL, user_id TEXT, role TEXT, client_id TEXT, method TEXT, path TEXT, status INTEGER)');   // Drop B7: changes made from the phone, per client
 db.pragma('journal_mode = WAL');
 db.exec(`
@@ -2816,6 +2826,12 @@ app.post('/flow/week/:weekStart',
   })(existing, patch);
 
   flowWeekUpsert.run(facility, monday, JSON.stringify(merged), curClient());
+  try {   // spine: the week's sign-off ticks, on the transition to true only
+    const _a = spineActor(req);
+    for (const [flag, kind] of [['receivingComplete', 'week.receiving_complete'], ['vasComplete', 'week.vas_complete']]) {
+      if (merged[flag] === true && existing[flag] !== true) SPINE.emit(kind, { type: 'week', id: monday, week: monday }, { client: curClient(), source: _a.source, actor: _a.actor, payload: { facility } });
+    }
+  } catch (_) {}
 
   // Chunk 2 hook — if the patch touched intl_lanes, mirror any manual date
   // changes into lane_actual_dates and trigger recompute for downstream
@@ -6058,6 +6074,13 @@ function weekCountsFor(ws) {
   return { week_start: ws, week_end: we, planned, applied, applied_on_plan: onPlan, off_plan_units: applied - onPlan, off_plan: off,
            pos_planned: planPos.size, pos_applied: rows.filter(r => Number(r.n) > 0).length, pct: planned ? Math.round(applied / planned * 100) : null };
 }
+// The spine, read: events for the current client. Clients see their own; partners the same (no money in payloads).
+app.get('/spine/events', authenticateRequest, autoFilterResponse, auditLog('view_spine'), (req, res) => {
+  try {
+    const q = req.query || {};
+    res.json({ events: SPINE.list(curClient(), { kind: q.kind ? String(q.kind) : null, subject_type: q.subject_type ? String(q.subject_type) : null, subject_id: q.subject_id != null ? String(q.subject_id) : null, week_start: q.week ? String(q.week).slice(0, 10) : null, from: q.from || null, to: q.to || null, limit: q.limit }) });
+  } catch (e) { res.status(500).json({ error: String(e.message || e) }); }
+});
 app.get('/flow/week/:weekStart/counts', authenticateRequest, autoFilterResponse, auditLog('view_week_counts'), (req, res) => {
   try { const ws = String(req.params.weekStart || '').slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(ws)) return res.status(400).json({ error: 'bad week' }); res.json(weekCountsFor(ws)); }
   catch (e) { console.error('[week/counts]', e); res.status(500).json({ error: String(e.message || e) }); }
@@ -7064,6 +7087,13 @@ app.put('/plan/weeks/:mondayISO',
     VALUES(?, ?, datetime('now'), ?)
     ON CONFLICT(client_id, week_start) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at
   `).run(monday, JSON.stringify(arr), curClient());
+  try {   // spine: the plan as uploaded — the evaluator derives Final Plan lock, changes and additions from the sequence of these
+    const _pos = [...new Set(arr.map(r => String(r.po_number || '').trim()).filter(Boolean))];
+    const _units = arr.reduce((a, r) => a + (Number(r.target_qty) || 0), 0);
+    const _a = spineActor(req);
+    SPINE.emit('plan.uploaded', { type: 'week', id: monday, week: monday }, { client: curClient(), source: _a.source, actor: _a.actor,
+      payload: { rows: arr.length, pos: _pos.length, units: _units, po_list: _pos.slice(0, 1500), by: String(req.body && req.body.__by || '') || undefined } });
+  } catch (_) {}
   // Lane engine hook — ensure planned-date snapshots exist for every lane
   // (supplier, ticket, mode) in the uploaded plan. Non-fatal: snapshot
   // creation failures log but never break the plan save.
@@ -7452,6 +7482,14 @@ receivingRouter.put('/weeks/:ws',
   });
 
   tx(rows);
+  try {   // spine: one po.received per PO with a receipt time; dedupe on PO + that time so re-saves don't repeat it
+    const _a = spineActor(req);
+    for (const r of rows) {
+      if (!r.received_at_utc) continue;
+      SPINE.emit('po.received', { type: 'po', id: r.po_number, week: ws }, { client: curClient(), event_at: r.received_at_utc, source: _a.source, actor: _a.actor,
+        dedupe: `po.received:${ws}:${r.po_number}:${r.received_at_utc}`, payload: { supplier: r.supplier_name || null, facility: r.facility_name || null, cartons: r.cartons_received || 0, damaged: r.cartons_damaged || 0, noncompliant: r.cartons_noncompliant || 0, local: r.received_at_local || null } });
+    }
+  } catch (_) {}
   res.json({ ok: true, week_start: ws, rows: rows.length });
 });
 
@@ -12616,7 +12654,7 @@ const _pulseMeetings = require('./pulse_meetings')({ app, db, authenticateReques
 _pulseTasks.setMeetings(_pulseMeetings);
 
 const consignmentRoutes = require('./consignment_routes')({
-  express, db, authenticateRequest, requireRole, auditLog, curClient,
+  express, db, authenticateRequest, requireRole, auditLog, curClient, spine: SPINE, spineActor,
   // Transit Movements: client notifications go out through the same Resend sender as the
   // exception email, and only VelOzity staff may send them.
   requireInternalOrg, sendViaResend,
@@ -12627,13 +12665,13 @@ const _cgInternals = consignmentRoutes._internals || {};
 // Why a late movement is late, read from the carrier trail; and the mail that tells the client
 // the moment a delay is registered. Both read-only on the consignment; neither names the provider.
 const delayReasons = require('./delay_reasons')({ db });
-const delayAlerts = require('./delay_alerts')({ db, sendViaResend, reasons: delayReasons, logger: console });
+const delayAlerts = require('./delay_alerts')({ db, spine: SPINE, sendViaResend, reasons: delayReasons, logger: console });
 try { delayAlerts.setPulse({ FROM: _pulseTasks.FROM, recordOutbound: _pulseTasks.recordOutbound }); } catch (e) { console.warn('[delay-alerts] pulse link', e.message); }   // Drop A4: alerts go from Pulse's mailbox, replies thread back
 try { _cgInternals.setReasons(delayReasons); } catch (_) {}
 delayAlerts.mount(app, authenticateRequest, requireRole, auditLog, curClient);
 
 const t49Routes = require('./t49_routes')({
-  express, db, authenticateRequest, requireRole, auditLog, curClient,
+  express, db, authenticateRequest, requireRole, auditLog, curClient, spine: SPINE,
   refreshPlanned: _cgInternals.refreshPlanned,
   // after the plan moved on a carrier event: is the client now owed a delay note?
   onApplied: (uid, event) => { try { delayAlerts.register(uid, event); } catch (e) { console.warn('[delay-alerts] register:', e.message); } },
@@ -21028,7 +21066,7 @@ app.post('/products/status/email', authenticateRequest, requireClientOrInternal,
 // Per-client mail settings: who booking / exception / summary mail is from and goes to, per client. VelOzity-only routes.
 const clientMail = require('./client_mail')({ express, db, authenticateRequest, requireInternalOrg, requireRole, auditLog, writeOpLimiter, parseEmailList });
 app.use('/mail-settings', clientMail);
-const bookingRoutes = require('./booking_routes')({ express, db, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, t49: t49Routes._internals || null, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, clientRules: clientMail._internals.rules, getAnthropic, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } });
+const bookingRoutes = require('./booking_routes')({ express, db, spine: SPINE, authenticateRequest, requireRole, curClient, tenancyResolve, auditLog, writeOpLimiter, parseEmailList, sendViaResend, escHtml, log: console, t49: t49Routes._internals || null, rulesFor: (consignmentRoutes._internals || {}).rulesFor, mailFor: clientMail._internals.resolve, clientRules: clientMail._internals.rules, getAnthropic, consignments: consignmentRoutes._internals || {}, products, r2: { client: r2Client, bucket: R2_BUCKET, PutObjectCommand, GetObjectCommand: require('@aws-sdk/client-s3').GetObjectCommand, getSignedUrl } });
 app.use('/bookings', bookingRoutes);
 // the partner door to Operations (Kerry): /partner/ops/* — inside the partner allow-list prefix
 try {
@@ -21040,10 +21078,15 @@ try {
 } catch (e) { console.error('[partner ops] mount', e.message); }
 // ── Pinpoint Go (the phone): the decision queue per role, read-only — every yes goes through the routes above ──
 // Week invoices (Dec 2026): drafts the morning after sign-off, sent from the phone — nothing sends by itself
-let _weekInvoices = null; try { _weekInvoices = require('./week_invoices')({ db, internal: internalAuth, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, log: console }); _weekInvoices.mount(app); _weekInvoices.start(); } catch (e) { console.error('[week invoices] mount', e.message); }
-let _sea = null; try { _sea = require('./sea_quotes')({ db, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, consignments: consignmentRoutes._internals || {}, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _sea.mount(app); _sea.start(); } catch (e) { console.error('[sea] mount', e.message); }
-let _ovg = null; try { _ovg = require('./overages')({ db, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, overDelivery, toleranceFor: overDeliveryToleranceFor, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _ovg.mount(app); _ovg.start(); } catch (e) { console.error('[overages] mount', e.message); }
-let _rtv = null; try { if (_ovg) { _rtv = require('./rtv')({ db, OVG: _ovg, BI: bookingRoutes._internals, onStockChange: () => { try { _summaryCache.clear(); } catch (_) {} }, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _rtv.mount(app); _ovg.setReturns(_rtv); } } catch (e) { console.error('[rtv] mount', e.message); }
+let _weekInvoices = null; try { _weekInvoices = require('./week_invoices')({ db, spine: SPINE, internal: internalAuth, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, log: console }); _weekInvoices.mount(app); _weekInvoices.start(); } catch (e) { console.error('[week invoices] mount', e.message); }
+let _sea = null; try { _sea = require('./sea_quotes')({ db, spine: SPINE, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, consignments: consignmentRoutes._internals || {}, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _sea.mount(app); _sea.start(); } catch (e) { console.error('[sea] mount', e.message); }
+let _ovg = null; try { _ovg = require('./overages')({ db, spine: SPINE, RULE: bookingRoutes._internals.RULE, BI: bookingRoutes._internals, overDelivery, toleranceFor: overDeliveryToleranceFor, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _ovg.mount(app); _ovg.start(); } catch (e) { console.error('[overages] mount', e.message); }
+let _rtv = null; try { if (_ovg) { _rtv = require('./rtv')({ db, spine: SPINE, OVG: _ovg, BI: bookingRoutes._internals, onStockChange: () => { try { _summaryCache.clear(); } catch (_) {} }, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log: console }); _rtv.mount(app); _ovg.setReturns(_rtv); } } catch (e) { console.error('[rtv] mount', e.message); }
+
+// The commitment engine: KPI and obligation clocks over the spine, monthly scorecard, level 0 = measure only.
+// The agency registry: what Pulse may decide on its own, per client and decision category (propose · tell · decide), receipts, lessons.
+let _agency = null; try { _agency = require('./agency')({ db, authenticateRequest, requireRole, requireInternalOrg, curClient, writeOpLimiter, log: console }); _agency.mount(app); } catch (e) { console.error('[agency] mount', e.message); }
+let _cmt = null; try { _cmt = require('./commitments')({ db, spine: SPINE, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, curClient, writeOpLimiter, log: console }); _cmt.mount(app); } catch (e) { console.error('[commitments] mount', e.message); }
 let _go = null; try { _go = require('./pinpoint_go')({ db, authenticateRequest, tenancyResolve, BI: bookingRoutes._internals, weekInvoices: _weekInvoices, sea: _sea, overages: _ovg, rtv: _rtv }); _go.mount(app); } catch (e) { console.error('[go] mount', e.message); }
 // Drop B: the phone is told when something lands on its queue (Web Push; VAPID_* on Render)
 let _goPush = null; try { if (_go) { _goPush = require('./go_push')({ db, authenticateRequest, go: _go, log: console }); _goPush.mount(app); _goPush.start(); } } catch (e) { console.error('[go push] mount', e.message); }

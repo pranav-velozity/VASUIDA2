@@ -19,7 +19,7 @@
    Internals: ensure(client, b) creates the checklist; summary(client, bookingId) → counts for timelines  */
 'use strict';
 
-module.exports = function ({ express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan, getAnthropic, ops, who, RULE }) {
+module.exports = function ({ spine, express, db, authenticateRequest, requireBookings, requireInternal, writeOpLimiter, auditLog, curClient, log, r2, mail, mailCfg, makeToken, appBase, apiBase, pageShell, esc, addrLine, event, load, forClient, datedPlan, getAnthropic, ops, who, RULE }) {
   const multer = require('multer');
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
   db.exec(`
@@ -35,6 +35,9 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
   `);
   const str = (v) => (v === null || v === undefined) ? '' : String(v).trim();
   const now = () => new Date().toISOString();
+  const SPINE = spine || null;
+  // spine: document.uploaded / waived / accepted / missing on the document, with its booking, key and owner
+  function docEvent(client, doc, status, owner, actor) { try { if (SPINE && doc) SPINE.emit(`document.${status}`, { type: 'document', id: doc.id }, { client, source: owner === 'supplier' ? 'vendor' : (owner === 'partner' ? 'partner' : 'person'), actor: actor || owner || null, payload: { booking_id: doc.booking_id, doc_key: doc.doc_key, label: doc.label || null, pickup_id: doc.pickup_id || null, due: doc.due_date || doc.due || null } }); } catch (_) {} }
   const id = (p) => p + '_' + require('crypto').randomBytes(8).toString('hex');
 
   // ── which documents, by what is moving ──
@@ -99,6 +102,7 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     if (!r2ok()) return { error: 'Document storage is not configured on the server (R2).' };
     const ext = (file.originalname.match(/\.[a-z0-9]{2,5}$/i) || [''])[0].toLowerCase(); const key = `bookings/${client}/${doc.booking_id}/${doc.pickup_id || 'all'}/${doc.doc_key}_${Date.now()}${ext}`;
     await put(key, file.buffer, file.mimetype);
+    docEvent(client, doc, 'uploaded', /^(supplier|partner)$/.test(String(by || '')) ? String(by) : 'internal', by);
     db.prepare(`UPDATE booking_document SET status = 'uploaded', file_key = ?, file_name = ?, size = ?, content_type = ?, uploaded_at = ?, uploaded_by = ?, accepted_at = NULL, accepted_by = NULL, waived_at = NULL, waived_by = NULL, waived_reason = NULL, updated_at = ? WHERE id = ?`).run(key, str(file.originalname).slice(0, 200), file.size, file.mimetype, now(), by, now(), doc.id);
     return { ok: true, key };
   }
@@ -164,6 +168,7 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     if (doc.status !== 'missing') return back(res, path, look.tok.token, 'err=' + encodeURIComponent('That document is already in.'));
     const reason = str(req.body.reason).slice(0, 160) || 'not applicable'; const t = now();
     db.prepare(`UPDATE booking_document SET status = 'waived', waived_at = ?, waived_by = ?, waived_reason = ?, updated_at = ? WHERE id = ?`).run(t, owner, reason, t, doc.id);
+    docEvent(look.b.client_id, doc, 'waived', owner);
     event(look.b.client_id, look.b.id, { user: null, role: owner }, look.b.status, look.b.status, `${doc.label}${doc.supplier_name ? ' (' + doc.supplier_name + ')' : ''} marked not applicable by the ${owner}: ${reason}`);
     const cfg = mailCfg(look.b.client_id); if (cfg.internal_to) mail(cfg.internal_to, `${look.b.ref}: ${doc.label} marked not applicable by the ${owner}`, pageShellMail(`${look.b.ref} — ${doc.label}`, `<p style="font-size:13px;">${esc(doc.supplier_name || (owner === 'partner' ? 'The partner' : 'The supplier'))} says <b>${esc(doc.label)}</b> does not apply: "${esc(reason)}". Reset it on the booking if you disagree.</p><p><a href="${esc(appBase() + '/#bookings/' + look.b.id)}" style="color:#990033;font-weight:600;">Open the booking</a></p>`), `${look.b.ref}: ${doc.label} marked not applicable by the ${owner}: ${reason}`, look.b.client_id).catch(() => {});
     back(res, path, look.tok.token, 'ok=na');
@@ -242,6 +247,7 @@ module.exports = function ({ express, db, authenticateRequest, requireBookings, 
     if (status === 'waived') db.prepare(`UPDATE booking_document SET status = 'waived', waived_at = ?, waived_by = ?, waived_reason = ?, updated_at = ? WHERE id = ?`).run(t, u, str(req.body && req.body.reason).slice(0, 300) || null, t, doc.id);
     else if (status === 'accepted') { if (doc.status !== 'uploaded' && doc.status !== 'accepted') return res.status(409).json({ error: 'nothing uploaded' }); db.prepare(`UPDATE booking_document SET status = 'accepted', accepted_at = ?, accepted_by = ?, updated_at = ? WHERE id = ?`).run(t, u, t, doc.id); }
     else db.prepare(`UPDATE booking_document SET status = 'missing', waived_at = NULL, waived_by = NULL, waived_reason = NULL, accepted_at = NULL, accepted_by = NULL, updated_at = ? WHERE id = ?`).run(t, doc.id);
+    docEvent(client, doc, status, 'internal', u);
     event(client, b.id, { user: u, role: 'internal' }, b.status, b.status, `${doc.label}${doc.supplier_name ? ' (' + doc.supplier_name + ')' : ''} ${status === 'waived' ? 'waived' + (req.body && req.body.reason ? ': ' + str(req.body.reason) : '') : status === 'accepted' ? 'accepted' : 'needed again'}`);
     res.json({ ok: true, summary: summary(client, b.id) });
   };

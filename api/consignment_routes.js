@@ -35,6 +35,7 @@ const WORKDAYS = require('./workdays');
 
 module.exports = function mountConsignments(deps) {
   const { express, db, authenticateRequest, requireRole, auditLog, curClient } = deps;
+  const SPINE = deps.spine || null, spineActor = deps.spineActor || (() => ({ source: 'person', actor: null }));
   const __sc = () => { try { return curClient(); } catch (_) { return null; } };   // tenant clause for week-keyed reads
   // Optional, passed by server.js. Absent, the notify route fails closed rather than open.
   const { requireInternalOrg, sendViaResend } = deps;
@@ -845,6 +846,12 @@ module.exports = function mountConsignments(deps) {
         });
       }
 
+      try {   // spine: a person confirmed (or amended, or cleared) a milestone — event_at is the milestone date, logged_at now
+        if (SPINE) { const _a = spineActor(req);
+          if (b.clear) SPINE.emit(`consignment.${stage}.cleared`, { type: 'consignment', id: uid, week: c.week_start || null }, { client: curClient(), source: _a.source, actor: _a.actor });
+          else { const actual = (String(b.actual_at || '').trim() || planned[stage]).slice(0, 10);
+            SPINE.emit(`consignment.${stage}`, { type: 'consignment', id: uid, week: c.week_start || null }, { client: curClient(), event_at: actual, source: _a.source, actor: _a.actor, dedupe: `consignment.${stage}:${uid}:${actual}`, payload: { mode: c.mode || null, amended: !!String(b.actual_at || '').trim(), note: b.note || null } }); } }
+      } catch (_) {}
       // A real departure or arrival moves everything downstream that nobody has spoken for.
       refreshPlanned(uid);
       const row = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ?').get(uid);

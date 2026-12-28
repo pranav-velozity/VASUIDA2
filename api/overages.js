@@ -21,6 +21,7 @@
 'use strict';
 
 module.exports = function overages(deps) {
+  const SPINE = deps.spine || null;
   const { db, RULE, BI, overDelivery, toleranceFor, pulseFrom, recordOutbound, sendViaResend, parseEmailList, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, log } = deps; const L = log || console;
   const crypto = require('crypto');
   const str = (v) => String(v == null ? '' : v).trim(); const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
@@ -195,6 +196,7 @@ module.exports = function overages(deps) {
         done.push(oid); }
     });
     tx(); try { if (RTV) RTV.sync(client); } catch (e) { L.warn('[overages] rtv sync ' + e.message); }
+    try { if (SPINE) for (const oid of done) { const r = row(oid); SPINE.emit(`overage.${d === 'open' ? 'reopened' : d}`, { type: 'overage', id: oid, week: r && r.week_start || null }, { client, source: how === 'pulse' ? 'pulse' : (how === 'go' ? 'client' : (how === 'client' ? 'client' : 'person')), actor: who || how || null, payload: { po: r && r.po, sku: r && r.sku, supplier: r && r.supplier, over: r && r.over, value: r && r.value, how } }); } } catch (_) {}
     return { ok: true, decided: done, closed, missing, locked, state: d };
   }
   // Pulse's verdicts applied to every open line of the week
@@ -206,7 +208,7 @@ module.exports = function overages(deps) {
   // Friday 10:00: whatever is still open is accepted by default
   function closeDue() {
     const t = now(); const due = db.prepare(`SELECT id, client_id FROM overage WHERE state = 'open' AND decide_by <= ?`).all(sydNowStr()); const by = {};
-    for (const r of due) { db.prepare(`UPDATE overage SET state = 'accepted', decided_by = 'pinpoint', decided_at = ?, decided_how = 'default', decided_note = 'no decision by the deadline', updated_at = ? WHERE id = ?`).run(t, t, r.id); by[r.client_id] = (by[r.client_id] || 0) + 1; }
+    for (const r of due) { db.prepare(`UPDATE overage SET state = 'accepted', decided_by = 'pinpoint', decided_at = ?, decided_how = 'default', decided_note = 'no decision by the deadline', updated_at = ? WHERE id = ?`).run(t, t, r.id); try { if (SPINE) SPINE.emit('overage.accepted', { type: 'overage', id: r.id, week: r.week_start || null }, { client: r.client_id, source: 'system', actor: 'pinpoint', payload: { po: r.po, sku: r.sku, supplier: r.supplier, over: r.over, value: r.value, how: 'default' } }); } catch (_) {} by[r.client_id] = (by[r.client_id] || 0) + 1; }
     try { if (RTV) for (const c of Object.keys(by)) RTV.sync(c); } catch (e) { L.warn('[overages] rtv sync ' + e.message); }
     return by;
   }
