@@ -77,12 +77,14 @@ module.exports = function agency(deps) {
     return { id: info.lastInsertRowid, level: lvl };
   }
   let _executor = null; const setExecutor = (fn) => { _executor = fn; };
+  let _onReject = null; const setRejectHook = (fn) => { _onReject = fn; };
   async function decideReceipt(client, id, status, by, note) {
     const r = db.prepare('SELECT * FROM pulse_receipt WHERE id = ? AND client_id = ?').get(id, client); if (!r) return { error: 'not_found' };
     if (!['accepted', 'edited', 'rejected', 'undone'].includes(status)) return { error: 'status' };
     if (r.status !== 'proposed' && (status === 'accepted' || status === 'edited' || status === 'rejected')) return { error: 'not_proposed', message: `Receipt is ${r.status}.` };
     db.prepare('UPDATE pulse_receipt SET status = ?, decided_by = ?, decided_at = ?, note = ? WHERE id = ?').run(status, by || null, now(), note ? str(note).slice(0, 1000) : null, id);
     if ((status === 'edited' || status === 'rejected') && note) lesson(client, { category: r.category, key: null, text: note, receipt_id: id, by });
+    if (status === 'rejected' && _onReject) { try { _onReject(client, r); } catch (_) {} }
     let executed = null;
     if ((status === 'accepted' || status === 'edited') && _executor) { let ex = null; try { ex = r.used ? (JSON.parse(r.used) || {}).exec : null; } catch (_) {} if (ex) { try { executed = await _executor(client, ex, r); db.prepare(`UPDATE pulse_receipt SET status = 'done' WHERE id = ?`).run(id); } catch (e) { executed = { error: e.message }; db.prepare(`UPDATE pulse_receipt SET note = COALESCE(note, '') || ' · failed: ' || ? WHERE id = ?`).run(e.message, id); } } }
     return { ok: true, id, status: executed && !executed.error ? 'done' : status, executed };
@@ -108,5 +110,5 @@ module.exports = function agency(deps) {
     app.post('/pulse/lessons', ...admin, writeOpLimiter, (req, res) => { const b = req.body || {}; if (!str(b.text)) return res.status(400).json({ error: 'text' }); res.json(lesson(curClient(), { category: str(b.category) || '*', key: b.key, text: b.text, by: req.auth && req.auth.userId })); });
     app.delete('/pulse/lessons/:id', ...admin, writeOpLimiter, (req, res) => { db.prepare('UPDATE pulse_lesson SET active = 0 WHERE id = ? AND client_id = ?').run(Number(req.params.id), curClient()); res.json({ ok: true }); });
   }
-  return { mount, CATEGORIES, NEVER, levels, setLevel, levelOf, receipt, decideReceipt, lesson, lessonsFor, setExecutor, proposed, cards };
+  return { mount, CATEGORIES, NEVER, levels, setLevel, levelOf, receipt, decideReceipt, lesson, lessonsFor, setExecutor, setRejectHook, proposed, cards };
 };

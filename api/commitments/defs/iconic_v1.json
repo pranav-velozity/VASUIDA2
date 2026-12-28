@@ -1166,13 +1166,16 @@
       "obligor": "client",
       "subject": "month",
       "shape": "interval",
-      "measure": null,
+      "measure": {
+        "kind": "scorecard_signoff",
+        "business_days": 10
+      },
       "lapses": [],
       "charge": {
         "rule": "deemed accepted"
       },
-      "capture": "scorecard",
-      "capture_note": "Issued with the scorecard (Drop 4)."
+      "capture": "live",
+      "capture_note": "Issued on the 1st business day; signed on Pinpoint or deemed after 10 bd."
     },
     {
       "key": "B56",
