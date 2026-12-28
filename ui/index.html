@@ -2579,11 +2579,13 @@ function inWeekByCompletedAt(r, ws){
   async function setWeek(ws){
     state.weekStart=ws; $('#week-start').value=ws;
     const weDate=new Date(ws); weDate.setDate(weDate.getDate() + 6); const we=iso(weDate);
-const [plan, summary, receiving] = await Promise.all([
+const [plan, summary, receiving, _counts] = await Promise.all([
   fetchPlan(ws),
   fetchSummary(ws, we, 'complete'),
-  fetchReceiving(ws)
+  fetchReceiving(ws),
+  api(`/flow/week/${ws}/counts`).catch(() => null)
 ]);
+window._weekCounts = (_counts && _counts.week_start === ws) ? _counts : null;   // the server's applied count; Insights and Pulse read the same object
 state.plan = Array.isArray(plan) ? plan : [];
 // Always extract facility from plan rows — plan data is authoritative
 const planFac = (state.plan || []).map(p => String(p.facility_name || p.facility || '').trim()).find(Boolean);
@@ -4517,7 +4519,9 @@ async function renderOpsInsights(view){
 
     const totalPlanned = Array.from(poDerived.values()).reduce((a,x)=>a+(x.planned||0),0);
     const totalReceived = Array.from(poDerived.values()).reduce((a,x)=>a+(x.received||0),0);
-    const totalApplied = Array.from(poDerived.values()).reduce((a,x)=>a+(x.applied||0),0);
+    const _wc = (window._weekCounts && window._weekCounts.week_start === ((typeof state !== 'undefined' && state.weekStart) || '')) ? window._weekCounts : null;   // one number everywhere: the server's count of complete UIDs in the week
+    const totalApplied = _wc ? _wc.applied : Array.from(poDerived.values()).reduce((a,x)=>a+(x.applied||0),0);
+    const offPlanNote = _wc && _wc.off_plan_units ? `${fmt(_wc.off_plan_units)} on ${_wc.off_plan.length} PO${_wc.off_plan.length === 1 ? '' : 's'} not on this week's plan (${_wc.off_plan.slice(0, 3).map(o => o.po + (o.plan_week ? ' · W' + (function(d){ var t=new Date(Date.UTC(+d.slice(0,4),+d.slice(5,7)-1,+d.slice(8,10))); var dn=t.getUTCDay()||7; t.setUTCDate(t.getUTCDate()+4-dn); return Math.ceil(((t-Date.UTC(t.getUTCFullYear(),0,1))/86400000+1)/7); })(o.plan_week) : '')).join(', ')}${_wc.off_plan.length > 3 ? ', …' : ''})` : '';
     const remaining = Math.max(0, totalPlanned - totalApplied);
     const pct = totalPlanned>0 ? Math.round(100*totalApplied/totalPlanned) : 0;
 
@@ -4634,6 +4638,7 @@ async function renderOpsInsights(view){
             ${barRow('Applied', totalApplied, totalPlanned, 'var(--ops-green)')}
             ${barRow('Received (approx)', totalReceived, totalPlanned, 'var(--ops-yellow)')}
           </div>
+          ${offPlanNote ? `<div class="mt-2 text-[11px] text-gray-500">Includes ${offPlanNote}.</div>` : ''}
 
           <div class="mt-3 text-[11px] text-gray-500">
             Use <b>Supplier/Facility</b> for details; this view focuses on the “what to look at first”.
