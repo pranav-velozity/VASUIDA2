@@ -296,6 +296,14 @@ module.exports = function commitments(deps) {
     return { status: ok ? 'met' : 'missed', value: bd, unit: 'bd', target: def.measure.business_days, due_at: dl, closed_at: fb.opened_at, evidence: [d.id], detail: { case: fb.ref, delivered: d.event_at, raised: fb.opened_at }, charge }; };
   M.dispute_window = (client, def, ws, c) => { if (c.kind !== 'dispute') return null; const inv = c.meta && c.meta.invoice_date ? String(c.meta.invoice_date).slice(0, 10) : null; if (!inv) return { status: 'unmeasured', evidence: [], detail: { ref: c.ref, note: 'no invoice date on the dispute' } };
     const days = CAL.calendarDays(inv, c.opened_at.slice(0, 10)); const ok = days <= def.measure.days; return { status: ok ? 'met' : 'missed', value: days, unit: 'days', target: def.measure.days, closed_at: c.opened_at, evidence: [], detail: { ref: c.ref, invoice_date: inv }, reason: ok ? undefined : `raised ${days} days after the invoice — deemed accepted` }; };
+  // Part B: the monthly scorecard signed off within 10 business days of issue — deemed accepted after that (B55); one obs per period, keyed to the month's last plan week
+  M.scorecard_signoff = (client, def, period) => {
+    const m = db.prepare('SELECT status, issued_at, due_at, signed_at FROM commitment_month WHERE client_id = ? AND period = ?').get(client, period); if (!m || !m.issued_at) return null;
+    const bd = def.measure.business_days || 10; const dl = m.due_at || CAL.instant(CAL.addWorkdays(CAL.local(m.issued_at, 'syd').day, bd, 'syd'), '17:00', 'syd'); const e = evLast(client, m.status === 'deemed' ? 'scorecard.deemed' : 'scorecard.signed', 'month', period); const iss = evLast(client, 'scorecard.issued', 'month', period);
+    if (m.status === 'issued') return { status: NOW() <= new Date(dl) ? 'open' : 'missed', due_at: dl, target: bd, unit: 'bd', evidence: iss ? [iss.id] : [], detail: { issued_at: m.issued_at, note: 'awaiting sign-off' } };
+    const took = m.signed_at ? CAL.workdaysBetween(CAL.local(m.issued_at, 'syd').day, CAL.local(m.signed_at, 'syd').day, 'syd') : null;
+    return { status: m.status === 'deemed' ? 'missed' : (took <= bd ? 'met' : 'missed'), value: took, unit: 'bd', target: bd, due_at: dl, closed_at: m.signed_at, evidence: [iss && iss.id, e && e.id].filter(Boolean), detail: { status: m.status, note: m.status === 'deemed' ? 'deemed accepted — no sign-off' : 'signed' } };
+  };
   // Part B: held stock decided within 3 business days of detection
   M.overage_decision = (client, def, ws, o) => {
     const dl = CAL.instant(CAL.addWorkdays(CAL.local(o.detected_at, 'syd').day, def.measure.max_business_days, 'syd'), '17:00', 'syd');
@@ -348,13 +356,18 @@ module.exports = function commitments(deps) {
     }
     return { week: ws, evaluated: n, breaches: [...breaches.keys()] };
   }
+  // definitions whose subject is the month itself (B55): one obs per period, keyed to the month's last plan week
+  function monthSubjects(client, period) {
+    const D = defsFor(client); if (!D.version) return; const last = db.prepare('SELECT MAX(week_start) w FROM commitment_obs WHERE client_id = ? AND period = ?').get(client, period); const ws = last && last.w; if (!ws) return;
+    for (const def of D.defs.filter(d => d.subject === 'month' && d.measure)) { const m = M[def.measure.kind]; if (!m) continue; try { const o = m(client, def, period); if (o) obs(client, D.version, def, 'month', period, ws, o); } catch (e) { L.warn('[commitments] month ' + def.key + ': ' + e.message); } }
+  }
   function evaluate(client, opts) {
     const o = opts || {}; ASOF = o.as_of ? String(o.as_of) : null; try { return evaluateInner(client, o); } finally { ASOF = null; }
   }
   function evaluateInner(client, o) {
     const today = CAL.ymd(NOW()); const from = o.from || CAL.addDays(mondayOf(today), -7 * 8), to = o.to || CAL.addDays(mondayOf(today), 7 * 5);
     const weeks = weeksWithPlan(client, from, to); const out = []; for (const ws of weeks) out.push(evaluateWeek(client, ws));
-    for (const p of new Set(weeks.map(periodOf))) rollMonth(client, p);
+    for (const p of new Set(weeks.map(periodOf))) { monthSubjects(client, p); rollMonth(client, p); }
     return { client, from, to, weeks: out };
   }
 
@@ -374,6 +387,10 @@ module.exports = function commitments(deps) {
   }
   function rollMonth(client, period) {
     const D = defsFor(client); if (!D.version) return null; const S = D.settings || {};
+    // a signed or deemed month is closed: what was signed is what stands (the credit note was cut from it)
+    const prior = db.prepare('SELECT status, data FROM commitment_month WHERE client_id = ? AND period = ?').get(client, period);
+    if (prior && (prior.status === 'signed' || prior.status === 'deemed')) return { ...JSON.parse(prior.data), status: prior.status };
+    const keep = (() => { try { const d = prior ? JSON.parse(prior.data) : {}; return d.credit_note ? { credit_note: d.credit_note } : {}; } catch (_) { return {}; } })();
     const rows = db.prepare(`SELECT * FROM commitment_obs WHERE client_id = ? AND version = ? AND period = ?`).all(client, D.version, period);
     const by = new Map(); for (const r of rows) { if (!by.has(r.def_key)) by.set(r.def_key, []); by.get(r.def_key).push(r); }
     const base = creditBase(client, period); const items = []; let credits = 0, missedA = 0; const charges = [];
@@ -390,11 +407,11 @@ module.exports = function commitments(deps) {
     }
     const cap = S.credit_cap_pct || 15; const creditPct = Math.min(cap, credits);
     const data = { period, version: D.version, base, credit_pct: creditPct, credit_usd: Math.round(base.usd * creditPct) / 100, kpis_missed: missedA, cap_pct: cap,
-      charges, charges_usd: Math.round(charges.reduce((a, c) => a + (num(c.usd) || 0), 0) * 100) / 100, items, level: level(client), computed_at: now() };
+      charges, charges_usd: Math.round(charges.reduce((a, c) => a + (num(c.usd) || 0), 0) * 100) / 100, items, level: level(client), computed_at: now(), ...keep };
     db.prepare(`INSERT INTO commitment_month (client_id, period, version, status, data, computed_at) VALUES (?,?,?,'draft',?,?) ON CONFLICT(client_id, period) DO UPDATE SET version = excluded.version, data = excluded.data, computed_at = excluded.computed_at`).run(client, period, D.version, JSON.stringify(data), now());
     return data;
   }
-  const month = (client, period) => { const r = db.prepare('SELECT * FROM commitment_month WHERE client_id = ? AND period = ?').get(client, period); return r ? { ...JSON.parse(r.data), status: r.status, issued_at: r.issued_at, signed_at: r.signed_at } : null; };
+  const month = (client, period) => { const r = db.prepare('SELECT * FROM commitment_month WHERE client_id = ? AND period = ?').get(client, period); return r ? { ...JSON.parse(r.data), status: r.status, issued_at: r.issued_at, due_at: r.due_at || null, signed_at: r.signed_at, signed_by: r.signed_by || null } : null; };
 
   // ═══ clocks (what the page shows) ═══
   function clocks(client, ws, opts) {

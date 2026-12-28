@@ -42,6 +42,7 @@ module.exports = function agents(deps) {
       case 'escalate': return await escalation.execute(client, ex);
       case 'event': { spine.emit(ex.event, { type: ex.subject_type, id: ex.subject_id, week: ex.week || null }, { client, source: 'pulse', actor: 'pinpoint', payload: ex.payload || null }); return { ok: true }; }
       case 'case': { return cases.open(client, ex.body, { user: 'pulse', org: 'internal', source: 'pulse' }); }
+      case 'settle_charges': case 'scorecard_issue': case 'credit_note': return _settle ? await _settle.execute(client, ex) : { error: 'no_settlement' };
       default: return { error: 'unknown_exec' };
     }
   }
@@ -130,15 +131,17 @@ module.exports = function agents(deps) {
   }
 
   // ═══ the scheduler ═══
+  let _settle = null; const setSettle = (s) => { _settle = s; };
+  const scorecardAgent = async (client, t) => _settle ? _settle.tick(client, t.toISOString()) : { skipped: 'no_settlement' };
   async function run(opts) {
     const t = opts && opts.as_of ? new Date(opts.as_of) : new Date(); const only = opts && opts.client ? [String(opts.client).toUpperCase()] : clients(); const out = {};
     for (const client of only) {
       out[client] = {};
-      for (const [name, fn] of [['plan', planAgent], ['vendor', vendorAgent], ['transit', transitAgent]]) { if (opts && opts.agent && opts.agent !== name) continue; try { out[client][name] = await fn(client, t); } catch (e) { out[client][name] = { error: e.message }; L.warn(`[agents] ${name} ${client}: ${e.message}`); } }
+      for (const [name, fn] of [['plan', planAgent], ['vendor', vendorAgent], ['transit', transitAgent], ['scorecard', scorecardAgent]]) { if (opts && opts.agent && opts.agent !== name) continue; try { out[client][name] = await fn(client, t); } catch (e) { out[client][name] = { error: e.message }; L.warn(`[agents] ${name} ${client}: ${e.message}`); } }
     }
     try { out.escalation = await escalation.tick(opts && opts.as_of); } catch (e) { out.escalation = { error: e.message }; }
     return out;
   }
   let timer = null; function start() { if (process.env.AGENTS_TIMER === 'off') return; timer = setInterval(() => run().catch(() => {}), 10 * 60 * 1000); timer.unref(); }
-  return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent };
+  return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent, setSettle };
 };

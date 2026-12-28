@@ -35,7 +35,7 @@
       .cmt-root{padding:20px 28px 40px;color:${C.ink};font-family:inherit;display:flex;flex-direction:column;gap:16px;max-width:1480px;margin:0 auto}
       .cmt-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
       .cmt-h1{font-size:22px;font-weight:800;letter-spacing:-.02em}.cmt-sub{font-size:12.5px;color:${C.mute};margin-top:3px}
-      .cmt-chip{display:inline-block;background:${C.ground};font-size:11.5px;font-weight:700;padding:5px 12px;border-radius:999px;white-space:nowrap}.cmt-chip.amber{background:${C.amber}}.cmt-chip.ink{background:${C.ink};color:#fff}
+      .cmt-chip{display:inline-block;background:${C.ground};font-size:11.5px;font-weight:700;padding:5px 12px;border-radius:999px;white-space:nowrap}.cmt-chip.mint{background:${C.lime};color:#1f3d2b}.cmt-chip.amber{background:${C.amber}}.cmt-chip.ink{background:${C.ink};color:#fff}
       .cmt-tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
       .cmt-tile{background:#fff;border:.5px solid ${C.line};border-radius:16px;padding:14px 16px;display:flex;align-items:center;gap:12px}.cmt-tile b{font-size:24px;font-weight:800;letter-spacing:-.02em;display:block;line-height:1}.cmt-tile small{font-size:11.5px;color:${C.mute}}
       .cmt-gi{width:30px;height:30px;border-radius:9px;flex:none;display:inline-flex;align-items:center;justify-content:center;position:relative;box-shadow:0 4px 10px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.45),inset 0 -2px 4px rgba(0,0,0,.22);color:#fff}.cmt-gi::before{content:'';position:absolute;inset:1px;border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 55%);pointer-events:none}
@@ -59,7 +59,7 @@
     `; document.head.appendChild(s);
   }
 
-  const S = { week: null, month: null, tab: 'clocks', clocks: null, score: null, defs: null, foldUn: false, ready: null, inc: null, incForm: null, readyOpen: null, busy: null, props: null, cases: null, caseForm: null, respondTo: null };
+  const S = { week: null, month: null, tab: 'clocks', clocks: null, score: null, settle: null, defs: null, foldUn: false, ready: null, inc: null, incForm: null, readyOpen: null, busy: null, props: null, cases: null, caseForm: null, respondTo: null };
   const internal = () => !!window.pinpointIsInternal && !window.pinpointIsPartner;
   async function load() {
     if (!S.week) S.week = mondayOf(new Date()); if (!S.month) S.month = S.week.slice(0, 7);
@@ -67,7 +67,7 @@
     if (S.tab === 'clocks') { S.clocks = await req(`/commitments/clocks?week=${S.week}`);
       if (internal() || window.pinpointIsPartner) { S.ready = await req(`/readiness?week=${S.week}`).catch(() => null); S.inc = await req(`/incidents?week=${S.week}`).catch(() => null); S.props = internal() ? await req('/pulse/proposals').catch(() => null) : null; }
       S.cases = await req(`/cases?status=open`).catch(() => null); }
-    else S.score = await req(`/commitments/scorecard?month=${S.month}`);
+    else { S.score = await req(`/commitments/scorecard?month=${S.month}`); S.settle = internal() ? await req(`/commitments/settlement?month=${S.month}`).catch(() => null) : null; }
   }
   function page() {
     let sec = el('page-commitments'); if (!sec) { sec = document.createElement('section'); sec.id = 'page-commitments'; sec.className = 'hidden'; document.body.appendChild(sec); }
@@ -162,12 +162,28 @@
     const pill = (r) => `<span class="cmt-pill ${r}">${r === 'missed' ? 'missed' : r === 'met' ? 'met' : r === 'open' ? 'running' : 'no capture'}</span>`;
     const line = (i) => `<div class="cmt-row"><span></span><span class="k">${esc(i.key)}</span><span class="l">${esc(i.label)}${i.lapsed_by.length ? ` <span class="s">· lapsed by ${esc(i.lapsed_by.join(', '))}</span>` : ''}</span><span class="v">${i.pct != null ? `${nf(i.pct)}% <span class="s">· target ${nf(i.target)}%</span>` : ''}</span><span class="d s">${i.counts.met + i.counts.missed + i.counts.lapsed ? `${nf(i.counts.met)} met · ${nf(i.counts.missed)} missed${i.counts.lapsed ? ` · ${nf(i.counts.lapsed)} lapsed` : ''}` : (i.counts.open ? `${nf(i.counts.open)} running` : '')}</span><span class="r">${pill(i.result)}${internal() && i.credit_pct ? ` <span class="cmt-pill missed">−${i.credit_pct}%</span>` : ''}</span></div>`;
     const money = internal() ? `<div class="cmt-money">
-        <div class="cmt-tile">${gi('x', 'rose')}<div><b>${m.credit_pct}% · ${usd(m.credit_usd)}</b><small>credit this month would be · ${m.kpis_missed} KPI${m.kpis_missed === 1 ? '' : 's'} missed, cap ${m.cap_pct}% · base ${usd(m.base.usd)} (${m.base.basis === 'container_lines' ? 'container lines stand in for the set price' : 'set-price lines'})</small></div></div>
+        <div class="cmt-tile">${gi('x', 'rose')}<div><b>${m.credit_pct}% · ${usd(m.credit_usd)}</b><small>${m.status === 'signed' || m.status === 'deemed' ? (m.credit_note ? 'credited · ' + esc(m.credit_note.ref) : 'credit on this closed month') : 'credit this month would be'} · ${m.kpis_missed} KPI${m.kpis_missed === 1 ? '' : 's'} missed, cap ${m.cap_pct}% · base ${usd(m.base.usd)} (${m.base.basis === 'container_lines' ? 'container lines stand in for the set price' : 'set-price lines'})</small></div></div>
         <div class="cmt-tile">${gi('hand', 'ink')}<div><b>${usd(m.charges_usd)}</b><small>Part B charges with evidence · ${m.charges.length} line${m.charges.length === 1 ? '' : 's'}</small></div></div>
         <div class="cmt-tile">${gi('dot', 'faint')}<div><b>Level ${m.level}</b><small>${['measure only — nothing reaches an invoice', 'propose — drafted and held for an admin', 'commit — credit notes and charges go to invoices'][m.level] || ''}</small></div></div>
       </div>` : '';
+    const isAdmin = () => /admin/.test(String(window._pnRoleKey || window.pinpointRole || '')) || internal();
+    const when = (iso) => iso ? new Date(iso).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'Australia/Sydney' }) : '';
+    const cs = S.defs && S.defs.client_settings || {}; const lvl = Number(m.level || 0);
+    const status = m.status === 'signed' ? `<span class="cmt-chip mint">signed off ${when(m.signed_at)}${m.signed_by && internal() ? ' · ' + esc(String(m.signed_by).replace(/^(client|velozity):/, '')) : ''}</span>`
+      : m.status === 'deemed' ? `<span class="cmt-chip">deemed accepted ${when(m.signed_at)} · no sign-off within 10 business days</span>`
+      : m.status === 'issued' ? `<span class="cmt-chip amber">issued ${when(m.issued_at)} · sign-off due ${when(m.due_at)}</span>`
+      : `<span class="cmt-chip">draft · not yet issued</span>`;
+    const actions = (m.status === 'issued' && isAdmin() ? `<button class="cmt-btn rose" data-sc-sign ${S.busy ? 'disabled' : ''}>Sign off this scorecard</button>` : '')
+      + (m.status === 'draft' && internal() && lvl >= 1 ? `<button class="cmt-btn" data-sc-issue ${S.busy ? 'disabled' : ''}>Issue to ${esc(cs.named_approver || 'the named approver')}</button>` : '');
+    const credit = m.credit_note ? `<span class="s">credit note ${esc(m.credit_note.ref)} · ${usd(m.credit_note.usd)}</span>` : '';
+    const strip = `<div class="cmt-card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${status}${credit}</div><div style="display:flex;gap:6px">${actions}</div></div>`;
+    const st = S.settle; const settled = internal() && st && (st.charges.length || st.pending.length || st.credit) ? `<div class="cmt-card"><div class="cmt-sec">Settlement · where the money went</div>
+        ${st.charges.map(c => `<div class="cmt-row"><span></span><span class="k">${esc(c.evidence || '')}</span><span class="l">${esc(c.text)}</span><span class="v">${usd(c.usd)}</span><span class="d s">${c.status === 'committed' ? `on ${esc(c.ref_number || 'invoice')} · ${esc(c.invoice_status || '')}` : c.status === 'proposed' ? 'proposed — waiting for approval' : esc(c.status)}</span></div>`).join('')}
+        ${st.pending.map(c => `<div class="cmt-row"><span></span><span class="k">${esc(c.evidence || '')}</span><span class="l">${esc(c.description)}</span><span class="v">${usd(c.total)}</span><span class="d s">rides on the next VAS draft</span></div>`).join('')}
+        ${st.credit ? `<div class="cmt-row"><span></span><span class="k">credit</span><span class="l">${esc(st.credit.text)}</span><span class="v">${usd(st.credit.usd)}</span><span class="d s">${esc(st.credit.ref_number || '')} · ${esc(st.credit.invoice_status || '')}</span></div>` : ''}
+      </div>` : '';
     const charges = internal() && m.charges.length ? `<div class="cmt-card"><div class="cmt-sec">Charges this month (evidence attached)</div>${m.charges.map(c => `<div class="cmt-row"><span></span><span class="k">${esc(c.def)}</span><span class="l">${esc(c.text || c.code)}</span><span class="v">${c.usd != null ? usd(c.usd) : nf(c.qty) + ' × ' + esc(c.rate_code || 'rate')}</span><span class="d s">${esc(c.week_start ? 'week of ' + fmtDay(c.week_start) : '')}</span><span class="r">${c.credit_eligible ? '' : 'implementation'}</span></div>`).join('')}</div>` : '';
-    return `${money}<div class="cmt-card"><div class="cmt-sec">Part A · VelOzity's service levels</div>${A.map(line).join('')}</div><div class="cmt-card"><div class="cmt-sec">Part B · ${esc(window.pinpointClient || 'the client')} and vendors</div>${Bp.map(line).join('')}</div>${charges}`;
+    return `${strip}${money}<div class="cmt-card"><div class="cmt-sec">Part A · VelOzity's service levels</div>${A.map(line).join('')}</div><div class="cmt-card"><div class="cmt-sec">Part B · ${esc(window.pinpointClient || 'the client')} and vendors</div>${Bp.map(line).join('')}</div>${settled}${charges}`;
   }
   function paint() {
     const root = el('cmt-root'); if (!root) return; root.classList.toggle('narrow', root.clientWidth < 1000);
@@ -175,7 +191,7 @@
     const implChip = cs.commencement_date ? (impl.week_no != null ? (impl.implementation ? `<span class="cmt-chip amber">implementation · week ${impl.week_no} of ${S.defs.settings.implementation_weeks || 8}</span>` : impl.in_scope ? `<span class="cmt-chip">contract week ${impl.week_no}</span>` : `<span class="cmt-chip">before commencement</span>`) : '') : `<span class="cmt-chip">commencement date not set</span>`;
     const isoW = (ws) => { const d = new Date(ws + 'T00:00:00Z'); const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); const dn = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - dn); return 'W' + String(Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7)).padStart(2, '0'); };
     const weeks = []; for (let i = -8; i <= 4; i++) weeks.push(addDays(mondayOf(new Date()), 7 * i)); if (S.week && !weeks.includes(S.week)) { weeks.push(S.week); weeks.sort(); }
-    const months = []; for (let i = -6; i <= 2; i++) { const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + i); months.push(d.toISOString().slice(0, 7)); }
+    const months = []; for (let i = -6; i <= 2; i++) { const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + i); months.push(d.toISOString().slice(0, 7)); } if (S.month && !months.includes(S.month)) { months.push(S.month); months.sort(); }
     root.innerHTML = `
       <div class="cmt-head"><div><div class="cmt-h1">Commitments</div><div class="cmt-sub">${esc(S.defs && S.defs.label || '')}${S.defs && S.defs.version ? ` · v${S.defs.version}` : ''}</div></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${implChip}
@@ -199,6 +215,8 @@
     const ic = root.querySelector('[data-icancel]'); if (ic) ic.onclick = () => { S.incForm = null; paint(); };
     const is = root.querySelector('[data-isave]'); if (is) is.onclick = async () => { const f = {}; root.querySelectorAll('[data-if]').forEach(i => f[i.dataset.if] = i.value); f.week_start = S.week; S.incForm = { ...S.incForm, ...f };
       try { S.busy = 1; paint(); await req('/incidents', { method: 'POST', body: JSON.stringify(f) }); S.incForm = null; S.busy = null; await reload(); } catch (e) { S.busy = null; S.incForm.err = e.message || String(e); paint(); } };
+    const sg = root.querySelector('[data-sc-sign]'); if (sg) sg.onclick = () => { if (!confirm('Sign off the ' + S.month + ' scorecard? This closes the month and releases any service credit.')) return; act(() => req(`/commitments/scorecard/${S.month}/sign`, { method: 'POST', body: '{}' })); };
+    const si = root.querySelector('[data-sc-issue]'); if (si) si.onclick = () => act(() => req(`/commitments/scorecard/${S.month}/issue`, { method: 'POST', body: '{}' }));
     root.querySelectorAll('[data-pdec]').forEach(b => b.onclick = () => { const n = root.querySelector(`[data-pnote="${b.dataset.pdec}"]`); act(() => req(`/pulse/receipts/${b.dataset.pdec}/decide`, { method: 'POST', body: JSON.stringify({ status: b.dataset.st, note: n ? n.value : '' }) })); });
     const co = root.querySelector('[data-copen]'); if (co) co.onclick = () => { S.caseForm = { kind: 'support', priority: 'P3' }; paint(); };
     const cc = root.querySelector('[data-ccancel]'); if (cc) cc.onclick = () => { S.caseForm = null; paint(); };
