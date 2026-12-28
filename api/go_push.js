@@ -131,5 +131,7 @@ module.exports = function goPush(deps) {
     return { sent, failed };
   }
   function start() { if (!enabled()) { L.log('[go push] off (VAPID keys not set)'); return; } setTimeout(tick, 20 * 1000); setInterval(tick, 60 * 1000).unref(); L.log('[go push] on — every minute'); }
-  return { mount, start, tick, enabled, cardsFor, sendTo };
+  // a one-off notice to every VelOzity admin phone (the escalation layer, the agents' "tell")
+  async function notifyAdmins(client, payload) { if (!enabled()) return { sent: 0, disabled: true }; const subs = db.prepare(`SELECT * FROM push_subscription WHERE role = 'admin'`).all(); return sendTo(subs, { title: payload.title, body: payload.body, url: payload.url || '/go/', tag: 'notice:' + (client || '') + ':' + Date.now() }); }
+  return { mount, start, tick, enabled, cardsFor, sendTo, notifyAdmins };
 };

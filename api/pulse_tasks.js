@@ -299,6 +299,7 @@ module.exports = function pulseTasks(deps) {
     const t = await f.text(); return /BEGIN:VCALENDAR/i.test(t) ? t.slice(0, 200000) : null;
   }
   const stripQuoted = (t) => String(t || '').split(/\r?\n/).filter(l => !/^>/.test(l)).join('\n').split(/\r?\n(?:On .{5,120} wrote:|-----Original Message-----|From: )/)[0].trim();
+  let _inboundHook = null; const setInboundHook = (fn) => { _inboundHook = fn; };
   async function recordInbound(ev) {
     const d = (ev && ev.data) || {};
     if (!d.email_id) return { ok: false, error: 'no email_id' };
@@ -338,6 +339,8 @@ module.exports = function pulseTasks(deps) {
     if (meeting && (meeting.duplicate || meeting.response)) { db.prepare(`UPDATE pulse_inbound SET kind = 'invite' WHERE resend_id = ?`).run(d.email_id); return { ok: true, kind: 'invite', duplicate: true }; }
     let reply = null;
     try { reply = await autoReply({ resend_id: d.email_id, from, subject, text, taskId, kind }); } catch (e) { log.warn('[pulse mail] auto-reply error: ' + (e && e.message)); }
+    // Drop 3: an unmatched mail from a known client or partner person opens a case (the Triage agent) — after the reply, never instead of it
+    try { if (kind === 'unmatched' && _inboundHook) { const ident = await senderIdentity(from, null); if (ident) await _inboundHook({ resend_id: d.email_id, from, subject, text, client: ident.client, persona: ident.persona }); } } catch (e) { log.warn('[pulse mail] inbound hook: ' + (e && e.message)); }
     return { ok: true, task_id: taskId, kind, reply };
   }
   // ── Auto-reply (Phase 3d) ──
@@ -561,5 +564,5 @@ module.exports = function pulseTasks(deps) {
     recordInbound(ev).catch(e => log.warn('[pulse mail] inbound error: ' + e.message));
   });
 
-  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings, partnerMail, applyProposal, recordOutbound };
+  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings, partnerMail, applyProposal, recordOutbound, setInboundHook };
 };

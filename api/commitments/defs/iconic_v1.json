@@ -362,7 +362,10 @@
       "obligor": "velozity",
       "subject": "case",
       "shape": "interval",
-      "measure": null,
+      "measure": {
+        "kind": "exception_alert",
+        "minutes": 60
+      },
       "measured_as": "Alert ≤ 1 h 24/7; human escalation ≤ 1 h in coverage window",
       "prereq": [
         "B45"
@@ -375,8 +378,7 @@
       ],
       "credit": true,
       "impl_weeks": 8,
-      "capture": "none",
-      "capture_note": "Critical-exception rules + escalation layer (Drop 3)."
+      "capture": "live"
     },
     {
       "key": "A15",
@@ -472,7 +474,13 @@
       "obligor": "velozity",
       "subject": "case",
       "shape": "interval",
-      "measure": null,
+      "measure": {
+        "kind": "support_response",
+        "priorities": [
+          "P1",
+          "P2"
+        ]
+      },
       "measured_as": "By 17:00 of the day raised",
       "prereq": [],
       "lapses_on": [],
@@ -481,8 +489,7 @@
       ],
       "credit": true,
       "impl_weeks": 8,
-      "capture": "none",
-      "capture_note": "Support request log (Drop 3)."
+      "capture": "live"
     },
     {
       "key": "A19",
@@ -918,16 +925,19 @@
       "n": 43,
       "label": "SOP changes with ≥ 10 bd notice",
       "obligor": "client",
-      "subject": "week",
+      "subject": "case",
       "shape": "presence",
-      "measure": null,
+      "measure": {
+        "kind": "sop_notice",
+        "business_days": 10,
+        "zone": "sz"
+      },
       "lapses": [
         "A22",
         "A23"
       ],
       "charge": null,
-      "capture": "none",
-      "capture_note": "SOP change case (Drop 3)."
+      "capture": "live"
     },
     {
       "key": "B44",
@@ -1041,15 +1051,18 @@
       "obligor": "client",
       "subject": "consignment",
       "shape": "interval",
-      "measure": null,
+      "measure": {
+        "kind": "feedback_window",
+        "business_days": 5,
+        "zone": "syd"
+      },
       "lapses": [],
       "charge": {
         "usd": 50,
         "per": "late delivery",
         "code": "accessorial_feedback_late"
       },
-      "capture": "none",
-      "capture_note": "Feedback case (Drop 3)."
+      "capture": "live"
     },
     {
       "key": "B50",
@@ -1133,15 +1146,17 @@
       "n": 54,
       "label": "Invoice disputes ≤ 14 days",
       "obligor": "client",
-      "subject": "invoice",
+      "subject": "case",
       "shape": "interval",
-      "measure": null,
+      "measure": {
+        "kind": "dispute_window",
+        "days": 14
+      },
       "lapses": [],
       "charge": {
         "rule": "deemed accepted"
       },
-      "capture": "none",
-      "capture_note": "Dispute case (Drop 3)."
+      "capture": "live"
     },
     {
       "key": "B55",
