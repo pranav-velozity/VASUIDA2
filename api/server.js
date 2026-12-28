@@ -6037,6 +6037,32 @@ app.get('/summary/ops',
 // The Week Hub used to pull every raw record into the browser (capped at 65,000 by the page size), so a week
 // with more applied units than that showed the cap — 65,000 — as "applied" on the Control Tower while the
 // ticker (server summary) showed the truth. This never exceeds a few thousand rows whatever the week's volume.
+// The week's counts, one source for the header, the Control Tower, Insights and Pulse. "applied" is every complete
+// UID dated inside the week (what the warehouse did, what the VAS invoice bills). "applied_on_plan" is the part whose
+// PO is on this week's plan; the rest is listed as off_plan with the week whose plan carries the PO, so a question
+// like "why 52,005 here and 51,947 there" is answered from data, never from a theory.
+function weekCountsFor(ws) {
+  const we = (d => { d.setUTCDate(d.getUTCDate() + 6); return d.toISOString().slice(0, 10); })(new Date(ws + 'T00:00:00Z'));
+  const planRow = planDataFor(ws); const plan = planRow ? (safeJsonParse(planRow.data, []) || []) : [];
+  const planPos = new Set(plan.map(p => String(p.po_number || '').trim()).filter(Boolean));
+  const planned = plan.reduce((a, p) => a + (Number(p.target_qty) || 0), 0);
+  const rows = db.prepare(`SELECT po_number po, COUNT(*) n FROM records WHERE client_id = ? AND status = 'complete' AND date_local >= ? AND date_local <= ? GROUP BY po_number`).all(curClient(), ws, we);
+  let applied = 0, onPlan = 0; const off = [];
+  const planWeekOf = db.prepare(`SELECT week_start FROM plans WHERE client_id = ? AND week_start <> ? AND data LIKE ? ORDER BY ABS(julianday(week_start) - julianday(?)) LIMIT 1`);
+  for (const r of rows) {
+    const po = String(r.po || '').trim(); const n = Number(r.n) || 0; applied += n;
+    if (planPos.has(po)) onPlan += n;
+    else { const w = po ? planWeekOf.get(curClient(), ws, `%"po_number":"${po.replace(/[%_"\\]/g, '')}"%`, ws) : null; off.push({ po: po || '(blank)', units: n, plan_week: w ? w.week_start : null }); }
+  }
+  off.sort((a, b) => b.units - a.units);
+  return { week_start: ws, week_end: we, planned, applied, applied_on_plan: onPlan, off_plan_units: applied - onPlan, off_plan: off,
+           pos_planned: planPos.size, pos_applied: rows.filter(r => Number(r.n) > 0).length, pct: planned ? Math.round(applied / planned * 100) : null };
+}
+app.get('/flow/week/:weekStart/counts', authenticateRequest, autoFilterResponse, auditLog('view_week_counts'), (req, res) => {
+  try { const ws = String(req.params.weekStart || '').slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(ws)) return res.status(400).json({ error: 'bad week' }); res.json(weekCountsFor(ws)); }
+  catch (e) { console.error('[week/counts]', e); res.status(500).json({ error: String(e.message || e) }); }
+});
+
 app.get('/records/agg',
   authenticateRequest,
   autoFilterResponse,

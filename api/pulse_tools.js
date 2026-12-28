@@ -497,9 +497,10 @@ module.exports = function makePulseTools(deps) {
       tier: 'read', roles: ['admin', 'ops', 'client', 'partner'],
       async run(a, ctx) {
         const ws = resolveWeek(a.week, ctx); if (!ws) return { error: 'week not understood' };
-        const r = await callRoute(ctx, 'GET', `/summary/po_sku?week=${ws}`);
+        const [r, wc] = await Promise.all([callRoute(ctx, 'GET', `/summary/po_sku?week=${ws}`), callRoute(ctx, 'GET', `/flow/week/${ws}/counts`)]);
         if (!r.ok) return { error: r.error };
         const rows = Array.isArray(r.data) ? r.data : (r.data.rows || []);
+        const counts = wc.ok ? wc.data : null;   // the server's count: same number as the Week Hub header and the VAS invoice
         const byPo = new Map();
         for (const x of rows) {
           const k = String(x.po_number || x.po || ''); if (!k) continue;
@@ -511,7 +512,11 @@ module.exports = function makePulseTools(deps) {
         const planned = pos.reduce((s, p) => s + p.planned, 0), applied = pos.reduce((s, p) => s + p.applied, 0);
         const bySup = {};
         for (const p of pos) { const s = p.supplier || 'Unknown'; bySup[s] = bySup[s] || { planned: 0, applied: 0 }; bySup[s].planned += p.planned; bySup[s].applied += p.applied; }
-        return { week: ws, iso: isoWeek(ws), planned, applied, remaining: Math.max(0, planned - applied), pct: planned ? Math.round(applied / planned * 100) : null,
+        const appliedAll = counts ? counts.applied : applied;
+        return { week: ws, iso: isoWeek(ws), planned: counts ? counts.planned : planned, applied: appliedAll, applied_on_plan: counts ? counts.applied_on_plan : applied,
+                 off_plan_units: counts ? counts.off_plan_units : null, off_plan: counts ? counts.off_plan.slice(0, 10) : undefined,
+                 note: counts ? 'applied = every complete UID dated in the week (the Week Hub header and the VAS invoice use this number); applied_on_plan = the part on this week\'s plan; off_plan lists the POs that make up the difference, with the week whose plan carries them. Explain a difference only from off_plan — never guess.' : undefined,
+                 remaining: Math.max(0, (counts ? counts.planned : planned) - appliedAll), pct: (counts ? counts.planned : planned) ? Math.round(appliedAll / (counts ? counts.planned : planned) * 100) : null,
                  by_supplier: Object.entries(bySup).map(([s, v]) => ({ supplier: s, ...v, remaining: Math.max(0, v.planned - v.applied) })).sort((x, y) => y.remaining - x.remaining).slice(0, 15),
                  top_remaining_pos: take(pos, 20) };
       },
