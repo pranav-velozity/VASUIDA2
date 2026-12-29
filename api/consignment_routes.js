@@ -42,6 +42,7 @@ module.exports = function mountConsignments(deps) {
     id INTEGER PRIMARY KEY AUTOINCREMENT, client_id TEXT NOT NULL, consignment_uid TEXT NOT NULL, kind TEXT NOT NULL,
     at TEXT NOT NULL, recorded_at TEXT NOT NULL, by_user TEXT, source TEXT NOT NULL DEFAULT 'person', note TEXT, ref TEXT, cleared_at TEXT);
     CREATE INDEX IF NOT EXISTS idx_cstamp ON consignment_stamp(client_id, consignment_uid, kind);`);
+  try { db.exec('ALTER TABLE consignment_stamp ADD COLUMN meta TEXT'); } catch (_) {}   // Drop 6: customs facts on a lodgement stamp (fta, duty_usd, origin)
   const STAMPS = { space_confirmed: 'Space confirmed by the carrier', customs_lodged: 'Customs entry lodged', customs_amended: 'Customs entry amended', prealert_sent: 'Pre-alert sent to the client', pod_sent: 'POD sent to the client' };
   const stampsFor = (uid) => db.prepare('SELECT * FROM consignment_stamp WHERE consignment_uid = ? AND cleared_at IS NULL ORDER BY at').all(uid);
   const __sc = () => { try { return curClient(); } catch (_) { return null; } };   // tenant clause for week-keyed reads
@@ -617,7 +618,7 @@ module.exports = function mountConsignments(deps) {
       ...c,
       lanes,
       split_lanes: shared,
-      stamps: stampsFor(c.consignment_uid).map(x => ({ id: x.id, kind: x.kind, label: STAMPS[x.kind] || x.kind, at: x.at, by: x.by_user, source: x.source, note: x.note, ref: x.ref })),
+      stamps: stampsFor(c.consignment_uid).map(x => ({ id: x.id, kind: x.kind, label: STAMPS[x.kind] || x.kind, at: x.at, by: x.by_user, source: x.source, note: x.note, ref: x.ref, meta: (() => { try { return x.meta ? JSON.parse(x.meta) : null; } catch (_) { return null; } })() })),
       stamp_kinds: Object.entries(STAMPS).map(([k, l]) => ({ kind: k, label: l })),
       ...(HOOKS.decorate ? (HOOKS.decorate(c) || {}) : {}),   // Drop 5: the dock booking rides on the movement
       departure_basis,
@@ -824,8 +825,9 @@ module.exports = function mountConsignments(deps) {
       if (b.clear) { db.prepare('UPDATE consignment_stamp SET cleared_at = ? WHERE consignment_uid = ? AND kind = ? AND cleared_at IS NULL').run(now, uid, kind); if (SPINE) SPINE.emit(`consignment.${kind}.cleared`, { type: 'consignment', id: uid, week: c.week_start || null }, { client: curClient(), source: a.source, actor: a.actor }); }
       else {
         if (kind !== 'customs_amended') db.prepare('UPDATE consignment_stamp SET cleared_at = ? WHERE consignment_uid = ? AND kind = ? AND cleared_at IS NULL').run(now, uid, kind);   // one current stamp per kind; amendments accumulate
-        db.prepare('INSERT INTO consignment_stamp (client_id, consignment_uid, kind, at, recorded_at, by_user, source, note, ref) VALUES (?,?,?,?,?,?,?,?,?)').run(curClient(), uid, kind, at, now, user, a.source, b.note ? String(b.note).slice(0, 400) : null, b.ref ? String(b.ref).slice(0, 80) : null);
-        if (SPINE) SPINE.emit(`consignment.${kind}`, { type: 'consignment', id: uid, week: c.week_start || null }, { client: curClient(), event_at: at, source: a.source, actor: a.actor, payload: { note: b.note || null, ref: b.ref || null, mode: c.mode || null } });
+        const meta = kind === 'customs_lodged' && b.meta && typeof b.meta === 'object' ? { fta: b.meta.fta === true || b.meta.fta === 'yes' || b.meta.fta === 1 ? 1 : (b.meta.fta === false || b.meta.fta === 'no' || b.meta.fta === 0 ? 0 : null), duty_usd: Number.isFinite(Number(b.meta.duty_usd)) && b.meta.duty_usd !== '' && b.meta.duty_usd != null ? Number(b.meta.duty_usd) : null, origin: b.meta.origin ? String(b.meta.origin).slice(0, 40) : null } : null;
+        db.prepare('INSERT INTO consignment_stamp (client_id, consignment_uid, kind, at, recorded_at, by_user, source, note, ref, meta) VALUES (?,?,?,?,?,?,?,?,?,?)').run(curClient(), uid, kind, at, now, user, a.source, b.note ? String(b.note).slice(0, 400) : null, b.ref ? String(b.ref).slice(0, 80) : null, meta ? JSON.stringify(meta) : null);
+        if (SPINE) SPINE.emit(`consignment.${kind}`, { type: 'consignment', id: uid, week: c.week_start || null }, { client: curClient(), event_at: at, source: a.source, actor: a.actor, payload: { note: b.note || null, ref: b.ref || null, mode: c.mode || null, ...(meta || {}) } });
       }
       const row = db.prepare('SELECT * FROM consignment WHERE consignment_uid = ?').get(uid); res.json({ ok: true, consignment: shape(row) });
     } catch (e) { res.status(500).json({ ok: false, error: String(e.message || e) }); }

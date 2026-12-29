@@ -288,9 +288,12 @@
       "n": 11,
       "label": "Daily FTA utilisation report 100%",
       "obligor": "velozity",
-      "subject": "day",
+      "subject": "week",
       "shape": "presence",
-      "measure": null,
+      "measure": {
+        "kind": "fta_report_days",
+        "target_pct": 100
+      },
       "measured_as": "Report each business day",
       "prereq": [
         "B50"
@@ -303,8 +306,8 @@
       ],
       "credit": true,
       "impl_weeks": 12,
-      "capture": "none",
-      "capture_note": "FTA report (week 12)."
+      "capture": "live",
+      "capture_note": "Customs agent sends the report on every business day with a lodgement (17:30 Sydney)."
     },
     {
       "key": "A12",
@@ -314,7 +317,9 @@
       "obligor": "velozity",
       "subject": "consignment",
       "shape": "ratio",
-      "measure": null,
+      "measure": {
+        "kind": "dock_slot_day"
+      },
       "measured_as": "Delivery within booked slot",
       "prereq": [
         "B48"
@@ -329,8 +334,8 @@
       ],
       "credit": true,
       "impl_weeks": 8,
-      "capture": "none",
-      "capture_note": "Slot vs delivery time (Mobiledock mail parse / API)."
+      "capture": "live",
+      "capture_note": "Delivered on the day Mobiledock booked (date-level; an arrival time from the Mobiledock API tightens it to the slot)."
     },
     {
       "key": "A13",

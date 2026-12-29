@@ -1669,21 +1669,27 @@
     return `<div class="tm-sec"><div style="display:flex;justify-content:space-between;align-items:center" class="tm-cap"><span>Dock booking${d.ref ? ` · ${esc(d.ref)}` : ''}${isInternal() && d.pin ? ` <span style="font-weight:400;color:${MUTED}">PIN ${esc(d.pin)}</span>` : ''}</span><span style="display:flex;gap:8px;align-items:center"><span class="tm-chip" style="background:${chip[1]};color:${chip[2]}">${chip[0]}</span>${canEdit() && d.booked_for && d.status === 'approved' && !S.dock ? `<button class="tm-link" data-act="dock-move-open">Move</button>` : ''}</span></div>
       ${rows.map(([k, v]) => `<div class="tm-li" style="grid-template-columns:110px minmax(0,1fr)"><span style="color:${MUTED}">${esc(k)}</span><span>${v}</span></div>`).join('')}${form}</div>`;
   }
+  window._tmStampKind = (k) => { if (!S.stamp) return; S.stamp = Object.assign({}, S.stamp, { kind: k, note: (document.getElementById('tm-stamp-note') || {}).value || S.stamp.note, date: (document.getElementById('tm-stamp-date') || {}).value || S.stamp.date }); render(); };
   function renderStamps(m, c) {
     const kinds = c.stamp_kinds || []; if (!kinds.length) return '';
     const by = {}; for (const st of (c.stamps || [])) (by[st.kind] = by[st.kind] || []).push(st);
     const form = S.stamp && S.stamp.uid === m.uid ? `
       <div style="margin:8px 0 4px;padding:12px;border:1px solid ${LINE};border-radius:10px;display:flex;flex-direction:column;gap:8px">
         <div style="display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:8px">
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">What<select class="tm-field" id="tm-stamp-kind">${kinds.map(k => `<option value="${k.kind}" ${S.stamp.kind === k.kind ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}</select></label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">What<select class="tm-field" id="tm-stamp-kind" onchange="window._tmStampKind && window._tmStampKind(this.value)">${kinds.map(k => `<option value="${k.kind}" ${S.stamp.kind === k.kind ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}</select></label>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">When<input class="tm-field" type="date" id="tm-stamp-date" value="${esc(S.stamp.date || todayLocal())}"></label>
         </div>
         <input class="tm-field" id="tm-stamp-note" placeholder="Reference or note (entry number, booking ref, who it went to)" value="${esc(S.stamp.note || '')}">
+        ${S.stamp.kind === 'customs_lodged' ? `<div style="display:grid;grid-template-columns:minmax(0,1fr) 120px 130px;gap:8px">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">Entry number<input class="tm-field" id="tm-stamp-ref" placeholder="e.g. NAA…" value="${esc(S.stamp.ref || '')}"></label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">FTA claimed<select class="tm-field" id="tm-stamp-fta"><option value="" ${!S.stamp.fta ? 'selected' : ''}>—</option><option value="yes" ${S.stamp.fta === 'yes' ? 'selected' : ''}>Yes</option><option value="no" ${S.stamp.fta === 'no' ? 'selected' : ''}>No</option></select></label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:${MUTED}">Duty (USD)<input class="tm-field" id="tm-stamp-duty" type="number" min="0" step="0.01" placeholder="0.00" value="${esc(S.stamp.duty || '')}"></label></div>
+          <div style="font-size:12px;color:${MUTED}">These feed the client's daily customs and FTA report.</div>` : ''}
         ${S.stamp.err ? `<div style="font-size:12px;color:${RED};font-weight:500">${esc(S.stamp.err)}</div>` : ''}
         <div style="display:flex;gap:8px"><button class="tm-btn-p" data-act="stamp-save" ${S.busy ? 'disabled' : ''}>Record</button><button class="tm-btn-s" data-act="stamp-cancel">Cancel</button></div>
       </div>` : '';
     return `<div class="tm-sec"><div style="display:flex;justify-content:space-between;align-items:center" class="tm-cap"><span>Recorded by the team</span>${canEdit() && !S.stamp ? `<button class="tm-link" data-act="stamp-open">Record ${I.arrow ? '' : ''}</button>` : ''}</div>
-      ${kinds.map(k => { const list = by[k.kind] || []; const last = list[list.length - 1]; return `<div class="tm-li" style="grid-template-columns:minmax(0,1fr) 92px 118px"><span>${esc(k.label)}${k.kind === 'customs_amended' && list.length > 1 ? ` <span style="color:${MUTED}">× ${list.length}</span>` : ''}${last && last.note ? `<span style="display:block;font-size:12px;color:${MUTED}">${esc(last.note)}</span>` : ''}</span><span class="tm-mono" style="font-size:12px;${last ? `color:${INK};font-weight:500` : `color:${MUTED}`}">${last ? esc(fmtShort(last.at)) : '—'}</span><span style="font-size:12px;color:${MUTED};text-align:right">${last ? esc(last.source === 'partner' ? 'partner' : (last.source === 't49' ? 'tracking' : 'VelOzity')) : (canEdit() ? `<button class="tm-link" data-act="stamp-open" data-v="${k.kind}">record</button>` : 'not yet')}</span></div>`; }).join('')}
+      ${kinds.map(k => { const list = by[k.kind] || []; const last = list[list.length - 1]; return `<div class="tm-li" style="grid-template-columns:minmax(0,1fr) 92px 118px"><span>${esc(k.label)}${k.kind === 'customs_amended' && list.length > 1 ? ` <span style="color:${MUTED}">× ${list.length}</span>` : ''}${last && (last.note || last.ref || last.meta) ? `<span style="display:block;font-size:12px;color:${MUTED}">${esc([last.ref ? 'Entry ' + last.ref : '', last.meta && last.meta.fta != null ? (last.meta.fta ? 'FTA claimed' : 'no FTA') : '', last.meta && last.meta.duty_usd != null ? 'duty USD ' + Number(last.meta.duty_usd).toFixed(2) : '', last.note || ''].filter(Boolean).join(' · '))}</span>` : ''}</span><span class="tm-mono" style="font-size:12px;${last ? `color:${INK};font-weight:500` : `color:${MUTED}`}">${last ? esc(fmtShort(last.at)) : '—'}</span><span style="font-size:12px;color:${MUTED};text-align:right">${last ? esc(last.source === 'partner' ? 'partner' : (last.source === 't49' ? 'tracking' : 'VelOzity')) : (canEdit() ? `<button class="tm-link" data-act="stamp-open" data-v="${k.kind}">record</button>` : 'not yet')}</span></div>`; }).join('')}
       ${form}</div>`;
   }
   function renderMovementPanel(M) {
@@ -2536,11 +2542,12 @@
       case 'stamp-cancel': S.stamp = null; render(); break;
       case 'stamp-save': {
         const kind = (document.getElementById('tm-stamp-kind') || {}).value, dt = (document.getElementById('tm-stamp-date') || {}).value || '', note = (document.getElementById('tm-stamp-note') || {}).value || '';
+        const ref = (document.getElementById('tm-stamp-ref') || {}).value || '', fta = (document.getElementById('tm-stamp-fta') || {}).value || '', duty = (document.getElementById('tm-stamp-duty') || {}).value || '';
         if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) { S.stamp = Object.assign({}, S.stamp, { kind, note, err: 'Choose the date it happened.' }); render(); break; }
         if (dt > todayLocal()) { S.stamp = Object.assign({}, S.stamp, { kind, date: dt, note, err: 'That date is in the future.' }); render(); break; }
         (async () => { const uid = S.sel; S.busy = 'stamp'; render();
-          try { await req('POST', `/consignments/${encodeURIComponent(uid)}/stamp`, { kind, at: dt, note }); S.stamp = null; S.busy = null; toast('Recorded.'); await load({ quiet: true }); render(); }
-          catch (e) { S.busy = null; S.stamp = Object.assign({}, S.stamp, { kind, date: dt, note, err: e.message || String(e) }); render(); } })();
+          try { await req('POST', `/consignments/${encodeURIComponent(uid)}/stamp`, kind === 'customs_lodged' ? { kind, at: dt, note, ref: ref || undefined, meta: { fta: fta || null, duty_usd: duty === '' ? null : Number(duty) } } : { kind, at: dt, note }); S.stamp = null; S.busy = null; toast('Recorded.'); await load({ quiet: true }); render(); }
+          catch (e) { S.busy = null; S.stamp = Object.assign({}, S.stamp, { kind, date: dt, note, ref, fta, duty, err: e.message || String(e) }); render(); } })();
         break;
       }
       case 'amend-save': {
