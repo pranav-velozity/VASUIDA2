@@ -10,7 +10,11 @@
 //   Transit — critical-exception rules → exception case (the ladder sends the ≤ 1 h alert); human-milestone nudge (transit.milestone_nudge)
 //   Triage  — an unmatched mail from a known person → support case, P1 if it reads urgent (triage.case)
 module.exports = function agents(deps) {
-  const { db, spine, CAL, agency, cases, escalation, readiness, commitments, BI, RULE, pulseFrom, recordOutbound, sendViaResend, parseEmailList, log } = deps; const goPushOf = () => (deps.goPushRef && deps.goPushRef.current) || deps.goPush || null; const L = log || console;
+  const { db, spine, CAL, agency, cases, escalation, readiness, commitments, BI, RULE, pulseFrom, recordOutbound, sendViaResend, parseEmailList, log } = deps;
+  // How a movement is named to people: its container / MBL / AWB and its week — never the uid
+  const nameOf = (c) => `${c.reference || c.mbl || c.awb || (c.mode === 'Air' ? 'air movement' : 'container') + ' ' + String(c.consignment_uid || '').slice(0, 8)}${c.week_start ? ' · ' + (typeof isoWeek === 'function' ? isoWeek(c.week_start) : '') : ''}`;
+  const STAGE_WORDS = { packing_list_ready: 'packing list ready', origin_cleared: 'origin customs cleared', departed: 'departed', arrived: 'arrived', dest_cleared: 'destination cleared', fc_receipt: 'received at the FC' };
+  const dayWord = (ymd) => { try { const d = new Date(ymd + 'T00:00:00Z'); return d.toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(',', ''); } catch (_) { return ymd; } }; const goPushOf = () => (deps.goPushRef && deps.goPushRef.current) || deps.goPush || null; const L = log || console;
   const str = (v) => String(v == null ? '' : v).trim(); const now = () => new Date().toISOString();
   const rule = (client, k, dflt) => { try { const v = RULE(client)[k]; return v == null ? dflt : Number(v); } catch (_) { return dflt; } };
   db.exec(`CREATE TABLE IF NOT EXISTS agent_run (client_id TEXT NOT NULL, agent TEXT NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL, receipt_id INTEGER, PRIMARY KEY (client_id, agent, key));`);
@@ -96,9 +100,9 @@ module.exports = function agents(deps) {
   // ═══ Transit agent ═══
   // critical-exception rules over the spine: each opens one exception case (dedupe per movement + rule); the ladder sends the alert
   const RULES = [
-    { id: 'delay2', test: (c, ev) => ev.kind === 'delay.registered' && Number(ev.payload && ev.payload.late_days) >= 2, title: (c, ev) => `${c.consignment_uid} is ${ev.payload.late_days} days late to the FC`, impact: (c) => c.units ? `${c.units} units · ${c.pos} POs` : null, cause: (c, ev) => ev.payload.reason || ev.payload.short || null, next: () => 'Confirm the new ETA with the carrier; re-plan the delivery slot after clearance' },
+    { id: 'delay2', test: (c, ev) => ev.kind === 'delay.registered' && Number(ev.payload && ev.payload.late_days) >= 2, title: (c, ev) => `${nameOf(c)} is ${ev.payload.late_days} days late to the FC`, impact: (c) => c.units ? `${c.units} units · ${c.pos} POs` : null, cause: (c, ev) => ev.payload.reason || ev.payload.short || null, next: () => 'Confirm the new ETA with the carrier; re-plan the delivery slot after clearance' },
     { id: 'hold', test: (c, ev) => /consignment\.(hold|terminal_hold)/.test(ev.kind) || (ev.payload && /hold/i.test(String(ev.payload.event || ''))), title: (c) => `${c.consignment_uid} is on hold at the terminal`, impact: (c) => c.units ? `${c.units} units · ${c.pos} POs` : null, cause: (c, ev) => ev.payload && ev.payload.event || null, next: () => 'Broker to clear the hold; last free day watched' },
-    { id: 'slip7', test: (c, ev) => ev.kind === 'consignment.departed' && c.departure_planned && CAL.calendarDays(String(c.departure_planned).slice(0, 10), ev.event_at.slice(0, 10)) >= 7, title: (c, ev) => `${c.consignment_uid} sailed ${CAL.calendarDays(String(c.departure_planned).slice(0, 10), ev.event_at.slice(0, 10))} days after plan`, impact: (c) => c.units ? `${c.units} units · ${c.pos} POs` : null, cause: () => 'carrier rollover or late cut-off', next: () => 'Re-plan arrival; tell the FC' },
+    { id: 'slip7', test: (c, ev) => ev.kind === 'consignment.departed' && c.departure_planned && CAL.calendarDays(String(c.departure_planned).slice(0, 10), ev.event_at.slice(0, 10)) >= 7, title: (c, ev) => `${nameOf(c)} sailed ${CAL.calendarDays(String(c.departure_planned).slice(0, 10), ev.event_at.slice(0, 10))} days after plan`, impact: (c) => c.units ? `${c.units} units · ${c.pos} POs` : null, cause: () => 'carrier rollover or late cut-off', next: () => 'Re-plan arrival; tell the FC' },
   ];
   async function transitAgent(client, t) {
     const out = []; const since = new Date(t.getTime() - 3 * 86400000).toISOString();
@@ -113,11 +117,16 @@ module.exports = function agents(deps) {
       }
     }
     // human milestones: planned date passed by more than 90 minutes with nothing recorded → one nudge per stage
-    const stale = db.prepare(`SELECT m.consignment_uid uid, m.stage, m.planned_at, c.mode FROM consignment_milestone m JOIN consignment c ON c.consignment_uid = m.consignment_uid WHERE c.client_id = ? AND c.status != 'closed' AND m.state = 'assumed' AND m.planned_at IS NOT NULL AND m.planned_at <= ? AND m.stage IN ('packing_list_ready','origin_cleared','dest_cleared','fc_receipt')`).all(client, CAL.ymd(new Date(t.getTime() - 90 * 60000)));
+    // only movements still in play: a planned date inside the last 14 days — history is the Commitments page's business, not a nudge
+    const stale = db.prepare(`SELECT m.consignment_uid uid, m.stage, m.planned_at, c.* FROM consignment_milestone m JOIN consignment c ON c.consignment_uid = m.consignment_uid WHERE c.client_id = ? AND c.status != 'closed' AND m.state = 'assumed' AND m.planned_at IS NOT NULL AND m.planned_at <= ? AND m.planned_at >= ? AND m.stage IN ('packing_list_ready','origin_cleared','dest_cleared','fc_receipt')`).all(client, CAL.ymd(new Date(t.getTime() - 90 * 60000)), CAL.ymd(new Date(t.getTime() - 14 * 86400000)));
+    const ORDER = ['packing_list_ready', 'origin_cleared', 'departed', 'arrived', 'dest_cleared', 'fc_receipt'];
     for (const s of stale) {
-      const key = `nudge:${s.uid}:${s.stage}`; if (did(client, 'transit', key)) continue; const cfg = mailCfg(client); const to = parseEmailList((['dest_cleared', 'fc_receipt'].includes(s.stage) ? cfg.internal_to : (cfg.partner_to || cfg.internal_to)) || '');
-      const subject = `${s.uid}: ${s.stage.replace(/_/g, ' ')} was planned for ${s.planned_at} — please confirm or amend`;
-      const r = await act(client, { category: 'transit.milestone_nudge', agent: 'Transit', subject_type: 'consignment', subject_id: s.uid, action: `Nudge ${['dest_cleared', 'fc_receipt'].includes(s.stage) ? 'VelOzity' : 'the partner'} to record ${s.stage.replace(/_/g, ' ')} on ${s.uid}`, reasoning: `Planned ${s.planned_at}, nothing recorded 90 min after; milestones must be logged within 2 h (A13)`, exec: { kind: 'mail', to, subject, html: `<p style="font-family:sans-serif;font-size:14px">${esc(subject)}.<br><span style="color:#6E6E73;font-size:12px">Transit Movements → ${esc(s.uid)} → Confirm or Amend a date.</span></p>`, tag: 'milestone_nudge' }, run: async () => { if (!to.length) throw new Error('no recipients'); await sendViaResend({ from: FROM(), to, subject, html: `<p style="font-family:sans-serif;font-size:14px">${esc(subject)}.</p>`, text: subject }); } });
+      // a stage the movement has already passed (a later one confirmed or tracked) is not worth a nudge — the record is behind, not the box
+      const later = db.prepare(`SELECT 1 FROM consignment_milestone WHERE consignment_uid = ? AND state != 'assumed' AND stage IN (${ORDER.slice(ORDER.indexOf(s.stage) + 1).map(() => '?').join(',') || "''"})`).get(s.uid, ...ORDER.slice(ORDER.indexOf(s.stage) + 1)); if (later) continue;
+      const key = `nudge:${s.uid}:${s.stage}`; if (did(client, 'transit', key)) continue; const cfg = mailCfg(client); const ours = ['dest_cleared', 'fc_receipt'].includes(s.stage); const to = parseEmailList((ours ? cfg.internal_to : (cfg.partner_to || cfg.internal_to)) || '');
+      const who = nameOf(s), what = STAGE_WORDS[s.stage] || s.stage.replace(/_/g, ' ');
+      const subject = `${who}: ${what} was planned for ${dayWord(s.planned_at)} — please confirm or amend`;
+      const r = await act(client, { category: 'transit.milestone_nudge', agent: 'Transit', subject_type: 'consignment', subject_id: s.uid, action: `Ask ${ours ? 'the team' : 'the partner'} to confirm "${what}" on ${who}`, reasoning: `Planned ${dayWord(s.planned_at)}; nothing recorded 90 min after. Milestones must be logged within 2 h (A13).`, exec: { kind: 'mail', to, subject, html: `<p style="font-family:sans-serif;font-size:14px">${esc(subject)}.<br><span style="color:#6E6E73;font-size:12px">Transit Movements → ${esc(s.reference || who)} → Confirm or Amend a date.</span></p>`, tag: 'milestone_nudge' }, run: async () => { if (!to.length) throw new Error('no recipients'); await sendViaResend({ from: FROM(), to, subject, html: `<p style="font-family:sans-serif;font-size:14px">${esc(subject)}.</p>`, text: subject }); } });
       mark(client, 'transit', key, r.receipt); out.push({ nudge: s.uid, stage: s.stage, ...r });
     }
     return out;
@@ -145,6 +154,11 @@ module.exports = function agents(deps) {
     try { out.escalation = await escalation.tick(opts && opts.as_of); } catch (e) { out.escalation = { error: e.message }; }
     return out;
   }
+  // once, after this deploy: the nudges already queued carry uids and reach back months — retire them; the next tick re-raises the live ones in words
+  try { if (!db.prepare(`SELECT 1 FROM agent_run WHERE key = 'migrate:nudge_wording_v2'`).get()) {
+    db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = 'retired: rewritten with the movement name; re-raised if still in play' WHERE category = 'transit.milestone_nudge' AND status = 'proposed'`).run();
+    db.prepare(`DELETE FROM agent_run WHERE agent = 'transit' AND key LIKE 'nudge:%'`).run();
+    db.prepare(`INSERT OR IGNORE INTO agent_run (client_id, agent, key, at) VALUES ('*', 'transit', 'migrate:nudge_wording_v2', ?)`).run(now()); } } catch (e) { L.warn('[agents] nudge migration ' + e.message); }
   let timer = null; function start() { if (process.env.AGENTS_TIMER === 'off') return; timer = setInterval(() => run().catch(() => {}), 10 * 60 * 1000); timer.unref(); }
   return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent, setSettle, setDock };
 };
