@@ -137,18 +137,26 @@ module.exports = function overages(deps) {
   function deptMap() { const m = {}; try { for (const r of db.prepare('SELECT code, segment, name, admin FROM department_owner WHERE active = 1').all()) m[r.code] = r; } catch (_) {} return m; }
 
   // ── Pulse: a verdict on every line, deterministic, explained ──
-  // Reject when the supplier is a repeat offender you have returned to before, or over in four of
-  // five weeks; accept when the line is worth less than a return, or it is the supplier's first time.
-  const RETURN_WORTH = 300;   // USD — below this a return costs more than the units
+  // The recommendation is written for the client and reasons from the client's side only: the supplier's pattern, the SKU's
+  // history, and the fact that stock above plan was not ordered. It never weighs the cost of a return against the goods —
+  // the return is the supplier's doing, and whether it is "worth it" is not Pinpoint's call to make for the client.
+  // Pulse recommends the return every time; what changes is the reason. Accepting is the client's call, never Pulse's suggestion.
   function verdict(line, H) {
     const s = H.by.supplier[line.supplier] || null; const sk = H.by.sku[line.po.slice(0, 4) + '|' + line.sku] || null;
-    const val = Number(line.value) || 0; const weeksOver = s ? s.weeks_over : 0;
-    if (s && s.rejected && weeksOver >= 3) return { decision: 'reject', why: `${line.supplier} over ${weeksOver} of the last 5 weeks and you rejected them before${sk && sk.lines ? '; this SKU was over ' + (sk.weeks_over === 1 ? 'once' : sk.weeks_over + ' times') + ' already' : ''}.` };
-    if (weeksOver >= 4) return { decision: 'reject', why: `${line.supplier} over ${weeksOver} of the last 5 weeks — a pattern, not a slip.` };
-    if (line.value != null && val < RETURN_WORTH) return { decision: 'accept', why: `${money(val)} — a return would cost more than the units.` };
-    if (!s || !s.lines) return { decision: 'accept', why: `First overage from ${line.supplier} in 5 weeks.` };
-    if (sk && sk.weeks_over >= 2) return { decision: 'reject', why: `This SKU has been over ${sk.weeks_over} times in 5 weeks.` };
-    return { decision: 'accept', why: `${line.supplier} over ${weeksOver} of 5 weeks, nothing returned yet; ${money(val)} is worth keeping this time.` };
+    const val = Number(line.value) || 0; const weeksOver = s ? s.weeks_over : 0; const over = Number(line.over) || 0;
+    if (s && s.rejected && weeksOver >= 2) return { decision: 'reject', why: `${line.supplier} over ${weeksOver} of the last 5 weeks and returned to before${sk && sk.lines ? '; this SKU was over ' + (sk.weeks_over === 1 ? 'once' : sk.weeks_over + ' times') + ' already' : ''}. Return it — the supplier knows the plan.` };
+    if (weeksOver >= 3) return { decision: 'reject', why: `${line.supplier} over ${weeksOver} of the last 5 weeks — a pattern, not a slip. A return is what changes it.` };
+    if (sk && sk.weeks_over >= 2) return { decision: 'reject', why: `This SKU has been over ${sk.weeks_over} times in 5 weeks. Return it so the supplier corrects the pack.` };
+    if (!s || !s.lines) return { decision: 'reject', why: `${over} units above plan from ${line.supplier} (${money(val)} of stock not ordered). Return it — a first return sets the standard early.` };
+    return { decision: 'reject', why: `${line.supplier} over ${weeksOver} of 5 weeks, nothing returned yet. ${money(val)} of stock above plan — return it rather than absorb it.` };
+  }
+  // What a return earns VelOzity at the client's rates — VelOzity admins only, never on a client screen
+  function returnEarns(client, lines) {
+    const rateOf = (code) => { try { return Number(deps.rateFor ? deps.rateFor(client, code, 0) : 0) || 0; } catch (_) { return 0; } };
+    const R = { unit: rateOf('rtv_handling_unit'), min: rateOf('rtv_min_supplier'), storage: rateOf('rtv_storage_carton_day'), label: rateOf('rtv_carton_label') };
+    const bySup = {}; for (const l of lines) { const k = l.supplier || '(unknown)'; bySup[k] = (bySup[k] || 0) + (Number(l.over) || 0); }
+    const sups = Object.entries(bySup).map(([supplier, units]) => { const handling = r2(units * R.unit); const topped = R.min > handling ? R.min : handling; return { supplier, units, handling: topped, min_applies: R.min > handling }; });
+    return { rates: R, suppliers: sups, handling: r2(sups.reduce((a, x) => a + x.handling, 0)), note: R.storage > 0 ? `plus hold storage at ${money(R.storage)} per carton-day from the Saturday of the handover week until collection` : null };
   }
 
   // ── reading ──
@@ -181,7 +189,7 @@ module.exports = function overages(deps) {
         accepted: lines.filter(l => l.state === 'accepted').length, rejected: lines.filter(l => l.state === 'rejected').length, rejected_units: sum(lines.filter(l => l.state === 'rejected'), 'over'),
         suppliers: new Set(lines.map(l => l.supplier)).size, brands: new Set(lines.map(l => l.brand || '(no brand)')).size, depts: new Set(lines.map(l => l.dept_code)).size,
         pulse: { reject: open.filter(l => l.pulse.decision === 'reject').length, accept: open.filter(l => l.pulse.decision === 'accept').length } } };
-    if (internal) { const m = mailCfgOf(client); out.mail = { to: m.to, cc: m.cc, from: pulseFrom(), set: !!m.to.length }; out.last_mail = db.prepare(`SELECT kind, sent_at, to_json, subject FROM overage_mail WHERE client_id = ? ORDER BY sent_at DESC LIMIT 1`).get(client) || null; }
+    if (internal) { const m = mailCfgOf(client); out.mail = { to: m.to, cc: m.cc, from: pulseFrom(), set: !!m.to.length }; out.earns = returnEarns(client, open.filter(l => l.pulse.decision === 'reject')); out.earns_all = returnEarns(client, open); out.last_mail = db.prepare(`SELECT kind, sent_at, to_json, subject FROM overage_mail WHERE client_id = ? ORDER BY sent_at DESC LIMIT 1`).get(client) || null; }
     return out;
   }
 
