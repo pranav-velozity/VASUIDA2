@@ -21119,7 +21119,7 @@ let _ready = null; try { _ready = require('./readiness')({ db, spine: SPINE, BI:
 let _inc = null; try { _inc = require('./incidents')({ db, spine: SPINE, tenancyResolve, authenticateRequest, requireRole, requireInternalOrg, writeOpLimiter, curClient, log: console }); _inc.mount(app); } catch (e) { console.error('[incidents] mount', e.message); }
 let _cmt = null; try { _cmt = require('./commitments')({ db, spine: SPINE, RULE: bookingRoutes._internals.RULE, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, curClient, writeOpLimiter, log: console }); _cmt.mount(app); } catch (e) { console.error('[commitments] mount', e.message); }
 // Drop 3: cases (support · exceptions · feedback · disputes · SOP · root cause), the escalation ladders, and the first agents.
-let _cases = null, _escal = null, _agents = null, _settle = null, _dock = null; const _goPushRef = { current: null };
+let _cases = null, _escal = null, _agents = null, _settle = null, _dock = null, _customs = null; const _goPushRef = { current: null };
 try {
   _cases = require('./cases')({ db, spine: SPINE, BI: bookingRoutes._internals, CAL: _cmt.CAL, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, writeOpLimiter, curClient, log: console }); _cases.mount(app);
   _escal = require('./escalation')({ db, spine: SPINE, cases: _cases, agency: _agency, commitments: _cmt, BI: bookingRoutes._internals, pulseFrom: () => _pulseTasks.FROM(), recordOutbound: _pulseTasks.recordOutbound, sendViaResend, parseEmailList, goPushRef: _goPushRef, log: console });
@@ -21130,6 +21130,9 @@ try {
   _settle.mount(app); _settleRef.current = _settle; _agents.setSettle(_settle); _agency.setRejectHook((client, r) => _settle.release(client, r.id));
   // Drop 5: the dock-booking spine (Mobiledock) — request at the human cleared stamp, approval back by mail or webhook
   _dock = require('./dock')({ db, spine: SPINE, CAL: _cmt.CAL, cases: _cases, consignments: consignmentRoutes._internals, agency: _agency, BI: bookingRoutes._internals, sendViaResend, parseEmailList, pulseFrom: () => _pulseTasks.FROM(), authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, curClient, writeOpLimiter, flowWeekGet, flowWeekUpsert, goPushRef: _goPushRef, agentsRef: { current: _agents }, log: console });
+  // Drop 6: the Customs agent — lodgement watch before arrival, the daily FTA report
+  _customs = require('./customs')({ db, spine: SPINE, CAL: _cmt.CAL, cases: _cases, BI: bookingRoutes._internals, sendViaResend, parseEmailList, pulseFrom: () => _pulseTasks.FROM(), authenticateRequest, requireRole, requireInternalOrg, curClient, goPushRef: _goPushRef, agentsRef: { current: _agents }, log: console });
+  _customs.mount(app); _agents.setCustoms(_customs);
   _dock.mount(app); _agents.setDock(_dock); _pulseTasks.addSystemHook((m) => _dock.inboundHook(m)); consignmentRoutes._internals.HOOKS.decorate = (c) => ({ dock: _dock.forConsignment(c.client_id, c.consignment_uid) });
   _pulseTasks.setInboundHook((m) => _agents.triageInbound(m));
   app.post('/agents/run', authenticateRequest, requireRole(['admin']), requireInternalOrg, writeOpLimiter, async (req, res) => { try { const b = req.body || {}; res.json(await _agents.run({ client: b.client, agent: b.agent, as_of: b.as_of })); } catch (e) { res.status(500).json({ error: String(e.message || e) }); } });

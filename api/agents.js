@@ -48,6 +48,7 @@ module.exports = function agents(deps) {
       case 'case': { return cases.open(client, ex.body, { user: 'pulse', org: 'internal', source: 'pulse' }); }
       case 'settle_charges': case 'scorecard_issue': case 'credit_note': return _settle ? await _settle.execute(client, ex) : { error: 'no_settlement' };
       case 'dock_request': case 'dock_confirm_request': case 'dock_chase': case 'pod_chase': return _dock ? await _dock.execute(client, ex, receipt) : { error: 'no_dock' };
+      case 'customs_ask': case 'customs_report': return _customs ? await _customs.execute(client, ex) : { error: 'no_customs' };
       default: return { error: 'unknown_exec' };
     }
   }
@@ -143,13 +144,15 @@ module.exports = function agents(deps) {
   // ═══ the scheduler ═══
   let _settle = null; const setSettle = (s) => { _settle = s; };
   let _dock = null; const setDock = (d) => { _dock = d; };
+  let _customs = null; const setCustoms = (c) => { _customs = c; };
+  const customsAgent = async (client, t) => _customs ? _customs.tick(client, t.toISOString()) : { skipped: 'no_customs' };
   const deliveryAgent = async (client, t) => _dock ? _dock.tick(client, t.toISOString()) : { skipped: 'no_dock' };
   const scorecardAgent = async (client, t) => _settle ? _settle.tick(client, t.toISOString()) : { skipped: 'no_settlement' };
   async function run(opts) {
     const t = opts && opts.as_of ? new Date(opts.as_of) : new Date(); const only = opts && opts.client ? [String(opts.client).toUpperCase()] : clients(); const out = {};
     for (const client of only) {
       out[client] = {};
-      for (const [name, fn] of [['plan', planAgent], ['vendor', vendorAgent], ['transit', transitAgent], ['scorecard', scorecardAgent], ['delivery', deliveryAgent]]) { if (opts && opts.agent && opts.agent !== name) continue; try { out[client][name] = await fn(client, t); } catch (e) { out[client][name] = { error: e.message }; L.warn(`[agents] ${name} ${client}: ${e.message}`); } }
+      for (const [name, fn] of [['plan', planAgent], ['vendor', vendorAgent], ['transit', transitAgent], ['scorecard', scorecardAgent], ['delivery', deliveryAgent], ['customs', customsAgent]]) { if (opts && opts.agent && opts.agent !== name) continue; try { out[client][name] = await fn(client, t); } catch (e) { out[client][name] = { error: e.message }; L.warn(`[agents] ${name} ${client}: ${e.message}`); } }
     }
     try { out.escalation = await escalation.tick(opts && opts.as_of); } catch (e) { out.escalation = { error: e.message }; }
     return out;
@@ -160,5 +163,5 @@ module.exports = function agents(deps) {
     db.prepare(`DELETE FROM agent_run WHERE agent = 'transit' AND key LIKE 'nudge:%'`).run();
     db.prepare(`INSERT OR IGNORE INTO agent_run (client_id, agent, key, at) VALUES ('*', 'transit', 'migrate:nudge_wording_v2', ?)`).run(now()); } } catch (e) { L.warn('[agents] nudge migration ' + e.message); }
   let timer = null; function start() { if (process.env.AGENTS_TIMER === 'off') return; timer = setInterval(() => run().catch(() => {}), 10 * 60 * 1000); timer.unref(); }
-  return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent, setSettle, setDock };
+  return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent, setSettle, setDock, setCustoms };
 };

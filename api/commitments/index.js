@@ -296,6 +296,25 @@ module.exports = function commitments(deps) {
     return { status: ok ? 'met' : 'missed', value: bd, unit: 'bd', target: def.measure.business_days, due_at: dl, closed_at: fb.opened_at, evidence: [d.id], detail: { case: fb.ref, delivered: d.event_at, raised: fb.opened_at }, charge }; };
   M.dispute_window = (client, def, ws, c) => { if (c.kind !== 'dispute') return null; const inv = c.meta && c.meta.invoice_date ? String(c.meta.invoice_date).slice(0, 10) : null; if (!inv) return { status: 'unmeasured', evidence: [], detail: { ref: c.ref, note: 'no invoice date on the dispute' } };
     const days = CAL.calendarDays(inv, c.opened_at.slice(0, 10)); const ok = days <= def.measure.days; return { status: ok ? 'met' : 'missed', value: days, unit: 'days', target: def.measure.days, closed_at: c.opened_at, evidence: [], detail: { ref: c.ref, invoice_date: inv }, reason: ok ? undefined : `raised ${days} days after the invoice — deemed accepted` }; };
+  // A11: on every Sydney business day of the week with a lodgement, the FTA report went out (customs.fta_report event for that day)
+  M.fta_report_days = (client, def, ws) => {
+    const days = []; for (let i = 0; i < 7; i++) days.push(CAL.addDays(ws, i)); const need = [], got = [];
+    for (const d of days) { if (!CAL.isWorkday(d, 'syd')) continue; const from = CAL.instant(d, '00:00', 'syd'), to = CAL.instant(CAL.addDays(d, 1), '00:00', 'syd');
+      const n = db.prepare(`SELECT COUNT(*) n FROM event WHERE client_id = ? AND kind = 'consignment.customs_lodged' AND event_at >= ? AND event_at < ?`).get(client, from, to).n; if (!n) continue; need.push(d);
+      if (db.prepare(`SELECT 1 FROM event WHERE client_id = ? AND kind = 'customs.fta_report' AND subject_id = ?`).get(client, d)) got.push(d); }
+    if (!need.length) return { status: NOW() < new Date(CAL.instant(CAL.addDays(ws, 7), '12:00', 'syd')) ? 'open' : 'excluded', detail: { note: 'no lodgements this week' } };
+    const lastDue = CAL.instant(CAL.addDays(need[need.length - 1], 1), '12:00', 'syd'); const pct = Math.round(got.length / need.length * 100);
+    if (NOW() < new Date(lastDue) && got.length < need.length) return { status: 'open', value: pct, unit: '%', target: def.measure.target_pct || 100, due_at: lastDue, detail: { needed: need.length, sent: got.length } };
+    return { status: pct >= (def.measure.target_pct || 100) ? 'met' : 'missed', value: pct, unit: '%', target: def.measure.target_pct || 100, closed_at: lastDue, detail: { needed: need.length, sent: got.length, missing: need.filter(d => !got.includes(d)) } };
+  };
+  // A12: Mobiledock compliance — delivered on the day the dock booked (date-level until an arrival time reaches us from Mobiledock)
+  M.dock_slot_day = (client, def, ws, c) => {
+    const b = db.prepare(`SELECT * FROM dock_booking WHERE client_id = ? AND consignment_uid = ? AND status IN ('approved','delivered') AND booked_for IS NOT NULL ORDER BY id DESC LIMIT 1`).get(client, c.uid); if (!b) return null;
+    const fc = evLast(client, 'consignment.fc_receipt', 'consignment', c.uid); const bookedDay = CAL.local(b.booked_for, 'syd').day;
+    if (!fc) return { status: NOW() < new Date(CAL.instant(CAL.addDays(bookedDay, 2), '00:00', 'syd')) ? 'open' : 'missed', target: 100, unit: 'day', due_at: b.booked_for, detail: { booked: b.booked_for, ref: b.booking_ref, note: fc ? undefined : 'not delivered on the booked day' } };
+    const day = String(fc.event_at).slice(0, 10); const same = day === bookedDay || CAL.local(fc.event_at, 'syd').day === bookedDay;
+    return { status: same ? 'met' : 'missed', value: same ? 0 : CAL.calendarDays(bookedDay, CAL.local(fc.event_at, 'syd').day), unit: 'day', target: 0, closed_at: fc.event_at, evidence: [fc.id], detail: { booked: b.booked_for, delivered: fc.event_at, ref: b.booking_ref } };
+  };
   // Part B: the monthly scorecard signed off within 10 business days of issue — deemed accepted after that (B55); one obs per period, keyed to the month's last plan week
   M.scorecard_signoff = (client, def, period) => {
     const m = db.prepare('SELECT status, issued_at, due_at, signed_at FROM commitment_month WHERE client_id = ? AND period = ?').get(client, period); if (!m || !m.issued_at) return null;
