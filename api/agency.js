@@ -72,8 +72,8 @@ module.exports = function agency(deps) {
   }
   const levelOf = (client, category) => { const r = db.prepare('SELECT level FROM pulse_autonomy WHERE client_id = ? AND category = ?').get(client, category); return r ? r.level : 'propose'; };
   // receipts
-  function receipt(client, o) {
-    const lvl = levelOf(client, o.category); const info = db.prepare(`INSERT INTO pulse_receipt (client_id, category, agent, level, subject_type, subject_id, action, reasoning, used, status, undo_until, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+  function receipt(client, o, forceLevel) {   // forceLevel 'propose': a decision that must stay a person's (a human stamp), whatever the switch says
+    const lvl = forceLevel || levelOf(client, o.category); const info = db.prepare(`INSERT INTO pulse_receipt (client_id, category, agent, level, subject_type, subject_id, action, reasoning, used, status, undo_until, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(client, o.category, o.agent || null, lvl, o.subject_type || null, o.subject_id != null ? String(o.subject_id) : null, str(o.action).slice(0, 600), o.reasoning ? str(o.reasoning).slice(0, 2000) : null, o.used ? JSON.stringify(o.used) : null, lvl === 'propose' ? 'proposed' : 'done', lvl === 'tell' ? new Date(Date.now() + (o.undo_minutes || 120) * 60000).toISOString() : null, now());
     return { id: info.lastInsertRowid, level: lvl };
   }

@@ -1714,6 +1714,9 @@
     const actions = [];
     if (canEdit() && !m.delivered && c.reference) {
       if (due) actions.push(`<button class="tm-btn-p" data-act="confirm" data-v="${due}" ${S.busy ? 'disabled' : ''}>Confirm ${STAGE_VERB[due]}</button>`);
+      // Drop 5: clearance that only tracking has seen still needs a person — the dock booking waits for that stamp
+      const trk = m.ms.dest_cleared && m.ms.dest_cleared.state === 'carrier' && m.ms.dest_cleared.actual_at ? ymd(m.ms.dest_cleared.actual_at) : null;
+      if (trk && !(c.dock && c.dock.status)) actions.push(`<button class="tm-btn-p" data-act="confirm-tracked" data-v="${trk}" ${S.busy ? 'disabled' : ''}>Confirm cleared — tracking says ${esc(fmtShort(trk))}</button>`);
       actions.push(`<button class="tm-btn-s" data-act="amend-open">Amend a date</button>`);
     }
     if (isInternal() && c.reference) actions.push(`<button class="${!due && (m.st === 'delayed' || m.st === 'behind' || m.held) ? 'tm-btn-p' : 'tm-btn-s'}" data-act="notify-open">Send notification</button>`);
@@ -2513,6 +2516,7 @@
       case 'notify-reset': S.nSubject = null; S.nBody = null; render(); break;
       case 'notify-send': sendNotify(); break;
       case 'confirm': confirmStage(v); break;
+      case 'confirm-tracked': confirmStage('dest_cleared', v); break;
       case 'amend-open': {
         const m = model().all.find(x => x.uid === S.sel);
         const due = m && STAGES.find(st => m.ms[st] && m.ms[st].state === 'assumed');

@@ -33,7 +33,7 @@ module.exports = function agents(deps) {
     return { level, receipt: r.id, done };
   }
   // execute an approved proposal (called by agency when a receipt is accepted)
-  async function execute(client, ex) {
+  async function execute(client, ex, receipt) {
     if (!ex || !ex.kind) return { error: 'no_exec' };
     switch (ex.kind) {
       case 'mail': { const to = parseEmailList((ex.to || []).join(',')); if (!to.length) return { error: 'no_recipients' }; await sendViaResend({ from: FROM(), to, cc: parseEmailList((ex.cc || []).join(',')), subject: ex.subject, html: ex.html, text: ex.text || ex.subject }); try { if (recordOutbound) recordOutbound({ client, to, subject: ex.subject, kind: ex.tag || 'agent' }); } catch (_) {} return { ok: true, to: to.length }; }
@@ -43,7 +43,7 @@ module.exports = function agents(deps) {
       case 'event': { spine.emit(ex.event, { type: ex.subject_type, id: ex.subject_id, week: ex.week || null }, { client, source: 'pulse', actor: 'pinpoint', payload: ex.payload || null }); return { ok: true }; }
       case 'case': { return cases.open(client, ex.body, { user: 'pulse', org: 'internal', source: 'pulse' }); }
       case 'settle_charges': case 'scorecard_issue': case 'credit_note': return _settle ? await _settle.execute(client, ex) : { error: 'no_settlement' };
-      case 'dock_request': case 'dock_chase': case 'pod_chase': return _dock ? await _dock.execute(client, ex) : { error: 'no_dock' };
+      case 'dock_request': case 'dock_confirm_request': case 'dock_chase': case 'pod_chase': return _dock ? await _dock.execute(client, ex, receipt) : { error: 'no_dock' };
       default: return { error: 'unknown_exec' };
     }
   }

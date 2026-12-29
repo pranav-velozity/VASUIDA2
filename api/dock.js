@@ -10,7 +10,7 @@
 //   Mobiledock speaks to us two ways: its notification mails (forwarded to the Pulse mailbox — parsed here) and, once a
 //   token exists, the API (createBooking out, webhook in). Both land on the same rows and dedupe on the booking ref.
 module.exports = function dock(deps) {
-  const { db, spine, CAL, cases, consignments, BI, sendViaResend, parseEmailList, pulseFrom, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, curClient, writeOpLimiter, flowWeekGet, flowWeekUpsert, goPushRef, agentsRef, log } = deps;
+  const { db, spine, CAL, cases, consignments, agency, BI, sendViaResend, parseEmailList, pulseFrom, authenticateRequest, requireRole, requireInternalOrg, tenancyResolve, curClient, writeOpLimiter, flowWeekGet, flowWeekUpsert, goPushRef, agentsRef, log } = deps;
   const L = log || console; const str = (v) => String(v == null ? '' : v).trim(); const now = () => new Date().toISOString(); const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : null; };
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const FROM = () => (typeof pulseFrom === 'function' ? pulseFrom() : null) || process.env.PULSE_EMAIL_FROM || 'pulseAI@velozity.au';
@@ -57,8 +57,8 @@ module.exports = function dock(deps) {
     while (new Date(at) <= new Date(floor)) { day = CAL.addWorkdays(day, 1, ZONE); at = CAL.instant(day, `${String(s.hour).padStart(2, '0')}:00`, ZONE); }
     return at;
   }
-  function compose(client, uid, asOf) {
-    const c = consignmentOf(client, uid); if (!c) return null; const ev = humanCleared(client, uid); if (!ev) return null; const s = settings(client);
+  function compose(client, uid, asOf, clearedAt) {
+    const c = consignmentOf(client, uid); if (!c) return null; const ev = clearedAt ? { event_at: clearedAt } : humanCleared(client, uid); if (!ev) return null; const s = settings(client);
     return { uid, c, cleared_at: ev.event_at, requested_for: slotFor(client, ev.event_at, asOf), pos: posOf(c), location: s.location, kind: c.mode === 'Air' ? 'LCL' : 'FCL', reference: c.reference || '' };
   }
   // ── the request ──
@@ -171,13 +171,16 @@ module.exports = function dock(deps) {
     for (const ev of db.prepare(`SELECT DISTINCT subject_id uid FROM event WHERE client_id = ? AND kind = 'consignment.dest_cleared' AND source != 't49' AND event_at <= ?`).all(client, t)) {
       if (bookingOf(client, ev.uid) || delivered(client, ev.uid)) continue; const k = compose(client, ev.uid, t); if (!k) continue; if (new Date(k.cleared_at) < new Date(Date.parse(t) - 30 * 86400000)) continue;   // nothing older than a month: pre-Drop-5 history
       const r = await act(client, { category: 'delivery.slot', agent: 'Delivery', subject_type: 'consignment', subject_id: ev.uid, action: `Request a dock slot at ${k.location || 'the client dock'} for ${k.reference || ev.uid} — ${fmtSyd(k.requested_for)} Sydney, ${k.pos.length} POs`, reasoning: `Destination cleared ${fmtSyd(k.cleared_at)} (human stamp); first dock day after clearance at ${String(s.hour).padStart(2, '0')}:00${api.configured() ? ' — sent through the Mobiledock API' : ' — handed to the team to place in Mobiledock'}`, exec: { kind: 'dock_request', uid: ev.uid, as_of: t } });
+      if (r && r.receipt) db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = 'superseded: the team stamped the clearance' WHERE client_id = ? AND category = 'delivery.slot' AND subject_id = ? AND status = 'proposed' AND id != ?`).run(client, ev.uid, r.receipt);   // the tracking-only proposal, if any, is moot now
       out.requests.push({ uid: ev.uid, ...r });
     }
-    // 2. tracking says cleared, nobody has stamped it: nudge once
+    // 2. tracking says cleared, nobody has stamped it: after 4 business hours, ONE proposal — always a proposal, whatever the
+    //    switch says, because approving it is the human stamp itself (the approver becomes the person who cleared it), and the request follows
     for (const ev of db.prepare(`SELECT subject_id uid, event_at FROM event WHERE client_id = ? AND kind = 'consignment.dest_cleared' AND source = 't49' AND event_at <= ?`).all(client, t)) {
-      if (humanCleared(client, ev.uid) || delivered(client, ev.uid) || businessHoursSince(ev.event_at, t) < 4) continue; const c = consignmentOf(client, ev.uid); if (!c) continue;
-      const r = spine.emit('dock.stamp_nudge', { type: 'consignment', id: ev.uid, week: c.week_start }, { client, event_at: t, source: 'pulse', actor: 'pinpoint', dedupe: `dock.stamp_nudge:${ev.uid}` }); if (!r) continue;   // null = already nudged (dedupe) 
-      push(client, { title: 'Cleared by tracking — stamp it?', body: `${c.reference || ev.uid}: customs clearance shows on tracking; the dock booking waits for the team's cleared stamp`, url: `/#map?mv=${encodeURIComponent(ev.uid)}` }); out.nudges.push(ev.uid);
+      if (humanCleared(client, ev.uid) || delivered(client, ev.uid) || bookingOf(client, ev.uid) || businessHoursSince(ev.event_at, t) < 4) continue; const c = consignmentOf(client, ev.uid); if (!c) continue;
+      const r = spine.emit('dock.stamp_nudge', { type: 'consignment', id: ev.uid, week: c.week_start }, { client, event_at: t, source: 'pulse', actor: 'pinpoint', dedupe: `dock.stamp_nudge:${ev.uid}` }); if (!r) continue;   // null = already asked (dedupe)
+      const k = { ...compose(client, ev.uid, t, ev.event_at) }; const rc = agency.receipt(client, { category: 'delivery.slot', agent: 'Delivery', subject_type: 'consignment', subject_id: ev.uid, action: `Tracking says ${c.reference || ev.uid} cleared customs ${fmtSyd(ev.event_at)} — confirm it and request the dock for ${fmtSyd(k.requested_for)}?`, reasoning: `No cleared stamp from the team or the partner after 4 business hours; approving records the clearance in your name and asks for the slot (${(k.pos || []).length} POs)`, used: { exec: { kind: 'dock_confirm_request', uid: ev.uid, cleared_at: ev.event_at, as_of: t } } }, 'propose');
+      push(client, { title: 'Cleared by tracking — confirm and book?', body: `${c.reference || ev.uid}: customs clearance shows on tracking; approve on Go to stamp it and request the dock`, url: '/go/' }); out.nudges.push({ uid: ev.uid, receipt: rc && rc.id });
     }
     // 3. awaiting approval past the chase window → chase (through the switch), again after another window
     for (const b of db.prepare(`SELECT * FROM dock_booking WHERE client_id = ? AND status IN ('requested','submitted')`).all(client)) {
@@ -193,8 +196,15 @@ module.exports = function dock(deps) {
     }
     return out;
   }
-  async function execute(client, ex) {
-    switch (ex.kind) { case 'dock_request': return request(client, ex.uid, { as_of: ex.as_of }); case 'dock_chase': return chase(client, ex.id, ex.as_of); case 'pod_chase': return podChase(client, ex.id, ex.as_of); default: return { error: 'unknown_exec' }; }
+  // the approver's clearance stamp: the milestone becomes a person's confirmation (tracking never overrules it) and a human event joins the spine
+  function confirmCleared(client, uid, clearedAt, by) {
+    const c = consignmentOf(client, uid); if (!c) return null; const day = CAL.local(clearedAt || now(), ZONE).day; const ms = consignments.milestonesFor(uid); const cur = ms.dest_cleared || {};
+    consignments.upsertMilestone.run({ uid, stage: 'dest_cleared', planned: cur.planned_at || day, actual: day, state: cur.planned_at && cur.planned_at !== day ? 'amended' : 'confirmed', user: by || 'pulse', detail: 'confirmed from tracking on Pulse\'s proposal', at: now() });
+    return spine.emit('consignment.dest_cleared', { type: 'consignment', id: uid, week: c.week_start }, { client, event_at: day, source: 'person', actor: by || 'pulse', dedupe: `consignment.dest_cleared:${uid}:${day}:person`, payload: { mode: c.mode, confirmed_from: 'tracking' } });
+  }
+  async function execute(client, ex, receipt) {
+    switch (ex.kind) { case 'dock_request': return request(client, ex.uid, { as_of: ex.as_of });
+      case 'dock_confirm_request': { confirmCleared(client, ex.uid, ex.cleared_at, receipt && receipt.decided_by); return request(client, ex.uid, { as_of: ex.as_of }); } case 'dock_chase': return chase(client, ex.id, ex.as_of); case 'pod_chase': return podChase(client, ex.id, ex.as_of); default: return { error: 'unknown_exec' }; }
   }
   // ── what the screens read ──
   function forConsignment(client, uid) { const b = bookingOf(client, uid); if (!b) return null; let log = []; try { log = JSON.parse(b.change_log || '[]'); } catch (_) {} return { id: b.id, ref: b.booking_ref, pin: b.pin, status: b.status, location: b.location, requested_for: b.requested_for, booked_for: b.booked_for, requested_at: b.requested_at, approved_at: b.approved_at, slip_days: b.slip_days, approval_minutes: b.approval_minutes, changes: b.changes, change_log: log, chases: b.chases, source: b.source, pos: (() => { try { return JSON.parse(b.po_list || '[]').length; } catch (_) { return 0; } })() }; }
@@ -215,5 +225,5 @@ module.exports = function dock(deps) {
     // the parser, callable for a pasted mail (and for tests): same path as the mailbox
     app.post('/dock/ingest', authenticateRequest, requireRole(['admin']), requireInternalOrg, writeOpLimiter, async (req, res) => { const p = parse(str(req.body && req.body.subject), String(req.body && req.body.text || '')); if (!p) return res.status(400).json({ error: 'not_a_mobiledock_mail' }); res.json(await ingest(curClient(), p, { source: 'mail', at: str(req.body && req.body.at) || now() })); });
   }
-  return { mount, settings, setSettings, compose, request, parse, ingest, inboundHook, tick, execute, forConsignment, list, chase, podChase, slotFor };
+  return { mount, settings, setSettings, compose, request, parse, ingest, inboundHook, tick, execute, forConsignment, list, chase, podChase, slotFor, confirmCleared };
 };
