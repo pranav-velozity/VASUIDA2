@@ -173,6 +173,17 @@ module.exports = function overages(deps) {
       state: r.state, decide_by: r.decide_by, closed, decided_by: r.decided_by, decided_at: r.decided_at, decided_how: r.decided_how,
       pulse: v, detected_at: r.detected_at, mailed_at: r.mailed_at, ...(internal ? { supplier_email: r.supplier_email } : {}) };
   }
+  // How far receiving has got this week, by supplier: planned units from the plan, applied from the UID data (the Week Hub's
+  // numbers, grouped by the plan's supplier). The screen reads it as act-now / wait.
+  function completion(client, ws) {
+    let plan = []; try { const pr = db.prepare('SELECT data FROM plans WHERE week_start = ? AND client_id = ?').get(ws, client); plan = pr ? (JSON.parse(pr.data) || []) : []; } catch (_) {}
+    const supOf = {}; const planned = {}; for (const p of plan) { const po = String(p.po_number || '').trim(); const sup = String(p.supplier_name || '').trim() || '(unknown)'; if (po) supOf[po] = sup; planned[sup] = (planned[sup] || 0) + (Number(p.target_qty) || 0); }
+    const we = addDays(ws, 6); const applied = {}; try { for (const r of db.prepare(`SELECT po_number po, COUNT(*) n FROM records WHERE client_id = ? AND status = 'complete' AND date_local >= ? AND date_local <= ? GROUP BY po_number`).all(client, ws, we)) { const sup = supOf[String(r.po || '').trim()]; if (sup) applied[sup] = (applied[sup] || 0) + (Number(r.n) || 0); } } catch (_) {}
+    let signed = false; try { for (const r of db.prepare('SELECT data FROM flow_week WHERE week_start = ? AND client_id = ?').all(ws, client)) { const d = JSON.parse(r.data) || {}; if (d.receivingComplete) signed = true; } } catch (_) {}
+    const out = {}; for (const sup of Object.keys(planned)) { const pl = planned[sup], ap = applied[sup] || 0; const pct = pl ? Math.min(100, Math.round(ap / pl * 100)) : null;
+      out[sup] = { planned: pl, applied: ap, pct, state: signed ? (ap >= pl ? 'complete' : 'short') : (pl && ap >= pl ? 'complete' : 'receiving') }; }
+    return { receiving_signed_off: signed, by_supplier: out };
+  }
   function view(client, ws, internal) {
     ws = ws ? mondayOf(ws) : currentWeek(client); const H = history(client, ws);
     try { if (RTV) RTV.sync(client); } catch (_) {}
@@ -184,7 +195,7 @@ module.exports = function overages(deps) {
     const dm = deptMap(); const depts = {}; for (const l of lines) depts[l.dept_code] = dm[l.dept_code] ? { code: l.dept_code, name: dm[l.dept_code].name, segment: dm[l.dept_code].segment, admin: dm[l.dept_code].admin } : { code: l.dept_code, name: null, segment: null, admin: null };
     const weeks = db.prepare(`SELECT week_start, COUNT(*) n, SUM(over) units, SUM(CASE WHEN state='open' THEN 1 ELSE 0 END) open FROM overage WHERE client_id = ? GROUP BY week_start ORDER BY week_start DESC LIMIT 12`).all(client).map(w => ({ ...w, label: isoWeek(w.week_start) }));
     const out = { client, week_start: ws, label: isoWeek(ws), level: level(client), tolerance: tolerance(client), decide_by: deadline, closed: lines.length ? lines.every(l => l.closed) : sydNowStr() >= deadline, now_sydney: sydNowStr(),
-      lines, departments: depts, history: H, weeks,
+      lines, departments: depts, history: H, weeks, completion: completion(client, ws),
       stats: { open: open.length, open_units: sum(open, 'over'), open_value: sum(open, 'value'), lines: lines.length, units: sum(lines, 'over'), value: sum(lines, 'value'),
         accepted: lines.filter(l => l.state === 'accepted').length, rejected: lines.filter(l => l.state === 'rejected').length, rejected_units: sum(lines.filter(l => l.state === 'rejected'), 'over'),
         suppliers: new Set(lines.map(l => l.supplier)).size, brands: new Set(lines.map(l => l.brand || '(no brand)')).size, depts: new Set(lines.map(l => l.dept_code)).size,
