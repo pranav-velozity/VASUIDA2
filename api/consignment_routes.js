@@ -619,6 +619,7 @@ module.exports = function mountConsignments(deps) {
       split_lanes: shared,
       stamps: stampsFor(c.consignment_uid).map(x => ({ id: x.id, kind: x.kind, label: STAMPS[x.kind] || x.kind, at: x.at, by: x.by_user, source: x.source, note: x.note, ref: x.ref })),
       stamp_kinds: Object.entries(STAMPS).map(([k, l]) => ({ kind: k, label: l })),
+      ...(HOOKS.decorate ? (HOOKS.decorate(c) || {}) : {}),   // Drop 5: the dock booking rides on the movement
       departure_basis,
       milestones: STAGES.map(stage => {
         const row = m[stage] || {};

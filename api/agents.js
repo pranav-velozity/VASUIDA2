@@ -28,7 +28,7 @@ module.exports = function agents(deps) {
   async function act(client, o) {
     const level = agency.levelOf(client, o.category); const base = { category: o.category, agent: o.agent, subject_type: o.subject_type, subject_id: o.subject_id, action: o.action, reasoning: o.reasoning, used: { ...(o.used || {}), lessons: (agency.lessonsFor(client, o.category, o.key) || []).slice(0, 3).map(l => l.text), exec: o.exec } };
     if (level === 'propose') { const r = agency.receipt(client, base); return { level, receipt: r.id, done: false }; }
-    const r = agency.receipt(client, base); let done = false; try { await o.run(); done = true; } catch (e) { db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = ? WHERE id = ?`).run('failed: ' + e.message, r.id); throw e; }
+    const r = agency.receipt(client, base); let done = false; try { await (o.run ? o.run() : execute(client, o.exec || {}, r)); done = true; } /* a caller may give the exec alone: at decide it runs through the same executor as an approved proposal */ catch (e) { db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = ? WHERE id = ?`).run('failed: ' + e.message, r.id); throw e; }
     if (level === 'tell') { try { const to = parseEmailList(mailCfg(client).internal_to || ''); if (to.length) await sendViaResend({ from: FROM(), to, subject: `Pulse did: ${o.action.slice(0, 90)}`, html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;color:#1C1C1E"><p><b>${esc(o.action)}</b></p><p>${esc(o.reasoning || '')}</p><p style="font-size:12px;color:#6E6E73">Decide &amp; tell · ${esc(o.category)} · undo from Pinpoint within the window · receipt #${r.id}</p></div>`, text: o.action }); } catch (_) {} if (goPushOf() && goPushOf().notifyAdmins) { try { await goPushOf().notifyAdmins(client, { title: 'Pulse did', body: o.action.slice(0, 120) }); } catch (_) {} } }
     return { level, receipt: r.id, done };
   }
@@ -43,6 +43,7 @@ module.exports = function agents(deps) {
       case 'event': { spine.emit(ex.event, { type: ex.subject_type, id: ex.subject_id, week: ex.week || null }, { client, source: 'pulse', actor: 'pinpoint', payload: ex.payload || null }); return { ok: true }; }
       case 'case': { return cases.open(client, ex.body, { user: 'pulse', org: 'internal', source: 'pulse' }); }
       case 'settle_charges': case 'scorecard_issue': case 'credit_note': return _settle ? await _settle.execute(client, ex) : { error: 'no_settlement' };
+      case 'dock_request': case 'dock_chase': case 'pod_chase': return _dock ? await _dock.execute(client, ex) : { error: 'no_dock' };
       default: return { error: 'unknown_exec' };
     }
   }
@@ -132,16 +133,18 @@ module.exports = function agents(deps) {
 
   // ═══ the scheduler ═══
   let _settle = null; const setSettle = (s) => { _settle = s; };
+  let _dock = null; const setDock = (d) => { _dock = d; };
+  const deliveryAgent = async (client, t) => _dock ? _dock.tick(client, t.toISOString()) : { skipped: 'no_dock' };
   const scorecardAgent = async (client, t) => _settle ? _settle.tick(client, t.toISOString()) : { skipped: 'no_settlement' };
   async function run(opts) {
     const t = opts && opts.as_of ? new Date(opts.as_of) : new Date(); const only = opts && opts.client ? [String(opts.client).toUpperCase()] : clients(); const out = {};
     for (const client of only) {
       out[client] = {};
-      for (const [name, fn] of [['plan', planAgent], ['vendor', vendorAgent], ['transit', transitAgent], ['scorecard', scorecardAgent]]) { if (opts && opts.agent && opts.agent !== name) continue; try { out[client][name] = await fn(client, t); } catch (e) { out[client][name] = { error: e.message }; L.warn(`[agents] ${name} ${client}: ${e.message}`); } }
+      for (const [name, fn] of [['plan', planAgent], ['vendor', vendorAgent], ['transit', transitAgent], ['scorecard', scorecardAgent], ['delivery', deliveryAgent]]) { if (opts && opts.agent && opts.agent !== name) continue; try { out[client][name] = await fn(client, t); } catch (e) { out[client][name] = { error: e.message }; L.warn(`[agents] ${name} ${client}: ${e.message}`); } }
     }
     try { out.escalation = await escalation.tick(opts && opts.as_of); } catch (e) { out.escalation = { error: e.message }; }
     return out;
   }
   let timer = null; function start() { if (process.env.AGENTS_TIMER === 'off') return; timer = setInterval(() => run().catch(() => {}), 10 * 60 * 1000); timer.unref(); }
-  return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent, setSettle };
+  return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent, setSettle, setDock };
 };

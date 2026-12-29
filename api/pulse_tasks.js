@@ -300,6 +300,7 @@ module.exports = function pulseTasks(deps) {
   }
   const stripQuoted = (t) => String(t || '').split(/\r?\n/).filter(l => !/^>/.test(l)).join('\n').split(/\r?\n(?:On .{5,120} wrote:|-----Original Message-----|From: )/)[0].trim();
   let _inboundHook = null; const setInboundHook = (fn) => { _inboundHook = fn; };
+  const _systemHooks = []; const addSystemHook = (fn) => { _systemHooks.push(fn); };   // Drop 5: machine mail (Mobiledock…) is read, not answered
   async function recordInbound(ev) {
     const d = (ev && ev.data) || {};
     if (!d.email_id) return { ok: false, error: 'no email_id' };
@@ -307,6 +308,10 @@ module.exports = function pulseTasks(deps) {
     let full = {}; try { full = await fetchReceived(d.email_id); } catch (e) { log.warn('[pulse mail] inbound fetch failed: ' + e.message); }
     const subject = String(full.subject || d.subject || ''), from = addrOf(full.from || d.from || ''), to = full.to || d.to || [];
     const text = stripQuoted(full.text || (full.html ? String(full.html).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') : ''));
+    // a system's notification (forwarded or direct) is data for a module, never a conversation: no task, no auto-reply
+    for (const hook of _systemHooks) { try { const h = await hook({ from, subject, text: String(full.text || '') || text, html: full.html || '', at: iso() }); if (h && h.handled) {
+      db.prepare(`INSERT INTO pulse_inbound (resend_id, from_addr, to_json, subject, text, received_at, task_id, kind) VALUES (?,?,?,?,?,?,NULL,?)`).run(d.email_id, from, JSON.stringify(to), subject, text.slice(0, 20000), iso(), 'system');
+      log.log(`[pulse mail] inbound from ${from} "${subject}" → system (${h.kind || 'hook'})`); return { ok: true, kind: 'system', ...h }; } } catch (e) { log.warn('[pulse mail] system hook: ' + (e && e.message)); } }
     let taskId = null, kind = 'unmatched';
     const m = subject.match(/\[PP-(\d+)\]/);
     if (m) { const t = db.prepare('SELECT id FROM pulse_task WHERE id = ?').get(Number(m[1])); if (t) { taskId = t.id; kind = 'reply'; } }
@@ -564,5 +569,5 @@ module.exports = function pulseTasks(deps) {
     recordInbound(ev).catch(e => log.warn('[pulse mail] inbound error: ' + e.message));
   });
 
-  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings, partnerMail, applyProposal, recordOutbound, setInboundHook };
+  return { tick, sendHeld, recordInbound, verifySvix, knownRecipient, DOMAINS, FROM, autoReply, senderIdentity, holdEmail, CC, setMeetings, partnerMail, applyProposal, recordOutbound, setInboundHook, addSystemHook };
 };

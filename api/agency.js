@@ -44,6 +44,7 @@ module.exports = function agency(deps) {
     { id: 'customs.lodgement_watch', agent: 'Customs', label: 'Chase lodgement before arrival − 48 h', time_critical: false },
     { id: 'customs.fta_report', agent: 'Customs', label: 'Generate and send the daily FTA report', time_critical: true },
     { id: 'delivery.slot', agent: 'Delivery', label: 'Book the delivery slot after clearance', time_critical: false },
+    { id: 'delivery.chase', agent: 'Delivery', label: 'Chase a dock booking awaiting approval', time_critical: false },
     { id: 'delivery.pod_chase', agent: 'Delivery', label: 'Chase POD before 17:00 Sydney', time_critical: false },
     { id: 'triage.case', agent: 'Triage', label: 'Open and prioritise a case from mail / Go / voice', time_critical: false },
     { id: 'scorecard.root_cause', agent: 'Scorecard', label: 'Draft the root-cause note for a breach', time_critical: false },
