@@ -31,7 +31,14 @@ module.exports = function agents(deps) {
   // exec: { kind, ...args } — replayed by execute() when a proposal is approved. Returns { level, receipt, done }.
   async function act(client, o) {
     const level = agency.levelOf(client, o.category); const base = { category: o.category, agent: o.agent, subject_type: o.subject_type, subject_id: o.subject_id, action: o.action, reasoning: o.reasoning, used: { ...(o.used || {}), lessons: (agency.lessonsFor(client, o.category, o.key) || []).slice(0, 3).map(l => l.text), exec: o.exec } };
-    if (level === 'propose') { const r = agency.receipt(client, base); return { level, receipt: r.id, done: false }; }
+    if (level === 'propose') {
+      // One open proposal per subject: a tick that finds the same thing still undone must not raise it again
+      // while the first ask is waiting on a person (Dec 2026: the Customs agent filled Go with the same four asks every 10 minutes).
+      const open = o.subject_id ? db.prepare(`SELECT id FROM pulse_receipt WHERE client_id = ? AND category = ? AND subject_type IS ? AND subject_id = ? AND status = 'proposed' ORDER BY id LIMIT 1`).get(client, o.category, o.subject_type || null, String(o.subject_id)) : null;
+      if (open && o.supersede) db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = ? WHERE id = ?`).run(typeof o.supersede === 'string' ? o.supersede : 'superseded by a newer proposal', open.id);   // the caller knows the earlier ask is moot
+      else if (open) return { level, receipt: open.id, done: false, duplicate: true };
+      const r = agency.receipt(client, base); return { level, receipt: r.id, done: false };
+    }
     const r = agency.receipt(client, base); let done = false; try { await (o.run ? o.run() : execute(client, o.exec || {}, r)); done = true; } /* a caller may give the exec alone: at decide it runs through the same executor as an approved proposal */ catch (e) { db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = ? WHERE id = ?`).run('failed: ' + e.message, r.id); throw e; }
     if (level === 'tell') { try { const to = parseEmailList(mailCfg(client).internal_to || ''); if (to.length) await sendViaResend({ from: FROM(), to, subject: `Pulse did: ${o.action.slice(0, 90)}`, html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;color:#1C1C1E"><p><b>${esc(o.action)}</b></p><p>${esc(o.reasoning || '')}</p><p style="font-size:12px;color:#6E6E73">Decide &amp; tell · ${esc(o.category)} · undo from Pinpoint within the window · receipt #${r.id}</p></div>`, text: o.action }); } catch (_) {} if (goPushOf() && goPushOf().notifyAdmins) { try { await goPushOf().notifyAdmins(client, { title: 'Pulse did', body: o.action.slice(0, 120) }); } catch (_) {} } }
     return { level, receipt: r.id, done };
@@ -162,6 +169,11 @@ module.exports = function agents(deps) {
     db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = 'retired: rewritten with the movement name; re-raised if still in play' WHERE category = 'transit.milestone_nudge' AND status = 'proposed'`).run();
     db.prepare(`DELETE FROM agent_run WHERE agent = 'transit' AND key LIKE 'nudge:%'`).run();
     db.prepare(`INSERT OR IGNORE INTO agent_run (client_id, agent, key, at) VALUES ('*', 'transit', 'migrate:nudge_wording_v2', ?)`).run(now()); } } catch (e) { L.warn('[agents] nudge migration ' + e.message); }
+  // Dec 2026: proposals raised again every tick for the same subject — keep the earliest open one per subject, retire the rest
+  try { if (!db.prepare(`SELECT 1 FROM agent_run WHERE client_id = '__meta' AND agent = 'migrate' AND key = 'dedupe_open_proposals_v1'`).get()) {
+    const n = db.prepare(`UPDATE pulse_receipt SET status = 'expired', note = 'retired: duplicate of an earlier open proposal for the same subject' WHERE status = 'proposed' AND subject_id IS NOT NULL AND id NOT IN (SELECT MIN(id) FROM pulse_receipt WHERE status = 'proposed' AND subject_id IS NOT NULL GROUP BY client_id, category, subject_type, subject_id)`).run().changes;
+    db.prepare(`INSERT OR IGNORE INTO agent_run (client_id, agent, key, at) VALUES ('__meta','migrate','dedupe_open_proposals_v1',?)`).run(now());
+    if (n) L.log('[agents] retired ' + n + ' duplicate open proposal(s)'); } } catch (e) { L.warn('[agents] proposal dedupe ' + e.message); }
   let timer = null; function start() { if (process.env.AGENTS_TIMER === 'off') return; timer = setInterval(() => run().catch(() => {}), 10 * 60 * 1000); timer.unref(); }
   return { run, start, act, execute, triageInbound, RULES, planAgent, vendorAgent, transitAgent, setSettle, setDock, setCustoms };
 };
