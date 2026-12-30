@@ -134,6 +134,16 @@ module.exports = function overages(deps) {
     for (const g of Object.keys(by)) for (const h of Object.values(by[g])) h.weeks_over = h.units.filter(u => u > 0).length;
     return { weeks: weeks.map(w => ({ week_start: w, label: isoWeek(w) })), by, totals: { units: rows.reduce((a, r) => a + r.over, 0), value: r2(rows.reduce((a, r) => a + (Number(r.value) || 0), 0)), lines: rows.length, rejected: rows.filter(r => r.state === 'rejected').length, rejected_units: rows.filter(r => r.state === 'rejected').reduce((a, r) => a + r.over, 0) } };
   }
+  // ── year to date: every week of the calendar year up to and including this one ──
+  function ytd(client, ws) {
+    const from = ws.slice(0, 4) + '-01-01';
+    const rows = db.prepare(`SELECT supplier, over, value, state FROM overage WHERE client_id = ? AND week_start >= ? AND week_start <= ?`).all(client, from, ws);
+    const bySup = {}; for (const r of rows) bySup[r.supplier] = (bySup[r.supplier] || 0) + (Number(r.value) || 0);
+    const value = r2(rows.reduce((a, r) => a + (Number(r.value) || 0), 0)); const top = Object.entries(bySup).sort((a, b) => b[1] - a[1])[0] || null;
+    return { from, to: ws, year: ws.slice(0, 4), units: rows.reduce((a, r) => a + r.over, 0), value, lines: rows.length,
+      rejected: rows.filter(r => r.state === 'rejected').length, rejected_units: rows.filter(r => r.state === 'rejected').reduce((a, r) => a + r.over, 0),
+      top_supplier: top && value ? { name: top[0], share: Math.round(top[1] / value * 100) } : null };
+  }
   function deptMap() { const m = {}; try { for (const r of db.prepare('SELECT code, segment, name, admin FROM department_owner WHERE active = 1').all()) m[r.code] = r; } catch (_) {} return m; }
 
   // ── Pulse: a verdict on every line, deterministic, explained ──
@@ -195,7 +205,7 @@ module.exports = function overages(deps) {
     const dm = deptMap(); const depts = {}; for (const l of lines) depts[l.dept_code] = dm[l.dept_code] ? { code: l.dept_code, name: dm[l.dept_code].name, segment: dm[l.dept_code].segment, admin: dm[l.dept_code].admin } : { code: l.dept_code, name: null, segment: null, admin: null };
     const weeks = db.prepare(`SELECT week_start, COUNT(*) n, SUM(over) units, SUM(CASE WHEN state='open' THEN 1 ELSE 0 END) open FROM overage WHERE client_id = ? GROUP BY week_start ORDER BY week_start DESC LIMIT 12`).all(client).map(w => ({ ...w, label: isoWeek(w.week_start) }));
     const out = { client, week_start: ws, label: isoWeek(ws), level: level(client), tolerance: tolerance(client), decide_by: deadline, closed: lines.length ? lines.every(l => l.closed) : sydNowStr() >= deadline, now_sydney: sydNowStr(),
-      lines, departments: depts, history: H, weeks, completion: completion(client, ws),
+      lines, departments: depts, history: H, ytd: ytd(client, ws), weeks, completion: completion(client, ws),
       stats: { open: open.length, open_units: sum(open, 'over'), open_value: sum(open, 'value'), lines: lines.length, units: sum(lines, 'over'), value: sum(lines, 'value'),
         accepted: lines.filter(l => l.state === 'accepted').length, rejected: lines.filter(l => l.state === 'rejected').length, rejected_units: sum(lines.filter(l => l.state === 'rejected'), 'over'),
         suppliers: new Set(lines.map(l => l.supplier)).size, brands: new Set(lines.map(l => l.brand || '(no brand)')).size, depts: new Set(lines.map(l => l.dept_code)).size,
@@ -357,7 +367,9 @@ module.exports = function overages(deps) {
     const lv = level(w.client); if (lv < (w.internal ? 1 : 2)) { res.status(404).json({ error: 'off', message: 'Overages are not on for ' + w.client }); return null; }
     return w;
   }
-  const signer = (req) => (req.auth && (req.auth.userName || req.auth.email || req.auth.userId)) || 'user';
+  // Who decided: the person's name, then their email — never the Clerk id (req.user is Clerk's full user)
+  const signer = (req) => { const u = req.user || {}; const nm = [u.firstName, u.lastName].filter(Boolean).join(' ').trim(); const em = (u.primaryEmailAddress && u.primaryEmailAddress.emailAddress) || (u.emailAddresses && u.emailAddresses[0] && u.emailAddresses[0].emailAddress) || null;
+    return nm || em || (req.auth && (req.auth.userName || req.auth.email || req.auth.userId)) || 'user'; };
 
   function mount(app) {
     const admin = [authenticateRequest, requireRole(['admin']), requireInternalOrg];

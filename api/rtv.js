@@ -242,7 +242,8 @@ module.exports = function rtv(deps) {
     if (t.org_type === 'client') return { role: 'client', client: t.client_ids[0] || null, internal: false };
     return { role: null };
   }
-  const signer = (req) => (req.auth && (req.auth.userName || req.auth.email || req.auth.userId)) || 'user';
+  const signer = (req) => { const u = req.user || {}; const nm = [u.firstName, u.lastName].filter(Boolean).join(' ').trim(); const em = (u.primaryEmailAddress && u.primaryEmailAddress.emailAddress) || (u.emailAddresses && u.emailAddresses[0] && u.emailAddresses[0].emailAddress) || null;
+    return nm || em || (req.auth && (req.auth.userName || req.auth.email || req.auth.userId)) || 'user'; };
   function mount(app) {
     const internal = [authenticateRequest, requireInternalOrg];
     const get = (req, res) => { const w = who(req); if (!w.role || !w.client) { res.status(w.role ? 400 : 403).json({ error: w.role ? 'client' : 'forbidden' }); return null; } if (OVG.level(w.client) < 1) { res.status(404).json({ error: 'off' }); return null; } return w; };

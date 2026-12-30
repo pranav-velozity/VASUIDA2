@@ -20424,6 +20424,13 @@ CREATE TABLE IF NOT EXISTS client_rate (
         if (kept) console.warn(`[fin:cleanup] ${kept} air_quote_markup line(s) have a non-zero value and were LEFT IN PLACE — review them manually`);
       }
     } catch (e) { console.error('[fin:cleanup]', e.message); }
+    // Dec 2026: the air/sea quote markup rows were seeded with the code as their label and 'unit' as
+    // the unit; the value is a percentage. Display-only — the rate itself is untouched.
+    try {
+      const n = db.prepare(`UPDATE client_rate SET label = CASE service_code WHEN 'air_quote_markup' THEN 'Air quote markup' ELSE 'Sea quote markup' END, unit = 'percent'
+        WHERE service_code IN ('air_quote_markup','sea_quote_markup') AND (label = service_code OR unit = 'unit')`).run().changes;
+      if (n) console.log(`[rates] relabelled ${n} quote markup row(s) as a percentage`);
+    } catch (e) { console.error('[rates:markup-label]', e.message); }
 
     // Air quote markup, expressed as a MARKUP on partner cost: 40 => cost x 1.40.
     // Lives on the rate card so it is edited in the same place as every other rate, but it
